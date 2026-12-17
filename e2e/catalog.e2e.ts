@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { CatalogEntry } from '../src/lib/catalog';
 import { getSessionUserId, signUp, uniqueUser, waitForSynced } from './helpers';
 
-test('separates shared Dune catalog entries from private collection and tracking', async ({
+test('separates shared Dune catalog entries from private library and tracking', async ({
   page: alice,
   browser
 }) => {
@@ -61,7 +61,7 @@ test('separates shared Dune catalog entries from private collection and tracking
 
   await searchProvider();
   await aliceDialog.getByRole('button', { name: /2021/ }).click();
-  await aliceDialog.getByRole('button', { name: 'Add & collect' }).click();
+  await aliceDialog.getByRole('button', { name: 'Add to library' }).click();
   await expect(aliceDialog).toBeHidden();
   await waitForSynced(alice);
 
@@ -93,9 +93,9 @@ test('separates shared Dune catalog entries from private collection and tracking
     await bob.getByRole('button', { name: 'Add movie', exact: true }).click();
     const bobDialog = bob.getByRole('dialog', { name: 'Add movie' });
     await bobDialog.getByLabel('Search movies').fill(title);
-    await expect(bobDialog.getByRole('button', { name: /1984.*\bCollect$/ })).toBeEnabled();
-    const collectRecent = bobDialog.getByRole('button', { name: /2021.*\bCollect$/ });
-    await expect(collectRecent).toBeEnabled();
+    await expect(bobDialog.getByRole('button', { name: /1984.*Add to library$/ })).toBeEnabled();
+    const addRecent = bobDialog.getByRole('button', { name: /2021.*Add to library$/ });
+    await expect(addRecent).toBeEnabled();
 
     await aliceNav.getByRole('button', { name: 'Library', exact: true }).click();
     await aliceCards.click();
@@ -108,7 +108,7 @@ test('separates shared Dune catalog entries from private collection and tracking
     await aliceNav.getByRole('button', { name: 'Queue', exact: true }).click();
     await expect(alice.locator('main .row button > strong')).toHaveText([title]);
 
-    await collectRecent.click();
+    await addRecent.click();
     await expect(bobDialog).toBeHidden();
     await waitForSynced(bob);
     await bob.reload();

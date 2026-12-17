@@ -15,7 +15,7 @@ const TINY_PNG = Buffer.from(
 );
 
 test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
-  test('collects saved titles and adds manual entries across offline reload and reconnect', async ({
+  test('adds saved titles to library and adds manual entries across offline reload and reconnect', async ({
     page,
     context,
     browser
@@ -42,7 +42,7 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     const addDialog = page.getByRole('dialog', { name: 'Add movie' });
     await addDialog.getByLabel('Search movies').fill(savedTitle);
     await expect(addDialog.getByRole('button', { name: 'Search', exact: true })).toBeDisabled();
-    await addDialog.getByRole('button', { name: /2000.*\bCollect$/ }).click();
+    await addDialog.getByRole('button', { name: /2000.*Add to library$/ }).click();
     await expect(addDialog).toBeHidden();
 
     await addManualMovie(page, { title: duneTitle, year: 1984 }, false);
@@ -75,8 +75,8 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     await expect(cards.filter({ hasText: duneTitle })).toContainText('2021 · Backlog');
     await page.getByRole('button', { name: 'Add movie', exact: true }).click();
     await addDialog.getByLabel('Search movies').fill(duneTitle);
-    await expect(addDialog.getByRole('button', { name: /1984.*\bCollect$/ })).toBeEnabled();
-    await expect(addDialog.getByRole('button', { name: /2021.*\bCollected$/ })).toBeDisabled();
+    await expect(addDialog.getByRole('button', { name: /1984.*Add to library$/ })).toBeEnabled();
+    await expect(addDialog.getByRole('button', { name: /2021.*In library$/ })).toBeDisabled();
     await addDialog.getByRole('button', { name: 'Close' }).click();
     await expect(
       page.locator('section.cards button.card', { hasText: 'Online Base' })
@@ -109,8 +109,8 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
       await secondPage.getByRole('button', { name: 'Add movie', exact: true }).click();
       const secondAdd = secondPage.getByRole('dialog', { name: 'Add movie' });
       await secondAdd.getByLabel('Search movies').fill(duneTitle);
-      await expect(secondAdd.getByRole('button', { name: /1984.*\bCollect$/ })).toBeEnabled();
-      await expect(secondAdd.getByRole('button', { name: /2021.*\bCollected$/ })).toBeDisabled();
+      await expect(secondAdd.getByRole('button', { name: /1984.*Add to library$/ })).toBeEnabled();
+      await expect(secondAdd.getByRole('button', { name: /2021.*In library$/ })).toBeDisabled();
       await secondAdd.getByRole('button', { name: 'Close' }).click();
       await expect(
         secondPage.locator('section.cards button.card', { hasText: 'Delete While Offline' })
@@ -293,11 +293,11 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     await expect(addDialog.getByText(/\b136\s+min\b/)).toBeVisible();
     await expect(addDialog.getByLabel(/^(Year|Runtime\b)/)).toHaveCount(0);
 
-    await addDialog.getByRole('button', { name: 'Add & collect' }).click();
+    await addDialog.getByRole('button', { name: 'Add to library' }).click();
     await expect(addDialog).toBeHidden();
     await waitForSynced(page);
 
-    // An existing title appears only as the shared catalog result, marked Collected.
+    // An existing title appears only as the shared catalog result, marked In library.
     await page.getByRole('button', { name: 'Add movie', exact: true }).click();
     await search.fill(suffix);
     await addDialog.getByRole('button', { name: 'Search', exact: true }).click();
@@ -305,7 +305,7 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     await expect(reloadedResult).toBeEnabled();
     await expect(matrixResult).toHaveCount(1);
     await expect(matrixResult).toBeDisabled();
-    await expect(matrixResult).toContainText('Collected');
+    await expect(matrixResult).toContainText('In library');
     await addDialog.getByRole('button', { name: 'Close' }).click();
     await expect(addDialog).toBeHidden();
 
@@ -336,8 +336,8 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
       if (path === '/api/tracking' && req.method() === 'PUT' && req.postDataJSON().deleted) {
         writes.push({ action: 'delete', status: res.status() });
       }
-      if (path === '/api/catalog' && req.method() === 'POST' && req.postDataJSON().collect) {
-        writes.push({ action: 'collect', status: res.status() });
+      if (path === '/api/catalog' && req.method() === 'POST' && req.postDataJSON().track) {
+        writes.push({ action: 'track', status: res.status() });
       }
     });
     await page.unroute(syncRoutes);
@@ -347,7 +347,7 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
 
     expect(writes).toEqual([
       { action: 'delete', status: 200 },
-      { action: 'collect', status: 200 }
+      { action: 'track', status: 200 }
     ]);
     await expect(page.locator('section.notice')).toHaveCount(0);
     await expect(card).toHaveCount(1);

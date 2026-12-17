@@ -33,7 +33,7 @@
     priorities,
     selectQueue,
     statusLabels,
-    type CollectionEntry
+    type LibraryEntry
   } from './tracking';
 
   let { session, user }: { session: Session; user: NonNullable<Session['user']> } = $props();
@@ -53,7 +53,7 @@
   let sort = $state('Recent');
   let filters = $state(false);
   let grid = $state(true);
-  let editing = $state.raw<CollectionEntry | null | undefined>();
+  let editing = $state.raw<LibraryEntry | null | undefined>();
   let account: HTMLDialogElement;
   let closeAccount: HTMLButtonElement;
   let message = $state('');
@@ -64,13 +64,11 @@
   let retryWarning = $state('');
   let moving = $state.raw<{ id: string; step: -1 | 1 }>();
   const resolving = new SvelteMap<string, 'keep' | 'discard'>();
-  const watching = $derived(
-    library.collection.filter((item) => item.tracking.status === 'in-progress')
-  );
-  const queue = $derived(selectQueue(library.collection));
-  const favourites = $derived(library.collection.filter((item) => item.tracking.favourite));
+  const watching = $derived(library.items.filter((item) => item.tracking.status === 'in-progress'));
+  const queue = $derived(selectQueue(library.items));
+  const favourites = $derived(library.items.filter((item) => item.tracking.favourite));
   const views = $derived(
-    library.collection
+    library.items
       .flatMap((item) =>
         item.tracking.history.map((h) => ({
           item,
@@ -81,10 +79,10 @@
       .sort((a, b) => (b.day ?? '').localeCompare(a.day ?? ''))
   );
   const allTags = $derived(
-    [...new Set(library.collection.flatMap((item) => item.tracking.tags))].sort()
+    [...new Set(library.items.flatMap((item) => item.tracking.tags))].sort()
   );
   const filtered = $derived.by(() => {
-    const rows = (tab === 'Favourites' ? favourites : library.collection).filter(
+    const rows = (tab === 'Favourites' ? favourites : library.items).filter(
       (item) =>
         (!status || item.tracking.status === status) &&
         (!priority || item.tracking.priority === priority) &&
@@ -143,7 +141,7 @@
       resolving.delete(id);
     }
   }
-  async function move(item: CollectionEntry, step: -1 | 1) {
+  async function move(item: LibraryEntry, step: -1 | 1) {
     if (moving) return;
     moving = { id: item.entry.id, step };
     try {
@@ -191,7 +189,7 @@
   }
   function download() {
     const url = URL.createObjectURL(
-      new Blob([JSON.stringify(library.collection, null, 2)], { type: 'application/json' })
+      new Blob([JSON.stringify(library.items, null, 2)], { type: 'application/json' })
     );
     const link = document.createElement('a');
     link.href = url;
@@ -316,7 +314,7 @@
     <p class="line" role="status">
       <LoaderCircle class="motion-safe:animate-spin" size={18} />Loading library…
     </p>
-  {:else if tab === 'Library' && !library.collection.length}
+  {:else if tab === 'Library' && !library.items.length}
     <section class="empty">
       <h2>Start your library</h2>
       <p>Save movies for later, pick what to watch next and keep a record of every viewing.</p>

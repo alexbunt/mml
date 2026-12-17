@@ -1,13 +1,13 @@
 import { expect, test } from 'bun:test';
 import type { CatalogEntry, ProviderReference } from '../src/lib/catalog';
 import { attachVerifiedReferenceInDb } from '../src/lib/server/catalog';
-import { collectEntry, type CollectionEntry, type Tracking } from '../src/lib/tracking';
+import { trackEntry, type LibraryEntry, type Tracking } from '../src/lib/tracking';
 
 const origin = process.env.MML_TEST_ORIGIN ?? 'http://localhost:5173';
 const integration = process.env.MML_INTEGRATION === 'true';
 
 type Account = { id: string; cookie: string };
-type CatalogResult = { entry: CatalogEntry; collection: CollectionEntry | null };
+type CatalogResult = { entry: CatalogEntry; library: LibraryEntry | null };
 
 async function registerUser(): Promise<Account> {
   const signup = await fetch(origin + '/api/auth/sign-up/email', {
@@ -87,7 +87,7 @@ function tmdbRef(id: number, mediaType = 'movie'): ProviderReference {
 
 // devenv test runs the full application against a disposable PostgreSQL cluster.
 test.skipIf(!integration)(
-  'Dune can be added with or without collection, without sharing Tracking, and /api/movies is retired',
+  'Dune can be added with or without library tracking, without sharing Tracking, and /api/movies is retired',
   async () => {
     const [alice, bob] = await Promise.all([registerUser(), registerUser()]);
     const legacy = await fetch(`${origin}/api/movies`, {
@@ -98,7 +98,7 @@ test.skipIf(!integration)(
     const dune1984 = entry('Dune', 1984, [tmdbRef(841)]);
     const dune2021 = entry('Dune', 2021, [tmdbRef(438631)], 155);
     const a = await json<CatalogResult>(
-      await mutate('catalog', alice, { entry: dune1984, collect: false })
+      await mutate('catalog', alice, { entry: dune1984, track: false })
     );
     expect(a.entry).toMatchObject({
       format: 'movie',
@@ -106,11 +106,11 @@ test.skipIf(!integration)(
       year: 1984,
       references: dune1984.references
     });
-    expect(a.collection).toBeNull();
-    expect(await json<CollectionEntry[]>(await get('tracking', alice))).toEqual([]);
+    expect(a.library).toBeNull();
+    expect(await json<LibraryEntry[]>(await get('tracking', alice))).toEqual([]);
 
     const b = await json<CatalogResult>(
-      await mutate('catalog', alice, { entry: dune2021, collect: true })
+      await mutate('catalog', alice, { entry: dune2021, track: true })
     );
     expect(b.entry).toMatchObject({
       format: 'movie',
@@ -119,13 +119,13 @@ test.skipIf(!integration)(
       metadata: { runtime: 155 },
       references: dune2021.references
     });
-    expect(b.collection).toMatchObject({
+    expect(b.library).toMatchObject({
       entry: b.entry,
       tracking: { entryId: b.entry.id, version: 1, status: 'backlog', deleted: false }
     });
-    const aliceItem = b.collection!;
-    expect(await json<CollectionEntry[]>(await get('tracking', alice))).toEqual([aliceItem]);
-    expect(await json<CollectionEntry[]>(await get('tracking', bob))).toEqual([]);
+    const aliceItem = b.library!;
+    expect(await json<LibraryEntry[]>(await get('tracking', alice))).toEqual([aliceItem]);
+    expect(await json<LibraryEntry[]>(await get('tracking', bob))).toEqual([]);
 
     const aliceEdit: Tracking = {
       ...aliceItem.tracking,
@@ -139,11 +139,11 @@ test.skipIf(!integration)(
       favourite: true,
       tags: ['alice-only']
     };
-    const ghost = collectEntry(entry('Ghost', 1990), 1).tracking;
+    const ghost = trackEntry(entry('Ghost', 1990), 1).tracking;
     for (const edit of [aliceEdit, { ...aliceEdit, version: 0 }, ghost, { ...ghost, version: 1 }]) {
       expect((await mutate('tracking', bob, edit)).status).toBe(404);
     }
-    expect(await json<CollectionEntry[]>(await get('tracking', bob))).toEqual([]);
+    expect(await json<LibraryEntry[]>(await get('tracking', bob))).toEqual([]);
 
     const uncollected: Tracking = { ...aliceEdit, entryId: a.entry.id };
     for (const version of [0, 1]) {
@@ -183,18 +183,18 @@ test.skipIf(!integration)(
     expect(catalogTag).not.toBe('');
     expect((await get('catalog', bob, catalogTag)).status).toBe(304);
 
-    const aliceUpdated: CollectionEntry = {
+    const aliceUpdated: LibraryEntry = {
       entry: b.entry,
       tracking: { ...aliceEdit, version: 2 }
     };
-    expect(await json<CollectionEntry>(await mutate('tracking', alice, aliceEdit))).toEqual(
+    expect(await json<LibraryEntry>(await mutate('tracking', alice, aliceEdit))).toEqual(
       aliceUpdated
     );
     const bobCollect = await json<CatalogResult>(
-      await mutate('catalog', bob, { entry: b.entry, collect: true })
+      await mutate('catalog', bob, { entry: b.entry, track: true })
     );
     expect(bobCollect.entry).toEqual(b.entry);
-    expect(bobCollect.collection).toMatchObject({
+    expect(bobCollect.library).toMatchObject({
       entry: b.entry,
       tracking: {
         entryId: b.entry.id,
@@ -210,14 +210,14 @@ test.skipIf(!integration)(
         deleted: false
       }
     });
-    const bobEdit: Tracking = { ...bobCollect.collection!.tracking, notes: 'Bob only' };
-    const bobUpdated: CollectionEntry = {
+    const bobEdit: Tracking = { ...bobCollect.library!.tracking, notes: 'Bob only' };
+    const bobUpdated: LibraryEntry = {
       entry: b.entry,
       tracking: { ...bobEdit, version: 2 }
     };
-    expect(await json<CollectionEntry>(await mutate('tracking', bob, bobEdit))).toEqual(bobUpdated);
-    expect(await json<CollectionEntry[]>(await get('tracking', bob))).toEqual([bobUpdated]);
-    expect(await json<CollectionEntry[]>(await get('tracking', alice))).toEqual([aliceUpdated]);
+    expect(await json<LibraryEntry>(await mutate('tracking', bob, bobEdit))).toEqual(bobUpdated);
+    expect(await json<LibraryEntry[]>(await get('tracking', bob))).toEqual([bobUpdated]);
+    expect(await json<LibraryEntry[]>(await get('tracking', alice))).toEqual([aliceUpdated]);
     expect((await get('catalog', bob, catalogTag)).status).toBe(304);
 
     // Attaching a verified reference changes both /api/catalog and /api/tracking ETags
@@ -246,15 +246,15 @@ test.skipIf(!integration)(
     const refreshedTracking = await get('tracking', alice, aliceTrackingTag);
     expect(refreshedTracking.status).toBe(200);
     expect(refreshedTracking.headers.get('etag')).not.toBe(aliceTrackingTag);
-    const refreshedAlice = await json<CollectionEntry[]>(refreshedTracking);
+    const refreshedAlice = await json<LibraryEntry[]>(refreshedTracking);
     expect(refreshedAlice[0].entry.references).toContainEqual(extraRef);
 
     // Matching a TMDB entry by manual title and year must not merge the metadata.
     const manual = entry('Dune', 1984);
     const afterRefTag = refreshedCatalog.headers.get('etag') ?? '';
     expect(
-      await json<CatalogResult>(await mutate('catalog', alice, { entry: manual, collect: false }))
-    ).toEqual({ entry: manual, collection: null });
+      await json<CatalogResult>(await mutate('catalog', alice, { entry: manual, track: false }))
+    ).toEqual({ entry: manual, library: null });
     const changed = await get('catalog', bob, afterRefTag);
     expect(changed.headers.get('etag')).not.toBe(afterRefTag);
     expect(await json<CatalogEntry[]>(changed)).toContainEqual(manual);
@@ -269,9 +269,9 @@ test.skipIf(!integration)(
     const candidate = entry('Moon', 2009);
     const rejected = entry('Ghost', 1990);
     const created = await json<CatalogResult>(
-      await mutate('catalog', alice, { entry: candidate, collect: true })
+      await mutate('catalog', alice, { entry: candidate, track: true })
     );
-    const aliceItem = created.collection!;
+    const aliceItem = created.library!;
     for (const account of [
       { id: '', cookie: '' },
       { id: alice.id, cookie: '' },
@@ -280,9 +280,7 @@ test.skipIf(!integration)(
     ]) {
       expect((await get('catalog', account)).status).toBe(401);
       expect((await get('tracking', account)).status).toBe(401);
-      expect((await mutate('catalog', account, { entry: rejected, collect: true })).status).toBe(
-        401
-      );
+      expect((await mutate('catalog', account, { entry: rejected, track: true })).status).toBe(401);
       expect(
         (
           await mutate('tracking', account, {
@@ -295,8 +293,8 @@ test.skipIf(!integration)(
         (await mutate('tracking', account, { ...aliceItem.tracking, version: 0 })).status
       ).toBe(401);
     }
-    expect(await json<CollectionEntry[]>(await get('tracking', alice))).toEqual([aliceItem]);
-    expect(await json<CollectionEntry[]>(await get('tracking', bob))).toEqual([]);
+    expect(await json<LibraryEntry[]>(await get('tracking', alice))).toEqual([aliceItem]);
+    expect(await json<LibraryEntry[]>(await get('tracking', bob))).toEqual([]);
     const catalog = await json<CatalogEntry[]>(await get('catalog', alice));
     expect(catalog.some((item) => item.id === rejected.id)).toBe(false);
   },
@@ -311,18 +309,18 @@ test.skipIf(!integration)(
     const first = entry('Arrival', 2016, [tmdbRef(firstId)]);
     const second = entry('Arrival', 2016, [tmdbRef(firstId + 1)]);
     const created = await json<CatalogResult>(
-      await mutate('catalog', alice, { entry: first, collect: true })
+      await mutate('catalog', alice, { entry: first, track: true })
     );
-    const queued = await json<CollectionEntry>(
+    const queued = await json<LibraryEntry>(
       await mutate('tracking', alice, {
-        ...created.collection!.tracking,
+        ...created.library!.tracking,
         status: 'queued',
         queueOrder: 42
       })
     );
-    await json<CatalogResult>(await mutate('catalog', bob, { entry: second, collect: false }));
+    await json<CatalogResult>(await mutate('catalog', bob, { entry: second, track: false }));
 
-    const collect = true;
+    const track = true;
     for (const proposed of [
       { ...first, id: second.id },
       { ...first, references: [tmdbRef(firstId + 2)] },
@@ -330,15 +328,15 @@ test.skipIf(!integration)(
       { ...entry('Arrival', 2016, [tmdbRef(firstId), tmdbRef(firstId + 1)]) }
     ]) {
       const conflict = await json<{ message: string }>(
-        await mutate('catalog', bob, { entry: proposed, collect }),
+        await mutate('catalog', bob, { entry: proposed, track }),
         409
       );
       expect(conflict.message).toContain('Merge conflict');
     }
     for (const untrusted of [
-      { entry: first, collect, verified: true },
-      { entry: { ...first, verified: true }, collect },
-      { entry: { ...first, format: 'tv' }, collect }
+      { entry: first, track, verified: true },
+      { entry: { ...first, verified: true }, track },
+      { entry: { ...first, format: 'tv' }, track }
     ]) {
       expect((await mutate('catalog', bob, untrusted)).status).toBe(400);
     }
@@ -346,12 +344,12 @@ test.skipIf(!integration)(
     const lookup = await json<CatalogResult>(
       await mutate('catalog', bob, {
         entry: { ...first, id: crypto.randomUUID(), title: 'Different provider title' },
-        collect: false
+        track: false
       })
     );
-    expect(lookup).toEqual({ entry: first, collection: null });
-    expect(await json<CollectionEntry[]>(await get('tracking', alice))).toEqual([queued]);
-    expect(await json<CollectionEntry[]>(await get('tracking', bob))).toEqual([]);
+    expect(lookup).toEqual({ entry: first, library: null });
+    expect(await json<LibraryEntry[]>(await get('tracking', alice))).toEqual([queued]);
+    expect(await json<LibraryEntry[]>(await get('tracking', bob))).toEqual([]);
     const entries = await json<CatalogEntry[]>(await get('catalog', bob));
     expect(entries).toContainEqual(first);
     expect(entries).toContainEqual(second);
@@ -371,10 +369,10 @@ test.skipIf(!integration)(
     // Fresh TMDB identity on each run so both adds race against an absent entry.
     const tmdbId = (parseInt(crypto.randomUUID().slice(0, 8), 16) % 2147483647) + 1;
     const ref = tmdbRef(tmdbId);
-    const collect = { entry: entry('Alien', 1979, [ref]), collect: true };
+    const collect = { entry: entry('Alien', 1979, [ref]), track: true };
     const add = {
       entry: { ...entry('Alien', 1979, [ref]), overview: 'Another result' },
-      collect: false
+      track: false
     };
     const collectKey = crypto.randomUUID();
     const [lost, added] = await Promise.all([
@@ -387,9 +385,9 @@ test.skipIf(!integration)(
     const recovered = await json<CatalogResult>(
       await mutate('catalog', alice, collect, collectKey)
     );
-    expect(addedResult).toEqual({ entry: recovered.entry, collection: null });
+    expect(addedResult).toEqual({ entry: recovered.entry, library: null });
     expect([collect.entry.id, add.entry.id]).toContain(recovered.entry.id);
-    expect(recovered.collection).toMatchObject({
+    expect(recovered.library).toMatchObject({
       entry: recovered.entry,
       tracking: { entryId: recovered.entry.id, version: 1, status: 'backlog' }
     });
@@ -408,24 +406,24 @@ test.skipIf(!integration)(
     const losingId = recovered.entry.id === collect.entry.id ? add.entry.id : collect.entry.id;
     expect(catalog.some((item) => item.id === losingId)).toBe(false);
 
-    const item = recovered.collection!;
-    expect(await json<CollectionEntry[]>(await get('tracking', alice))).toEqual([item]);
-    expect(await json<CollectionEntry[]>(await get('tracking', bob))).toEqual([]);
+    const item = recovered.library!;
+    expect(await json<LibraryEntry[]>(await get('tracking', alice))).toEqual([item]);
+    expect(await json<LibraryEntry[]>(await get('tracking', bob))).toEqual([]);
 
     const edited: Tracking = { ...item.tracking, progress: { format: 'movie', minutes: 20 } };
-    const current: CollectionEntry = {
+    const current: LibraryEntry = {
       entry: recovered.entry,
       tracking: { ...edited, version: 2 }
     };
-    expect(await json<CollectionEntry>(await mutate('tracking', alice, edited))).toEqual(current);
+    expect(await json<LibraryEntry>(await mutate('tracking', alice, edited))).toEqual(current);
     for (const key of [collectKey, crypto.randomUUID()]) {
       expect(await json<CatalogResult>(await mutate('catalog', alice, collect, key))).toEqual({
         entry: recovered.entry,
-        collection: current
+        library: current
       });
     }
     expect(
-      await json<CollectionEntry>(
+      await json<LibraryEntry>(
         await mutate('tracking', alice, {
           ...item.tracking,
           progress: { format: 'movie', minutes: 40 }
@@ -433,8 +431,8 @@ test.skipIf(!integration)(
         409
       )
     ).toEqual(current);
-    expect(await json<CollectionEntry[]>(await get('tracking', alice))).toEqual([current]);
-    expect(await json<CollectionEntry[]>(await get('tracking', bob))).toEqual([]);
+    expect(await json<LibraryEntry[]>(await get('tracking', alice))).toEqual([current]);
+    expect(await json<LibraryEntry[]>(await get('tracking', bob))).toEqual([]);
   },
   20000
 );
@@ -444,13 +442,13 @@ test.skipIf(!integration)(
   async () => {
     const alice = await registerUser();
     const candidate = entry('Moon', 2009, [tmdbRef(17431)]);
-    const collect = { entry: candidate, collect: true };
+    const collect = { entry: candidate, track: true };
     const collectKey = crypto.randomUUID();
     const created = await json<CatalogResult>(await mutate('catalog', alice, collect, collectKey));
-    const item = created.collection!;
+    const item = created.library!;
     const initial = await get('tracking', alice);
     const etag = initial.headers.get('etag') ?? '';
-    expect(await json<CollectionEntry[]>(initial)).toEqual([item]);
+    expect(await json<LibraryEntry[]>(initial)).toEqual([item]);
     expect(etag).not.toBe('');
     expect((await get('tracking', alice, etag)).status).toBe(304);
 
@@ -459,41 +457,39 @@ test.skipIf(!integration)(
     const lost = await mutate('tracking', alice, edit, key);
     expect(lost.status).toBe(200);
     await lost.body?.cancel();
-    const updated: CollectionEntry = {
+    const updated: LibraryEntry = {
       entry: created.entry,
       tracking: { ...edit, version: 2 }
     };
-    expect(await json<CollectionEntry>(await mutate('tracking', alice, edit, key))).toEqual(
-      updated
-    );
+    expect(await json<LibraryEntry>(await mutate('tracking', alice, edit, key))).toEqual(updated);
     const changed = await get('tracking', alice, etag);
     expect(changed.headers.get('etag')).not.toBe(etag);
-    expect(await json<CollectionEntry[]>(changed)).toEqual([updated]);
+    expect(await json<LibraryEntry[]>(changed)).toEqual([updated]);
 
     const newer: Tracking = { ...updated.tracking, progress: { format: 'movie', minutes: 40 } };
-    const current: CollectionEntry = {
+    const current: LibraryEntry = {
       entry: created.entry,
       tracking: { ...newer, version: 3 }
     };
-    expect(await json<CollectionEntry>(await mutate('tracking', alice, newer))).toEqual(current);
+    expect(await json<LibraryEntry>(await mutate('tracking', alice, newer))).toEqual(current);
     for (const retryKey of [key, crypto.randomUUID()]) {
       expect(
-        await json<CollectionEntry>(await mutate('tracking', alice, edit, retryKey), 409)
+        await json<LibraryEntry>(await mutate('tracking', alice, edit, retryKey), 409)
       ).toEqual(current);
     }
 
-    const tombstone: CollectionEntry = {
+    const tombstone: LibraryEntry = {
       entry: created.entry,
       tracking: { ...current.tracking, deleted: true, version: 4 }
     };
     expect(
-      await json<CollectionEntry>(
+      await json<LibraryEntry>(
         await mutate('tracking', alice, { ...current.tracking, deleted: true })
       )
     ).toEqual(tombstone);
-    expect(await json<CollectionEntry[]>(await get('tracking', alice))).toEqual([tombstone]);
+    expect(await json<LibraryEntry[]>(await get('tracking', alice))).toEqual([tombstone]);
     expect(
-      await json<CollectionEntry>(
+      await json<LibraryEntry>(
         await mutate('tracking', alice, { ...tombstone.tracking, deleted: false }),
         409
       )
@@ -501,19 +497,19 @@ test.skipIf(!integration)(
 
     expect(await json<CatalogResult>(await mutate('catalog', alice, collect, collectKey))).toEqual({
       entry: created.entry,
-      collection: null
+      library: null
     });
-    expect(await json<CollectionEntry[]>(await get('tracking', alice))).toEqual([tombstone]);
+    expect(await json<LibraryEntry[]>(await get('tracking', alice))).toEqual([tombstone]);
 
     const restored = await json<CatalogResult>(
       await mutate('catalog', alice, {
         entry: { ...candidate, id: crypto.randomUUID() },
-        collect: true
+        track: true
       })
     );
     expect(restored.entry).toEqual(created.entry);
-    if (restored.collection === null) throw new Error('Expected a restored collection entry');
-    expect(restored.collection).toMatchObject({
+    if (restored.library === null) throw new Error('Expected a restored collection entry');
+    expect(restored.library).toMatchObject({
       entry: created.entry,
       tracking: {
         entryId: created.entry.id,
@@ -523,9 +519,7 @@ test.skipIf(!integration)(
         progress: { format: 'movie', minutes: 0 }
       }
     });
-    expect(await json<CollectionEntry[]>(await get('tracking', alice))).toEqual([
-      restored.collection
-    ]);
+    expect(await json<LibraryEntry[]>(await get('tracking', alice))).toEqual([restored.library]);
   },
   20000
 );

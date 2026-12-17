@@ -80,7 +80,7 @@ export function validateProgress(progress: unknown, entry: FormatEntry): string 
   return null;
 }
 
-export const collectionEntrySchema = z
+export const libraryEntrySchema = z
   .strictObject({
     entry: catalogEntrySchema,
     tracking: trackingSchema
@@ -103,7 +103,7 @@ export const collectionEntrySchema = z
     }
   });
 
-export type CollectionEntry = z.infer<typeof collectionEntrySchema>;
+export type LibraryEntry = z.infer<typeof libraryEntrySchema>;
 
 export const statuses = {
   backlog: 'Backlog',
@@ -174,11 +174,11 @@ export function newTracking(
   };
 }
 
-export function collectEntry(
+export function trackEntry(
   entry: CatalogEntry,
   order: number,
   updatedAt = new Date().toISOString()
-): CollectionEntry {
+): LibraryEntry {
   const valid = catalogEntrySchema.parse(entry);
   return {
     entry: valid,
@@ -205,7 +205,7 @@ export function fromMovieTracking(movie: Movie): Tracking {
   });
 }
 
-export function fromMovie(movie: Movie): CollectionEntry {
+export function fromMovie(movie: Movie): LibraryEntry {
   const parsed = movieInputSchema.parse(movie);
   const entry = fromMovieEntry({
     id: parsed.id,
@@ -216,7 +216,7 @@ export function fromMovie(movie: Movie): CollectionEntry {
     overview: parsed.overview,
     runtime: parsed.runtime
   });
-  return collectionEntrySchema.parse({
+  return libraryEntrySchema.parse({
     entry,
     tracking: fromMovieTracking(parsed)
   });
@@ -387,7 +387,7 @@ export function reorderQueue<T extends OrderedQueueItem | QueueEntry>(
   });
 }
 
-export function reorderCollectionQueue<T extends QueueEntry>(
+export function reorderLibraryQueue<T extends QueueEntry>(
   entries: Iterable<T>,
   entryId: string,
   step: -1 | 1

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import postgres from 'postgres';
 import type { CatalogEntry } from '../src/lib/catalog';
-import type { CollectionEntry } from '../src/lib/tracking';
+import type { LibraryEntry } from '../src/lib/tracking';
 import { uniqueUser } from './helpers';
 
 type Account = { id: string; name: string; email: string; admin: boolean };
@@ -53,17 +53,17 @@ function setAdmin(actor: Actor, target: Actor, admin: boolean) {
   });
 }
 
-async function collect(actor: Actor, entry: CatalogEntry) {
+async function addToLibrary(actor: Actor, entry: CatalogEntry) {
   const response = await actor.page.request.post('/api/catalog', {
     headers: { ...userHeaders(actor.user.id), 'Idempotency-Key': crypto.randomUUID() },
-    data: { entry, collect: true }
+    data: { entry, track: true }
   });
   await expect(response).toBeOK();
-  const { collection }: { collection: CollectionEntry } = await response.json();
-  return collection;
+  const { library }: { library: LibraryEntry } = await response.json();
+  return library;
 }
 
-async function collection(actor: Actor): Promise<CollectionEntry[]> {
+async function libraryEntries(actor: Actor): Promise<LibraryEntry[]> {
   const response = await actor.page.request.get('/api/tracking', {
     headers: userHeaders(actor.user.id)
   });
@@ -144,7 +144,7 @@ test.describe('Instance administrators on a fresh database', () => {
         const entry: CatalogEntry = {
           id: crypto.randomUUID(),
           format: 'movie',
-          title: 'One catalog entry, two collections',
+          title: 'One catalog entry, two libraries',
           year: null,
           poster: null,
           overview: '',
@@ -152,14 +152,14 @@ test.describe('Instance administrators on a fresh database', () => {
           classifications: [],
           references: []
         };
-        await collect(admin, entry);
-        const memberItem = await collect(member, entry);
+        await addToLibrary(admin, entry);
+        const memberItem = await addToLibrary(member, entry);
         const saved = await member.page.request.put('/api/tracking', {
           headers: { ...userHeaders(member.user.id), 'Idempotency-Key': crypto.randomUUID() },
           data: { ...memberItem.tracking, favourite: true, notes: 'Private member notes' }
         });
         await expect(saved).toBeOK();
-        expect(await collection(member)).toEqual([
+        expect(await libraryEntries(member)).toEqual([
           {
             entry,
             tracking: expect.objectContaining({
@@ -169,7 +169,7 @@ test.describe('Instance administrators on a fresh database', () => {
             })
           }
         ]);
-        expect(await collection(admin)).toEqual([
+        expect(await libraryEntries(admin)).toEqual([
           {
             entry,
             tracking: expect.objectContaining({

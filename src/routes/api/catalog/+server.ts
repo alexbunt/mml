@@ -8,7 +8,7 @@ import {
   sortReferences,
   type CatalogEntry
 } from '#lib/catalog.ts';
-import { newTracking, type CollectionEntry } from '#lib/tracking.ts';
+import { newTracking, type LibraryEntry } from '#lib/tracking.ts';
 import {
   catalogEntryColumns,
   findCatalogClaims,
@@ -24,7 +24,7 @@ import {
   tracking
 } from '#lib/server/movie-schema.ts';
 
-const additionSchema = z.strictObject({ entry: catalogEntrySchema, collect: z.boolean() });
+const additionSchema = z.strictObject({ entry: catalogEntrySchema, track: z.boolean() });
 
 async function readCatalogEtag() {
   const [meta] = await db
@@ -66,14 +66,14 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       sql`select pg_advisory_xact_lock(hashtextextended(${`${userId}:${mutationId}`}, 0))`
     );
     const [previous] = await tx
-      .select({ entry: catalogEntryColumns, collect: catalogMutations.collect })
+      .select({ entry: catalogEntryColumns, track: catalogMutations.collect })
       .from(catalogMutations)
       .innerJoin(catalog, eq(catalog.id, catalogMutations.entryId))
       .where(and(eq(catalogMutations.userId, userId), eq(catalogMutations.id, mutationId)));
 
     if (previous) {
       const entry = previous.entry as CatalogEntry;
-      if (!previous.collect) return { entry, collection: null };
+      if (!previous.track) return { entry, library: null };
       const [row] = await tx
         .select(trackingColumns)
         .from(tracking)
@@ -86,11 +86,11 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         );
       return {
         entry,
-        collection: row ? ({ entry, tracking: row } satisfies CollectionEntry) : null
+        library: row ? ({ entry, tracking: row } satisfies LibraryEntry) : null
       };
     }
 
-    const { entry: proposed, collect } = input.data;
+    const { entry: proposed, track } = input.data;
     proposed.id = proposed.id.toLowerCase();
     const sortedRefs = sortReferences(proposed.references);
     await lockCatalogClaims(tx, [proposed.id], sortedRefs);
@@ -133,11 +133,11 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 
     await tx
       .insert(catalogMutations)
-      .values({ userId, id: mutationId, entryId: entry.id, collect });
-    if (!collect) return { entry, collection: null };
+      .values({ userId, id: mutationId, entryId: entry.id, collect: track });
+    if (!track) return { entry, library: null };
 
     const initial = trackingValues(newTracking(entry, Date.now()));
-    const [collected] = await tx
+    const [tracked] = await tx
       .insert(tracking)
       .values({ ...initial, userId, entryId: entry.id, version: 1 })
       .onConflictDoUpdate({
@@ -146,15 +146,14 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         setWhere: eq(tracking.deleted, true)
       })
       .returning(trackingColumns);
-    if (collected)
-      return { entry, collection: { entry, tracking: collected } satisfies CollectionEntry };
+    if (tracked) return { entry, library: { entry, tracking: tracked } satisfies LibraryEntry };
 
     // Conflict with an active membership: leave Tracking untouched.
     const [existing] = await tx
       .select(trackingColumns)
       .from(tracking)
       .where(and(eq(tracking.userId, userId), eq(tracking.entryId, entry.id)));
-    return { entry, collection: { entry, tracking: existing } satisfies CollectionEntry };
+    return { entry, library: { entry, tracking: existing } satisfies LibraryEntry };
   });
   return result === null
     ? Response.json({ message: mergeConflictMessage }, { status: 409 })

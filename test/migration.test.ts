@@ -18,7 +18,7 @@ import {
   catalogReferences,
   tracking
 } from '../src/lib/server/movie-schema';
-import type { CollectionEntry } from '../src/lib/tracking';
+import type { LibraryEntry } from '../src/lib/tracking';
 
 const integration = process.env.MML_INTEGRATION === 'true';
 
@@ -188,7 +188,7 @@ test.skipIf(!integration)(
           .select({ entry: catalogEntryColumns, tracking: trackingColumns })
           .from(tracking)
           .innerJoin(catalog, eq(catalog.id, tracking.entryId))
-          .where(eq(tracking.userId, aliceId))) as CollectionEntry[];
+          .where(eq(tracking.userId, aliceId))) as LibraryEntry[];
         expect(aliceRows).toHaveLength(2);
         expect(aliceRows.find((r) => r.entry.id === tmdbEntryId)?.tracking).toEqual({
           entryId: tmdbEntryId,

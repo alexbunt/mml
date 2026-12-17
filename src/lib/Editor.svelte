@@ -11,11 +11,11 @@
   import type { Library } from './library.svelte';
   import {
     changeStatus,
-    collectionEntrySchema,
+    libraryEntrySchema,
     priorities,
     statusLabels,
     today,
-    type CollectionEntry,
+    type LibraryEntry,
     type HistoryEntry,
     type TrackingStatus
   } from './tracking';
@@ -24,9 +24,9 @@
     library,
     initial,
     close
-  }: { library: Library; initial: CollectionEntry | null; close: () => void } = $props();
+  }: { library: Library; initial: LibraryEntry | null; close: () => void } = $props();
   let dialog: HTMLDialogElement;
-  let item = $state<CollectionEntry>();
+  let item = $state<LibraryEntry>();
   let entry = $state<CatalogEntry>();
   let query = $state('');
   let tags = $state('');
@@ -140,7 +140,7 @@
     }
   }
 
-  async function add(data: CatalogEntry, collect: boolean, action: string) {
+  async function add(data: CatalogEntry, track: boolean, action: string) {
     if (busy) return;
     message = '';
     try {
@@ -154,7 +154,7 @@
       });
       if (!parsed.success) throw new Error(parsed.error.issues[0].message);
       pending = action;
-      await library.add(parsed.data, collect);
+      await library.add(parsed.data, track);
       close();
     } catch (e) {
       message = (e as Error).message;
@@ -167,7 +167,7 @@
     if (!item || !initial || busy) return;
     message = '';
     try {
-      const draft: CollectionEntry = deleted
+      const draft: LibraryEntry = deleted
         ? { entry: initial.entry, tracking: { ...initial.tracking, deleted: true } }
         : $state.snapshot(item);
       if (!deleted) {
@@ -187,7 +187,7 @@
         if (draft.tracking.status === 'queued' && originalStatus !== 'queued')
           draft.tracking.queueOrder = Date.now();
       }
-      const parsed = collectionEntrySchema.safeParse(draft);
+      const parsed = libraryEntrySchema.safeParse(draft);
       if (!parsed.success) throw new Error(parsed.error.issues[0].message);
       pending = deleted ? 'remove' : 'save';
       await library.save(parsed.data.tracking);
@@ -279,7 +279,7 @@
     {#if matches.local.length}
       <h3 class="my-2">Catalog</h3>
       {#each matches.local as candidate (candidate.id)}
-        {@const inLibrary = library.isCollected(candidate)}
+        {@const inLibrary = library.isInLibrary(candidate)}
         <button
           type="button"
           class="result"
@@ -292,7 +292,7 @@
               size={16}
               class="motion-safe:animate-spin"
             />{/if}
-          <small>{inLibrary ? 'Collected' : 'Collect'}</small>
+          <small>{inLibrary ? 'In library' : 'Add to library'}</small>
         </button>
       {/each}
     {/if}
@@ -324,8 +324,8 @@
       class="grid gap-5"
       onsubmit={(event) => {
         event.preventDefault();
-        const collect = event.submitter?.getAttribute('value') === 'collect';
-        if (entry) void add(entry, collect, collect ? 'collect' : 'catalog');
+        const track = event.submitter?.getAttribute('value') === 'library';
+        if (entry) void add(entry, track, track ? 'library' : 'catalog');
       }}
     >
       {#if entry.references.length === 0}
@@ -378,16 +378,16 @@
           </button>
           <button
             type="submit"
-            value="collect"
+            value="library"
             class="primary"
             disabled={busy}
-            aria-busy={pending === 'collect'}
+            aria-busy={pending === 'library'}
           >
-            {#if pending === 'collect'}<LoaderCircle
+            {#if pending === 'library'}<LoaderCircle
                 size={18}
                 class="motion-safe:animate-spin"
               />{/if}
-            Add &amp; collect
+            Add to library
           </button>
         </div>
       </div>

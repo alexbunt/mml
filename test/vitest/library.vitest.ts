@@ -4,10 +4,10 @@ import { fromMovieEntry, type CatalogEntry } from '../../src/lib/catalog';
 import { Library, type Row } from '../../src/lib/library.svelte';
 import type { CatalogEntry as LegacyCatalogEntry, Movie as LegacyMovie } from '../../src/lib/movie';
 import {
-  collectEntry,
+  trackEntry,
   fromMovieTracking,
   newMovie,
-  type CollectionEntry,
+  type LibraryEntry,
   type Tracking
 } from '../../src/lib/tracking';
 
@@ -26,12 +26,12 @@ function makeEntry(overrides: Partial<CatalogEntry> = {}): CatalogEntry {
   };
 }
 
-function makeCollection(
+function makeLibraryEntry(
   entryOverrides: Partial<CatalogEntry> = {},
   trackingOverrides: Partial<Tracking> = {}
-): CollectionEntry {
+): LibraryEntry {
   const entry = makeEntry(entryOverrides);
-  const base = collectEntry(entry, 1024);
+  const base = trackEntry(entry, 1024);
   return {
     entry,
     tracking: { ...base.tracking, ...trackingOverrides }
@@ -69,7 +69,7 @@ function legacyEntryFrom({
 
 function snapshot(
   input: RequestInfo | URL,
-  items: CollectionEntry[],
+  items: LibraryEntry[],
   extraCatalog: CatalogEntry[] = []
 ) {
   if (String(input) === '/api/catalog') {
@@ -130,15 +130,15 @@ describe('Library sync engine & offline store', () => {
     setOnline(false);
     const { lib } = createLibrary();
     const entry = makeEntry({ title: 'Dune' });
-    const serverItem = makeCollection(
+    const serverItem = makeLibraryEntry(
       { ...entry, id: crypto.randomUUID(), title: 'Dune (canonical)' },
       { version: 3, priority: 'high', queueOrder: 42 }
     );
     await lib.add(entry, true);
-    await vi.waitFor(() => expect(lib.collection).toHaveLength(1));
-    await lib.save({ ...lib.collection[0].tracking, notes: 'offline edit' });
-    await vi.waitFor(() => expect(lib.collection[0].tracking.notes).toBe('offline edit'));
-    expect(lib.collection[0].entry.title).toBe(entry.title);
+    await vi.waitFor(() => expect(lib.items).toHaveLength(1));
+    await lib.save({ ...lib.items[0].tracking, notes: 'offline edit' });
+    await vi.waitFor(() => expect(lib.items[0].tracking.notes).toBe('offline edit'));
+    expect(lib.items[0].entry.title).toBe(entry.title);
     expect(lib.pending).toHaveLength(1);
 
     const postStarted = deferred<void>();
@@ -151,7 +151,7 @@ describe('Library sync engine & offline store', () => {
 
     fetchSpy.mockImplementation(async (input, init) => {
       if (String(input) === '/api/catalog' && init?.method === 'POST') {
-        expect(JSON.parse(String(init.body))).toEqual({ entry, collect: true });
+        expect(JSON.parse(String(init.body))).toEqual({ entry, track: true });
         postStarted.resolve();
         return postResponse.promise;
       }
@@ -172,16 +172,16 @@ describe('Library sync engine & offline store', () => {
     setOnline(true);
     const syncing = lib.sync();
     await postStarted.promise;
-    await lib.save({ ...lib.collection[0].tracking, favourite: true });
-    await vi.waitFor(() => expect(lib.collection[0].tracking.favourite).toBe(true));
+    await lib.save({ ...lib.items[0].tracking, favourite: true });
+    await vi.waitFor(() => expect(lib.items[0].tracking.favourite).toBe(true));
     expect(lib.pending).toHaveLength(1);
-    postResponse.resolve(Response.json({ entry: serverItem.entry, collection: serverItem }));
+    postResponse.resolve(Response.json({ entry: serverItem.entry, library: serverItem }));
 
     await firstPutStarted.promise;
     await vi.waitFor(() =>
-      expect(lib.collection.map((item) => item.entry.id)).toEqual([serverItem.entry.id])
+      expect(lib.items.map((item) => item.entry.id)).toEqual([serverItem.entry.id])
     );
-    await lib.save({ ...lib.collection[0].tracking, notes: 'edit during PUT' });
+    await lib.save({ ...lib.items[0].tracking, notes: 'edit during PUT' });
     firstPutResponse.resolve(Response.json(server));
 
     await syncing;
@@ -203,7 +203,7 @@ describe('Library sync engine & offline store', () => {
     ]);
     expect(putKeys[0]).not.toBe(putKeys[1]);
     expect(lib.catalog).toEqual([serverItem.entry]);
-    expect(lib.collection).toEqual([server]);
+    expect(lib.items).toEqual([server]);
   });
 
   it('keeps a catalog-only add offline across reload without creating personal tracking', async () => {
@@ -213,8 +213,8 @@ describe('Library sync engine & offline store', () => {
     await lib.add(entry, false);
     await vi.waitFor(() => expect(lib.catalog).toEqual([entry]));
     expect(lib.pending).toHaveLength(1);
-    expect(lib.collection).toEqual([]);
-    await expect(lib.save(collectEntry(entry, 1).tracking)).rejects.toThrow(
+    expect(lib.items).toEqual([]);
+    await expect(lib.save(trackEntry(entry, 1).tracking)).rejects.toThrow(
       'This movie is not in your library.'
     );
     stop();
@@ -230,20 +230,20 @@ describe('Library sync engine & offline store', () => {
     fetchSpy.mockImplementation(async (input, init) => {
       if (init?.method) {
         writes.push([String(input), init.method, JSON.parse(String(init.body))]);
-        return Response.json({ entry, collection: null });
+        return Response.json({ entry, library: null });
       }
       return Response.json(String(input) === '/api/catalog' ? [entry] : []);
     });
     setOnline(true);
     await reloaded.sync();
     await vi.waitFor(() => expect(reloaded.pending).toHaveLength(0));
-    expect(writes).toEqual([['/api/catalog', 'POST', { entry, collect: false }]]);
+    expect(writes).toEqual([['/api/catalog', 'POST', { entry, track: false }]]);
     expect(reloaded.catalog).toEqual([entry]);
-    expect(reloaded.collection).toEqual([]);
+    expect(reloaded.items).toEqual([]);
   });
 
   it('reuses an exact pending reference without merging manual entries or changing Tracking', async () => {
-    const queued = makeCollection({}, { status: 'queued', queueOrder: 42, version: 1 });
+    const queued = makeLibraryEntry({}, { status: 'queued', queueOrder: 42, version: 1 });
     fetchSpy.mockImplementation(async (input) => snapshot(input, [queued]));
     const { lib } = createLibrary();
     await vi.waitFor(() => expect(lib.catalog).toEqual([queued.entry]));
@@ -270,7 +270,7 @@ describe('Library sync engine & offline store', () => {
         expect.arrayContaining([queued.entry, first, manual, otherManual])
       );
       expect(lib.pending).toHaveLength(3);
-      expect(lib.collection).toEqual([queued]);
+      expect(lib.items).toEqual([queued]);
     });
   });
 
@@ -278,7 +278,10 @@ describe('Library sync engine & offline store', () => {
     setOnline(false);
     const { lib, owner, stop } = createLibrary();
     const draft = makeEntry({ title: 'Offline title' });
-    const server = makeCollection({ references: draft.references }, { version: 1, queueOrder: 42 });
+    const server = makeLibraryEntry(
+      { references: draft.references },
+      { version: 1, queueOrder: 42 }
+    );
     await lib.add(draft, true);
     await vi.waitFor(() => expect(lib.catalog).toEqual([draft]));
     const posts = new Map<string | null, string>();
@@ -295,7 +298,7 @@ describe('Library sync engine & offline store', () => {
         }
         expect(posts.get(key)).toBe(body);
         replayed.push(key);
-        return Response.json({ entry: server.entry, collection: server });
+        return Response.json({ entry: server.entry, library: server });
       }
       if (init?.method === 'PUT') {
         const body: Tracking = JSON.parse(String(init.body));
@@ -315,11 +318,11 @@ describe('Library sync engine & offline store', () => {
     await vi.waitFor(() => expect(reloaded.catalog).toEqual([draft]));
     await reloaded.add({ ...draft, id: crypto.randomUUID() }, true);
     await reloaded.save({
-      ...reloaded.collection[0].tracking,
+      ...reloaded.items[0].tracking,
       notes: 'changed after lost acknowledgement'
     });
     await vi.waitFor(() =>
-      expect(reloaded.collection[0].tracking.notes).toBe('changed after lost acknowledgement')
+      expect(reloaded.items[0].tracking.notes).toBe('changed after lost acknowledgement')
     );
     expect(reloaded.pending).toHaveLength(1);
 
@@ -338,14 +341,14 @@ describe('Library sync engine & offline store', () => {
       })
     ]);
     expect(reloaded.catalog).toEqual([server.entry]);
-    expect(reloaded.collection).toEqual([saved]);
+    expect(reloaded.items).toEqual([saved]);
   });
 
   it.each(['unedited', 'Use server', 'Keep local'])(
     'settles a lost collect acknowledgement after remote deletion: %s',
     async (resolution) => {
       const draft = makeEntry({ title: 'Offline title' });
-      const membership = makeCollection(
+      const membership = makeLibraryEntry(
         resolution === 'unedited'
           ? { references: draft.references }
           : {
@@ -355,15 +358,15 @@ describe('Library sync engine & offline store', () => {
         { version: 1 }
       );
       const canonical = membership.entry;
-      const tombstone: CollectionEntry = {
+      const tombstone: LibraryEntry = {
         entry: canonical,
         tracking: { ...membership.tracking, version: 2, deleted: true }
       };
-      const recollected: CollectionEntry = {
+      const recollected: LibraryEntry = {
         entry: canonical,
         tracking: { ...membership.tracking, version: 3, deleted: false }
       };
-      const unrelated = makeCollection(
+      const unrelated = makeLibraryEntry(
         {
           title: 'Arrival',
           references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '329865' }]
@@ -373,15 +376,15 @@ describe('Library sync engine & offline store', () => {
       const notes = 'edited after the lost acknowledgement';
       const writes: Array<[string, string, string | null, unknown]> = [];
       let collectKey: string | null = null;
-      let serverItem: CollectionEntry | undefined;
-      let otherItem: CollectionEntry | undefined;
+      let serverItem: LibraryEntry | undefined;
+      let otherItem: LibraryEntry | undefined;
 
       fetchSpy.mockImplementation(async (input, init) => {
         const path = String(input);
         if (!init?.method) {
           return snapshot(
             input,
-            [serverItem, otherItem].filter((item): item is CollectionEntry => item !== undefined)
+            [serverItem, otherItem].filter((item): item is LibraryEntry => item !== undefined)
           );
         }
 
@@ -391,16 +394,16 @@ describe('Library sync engine & offline store', () => {
         if (path === '/api/catalog' && init.method === 'POST') {
           if (body.entry.id === unrelated.entry.id) {
             otherItem = unrelated;
-            return Response.json({ entry: unrelated.entry, collection: otherItem });
+            return Response.json({ entry: unrelated.entry, library: otherItem });
           }
           if (!serverItem) {
             collectKey = key;
             serverItem = membership;
             throw new TypeError('Lost response after commit');
           }
-          if (key === collectKey) return Response.json({ entry: canonical, collection: null });
+          if (key === collectKey) return Response.json({ entry: canonical, library: null });
           serverItem = recollected;
-          return Response.json({ entry: canonical, collection: serverItem });
+          return Response.json({ entry: canonical, library: serverItem });
         }
         if (path === '/api/tracking' && init.method === 'PUT') {
           if (
@@ -421,24 +424,24 @@ describe('Library sync engine & offline store', () => {
       setOnline(false);
       const { lib, owner, stop } = createLibrary();
       await lib.add(draft, true);
-      await vi.waitFor(() => expect(lib.collection[0]?.entry.id).toBe(draft.id));
+      await vi.waitFor(() => expect(lib.items[0]?.entry.id).toBe(draft.id));
       setOnline(true);
       await lib.sync();
       expect(lib.warning).toContain('Local edits are kept');
       expect(collectKey).toBeTruthy();
-      const collect = ['/api/catalog', 'POST', collectKey, { entry: draft, collect: true }];
+      const collect = ['/api/catalog', 'POST', collectKey, { entry: draft, track: true }];
       expect(writes).toEqual([collect]);
 
       serverItem = tombstone;
       setOnline(false);
-      if (resolution !== 'unedited') await lib.save({ ...lib.collection[0].tracking, notes });
+      if (resolution !== 'unedited') await lib.save({ ...lib.items[0].tracking, notes });
       await lib.add(unrelated.entry, true);
       setOnline(true);
       await lib.sync();
       await vi.waitFor(() => {
         expect(lib.catalog).toHaveLength(2);
         expect(lib.catalog).toContainEqual(canonical);
-        expect(lib.collection).toContainEqual(unrelated);
+        expect(lib.items).toContainEqual(unrelated);
       });
       expect(lib.warning).toBe('');
       expect(lib.catalogErrors).toEqual([]);
@@ -448,7 +451,7 @@ describe('Library sync engine & offline store', () => {
         '/api/catalog',
         'POST',
         expect.any(String),
-        { entry: unrelated.entry, collect: true }
+        { entry: unrelated.entry, track: true }
       ]);
       expect(lib.rows).toContainEqual(
         expect.objectContaining(
@@ -459,7 +462,7 @@ describe('Library sync engine & offline store', () => {
       );
 
       if (resolution === 'unedited') {
-        const remote = makeCollection(
+        const remote = makeLibraryEntry(
           {
             title: 'Contact',
             references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '686' }]
@@ -473,8 +476,8 @@ describe('Library sync engine & offline store', () => {
             : snapshot(input, [tombstone, unrelated, remote])
         );
         await lib.sync();
-        await vi.waitFor(() => expect(lib.collection).toContainEqual(remote));
-        expect(lib.collection).toHaveLength(2);
+        await vi.waitFor(() => expect(lib.items).toContainEqual(remote));
+        expect(lib.items).toHaveLength(2);
         expect(lib.pending).toEqual([]);
         expect(lib.warning).toBe('');
         expect(writes).toHaveLength(3);
@@ -508,7 +511,7 @@ describe('Library sync engine & offline store', () => {
         await vi.waitFor(() => {
           expect(reloaded.syncing).toBe(false);
           expect(reloaded.pending).toEqual([]);
-          expect(reloaded.collection).toEqual([unrelated]);
+          expect(reloaded.items).toEqual([unrelated]);
         });
         expect(writes).toHaveLength(3);
       } else {
@@ -516,7 +519,7 @@ describe('Library sync engine & offline store', () => {
         await vi.waitFor(() => {
           expect(reloaded.syncing).toBe(false);
           expect(reloaded.pending).toEqual([]);
-          expect(reloaded.collection).toContainEqual({
+          expect(reloaded.items).toContainEqual({
             entry: canonical,
             tracking: {
               ...recollected.tracking,
@@ -527,7 +530,7 @@ describe('Library sync engine & offline store', () => {
           });
         });
         expect(writes.slice(3)).toEqual([
-          ['/api/catalog', 'POST', expect.any(String), { entry: canonical, collect: true }],
+          ['/api/catalog', 'POST', expect.any(String), { entry: canonical, track: true }],
           [
             '/api/tracking',
             'PUT',
@@ -547,25 +550,25 @@ describe('Library sync engine & offline store', () => {
   );
 
   it('handles 409 conflicts, blocks edits/reorders until resolved, and supports Keep local and Use server', async () => {
-    const baseItem = makeCollection(
+    const baseItem = makeLibraryEntry(
       { title: 'Arrival' },
       { version: 1, status: 'queued', queueOrder: 1024, notes: 'base' }
     );
-    const otherQueued = makeCollection(
+    const otherQueued = makeLibraryEntry(
       {
         title: 'Contact',
         references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '686' }]
       },
       { version: 1, status: 'queued', queueOrder: 2048 }
     );
-    const serverConflict: CollectionEntry = {
+    const serverConflict: LibraryEntry = {
       entry: baseItem.entry,
       tracking: { ...baseItem.tracking, version: 2, notes: 'edited on phone' }
     };
 
     fetchSpy.mockImplementation(async (input) => snapshot(input, [baseItem, otherQueued]));
     const { lib } = createLibrary();
-    await vi.waitFor(() => expect(lib.collection).toHaveLength(2));
+    await vi.waitFor(() => expect(lib.items).toHaveLength(2));
 
     // Local edit hits 409 conflict on push.
     fetchSpy.mockImplementation(async (input, init) => {
@@ -613,13 +616,13 @@ describe('Library sync engine & offline store', () => {
     expect(pushed[0].version).toBe(2);
     expect(pushed[0].notes).toBe('edited on laptop');
     expect(lib.rows.find((r) => r.entryId === baseItem.entry.id)?.conflict).toBeUndefined();
-    expect(lib.collection.find((m) => m.entry.id === baseItem.entry.id)?.tracking.version).toBe(3);
+    expect(lib.items.find((m) => m.entry.id === baseItem.entry.id)?.tracking.version).toBe(3);
 
     // Trigger another 409 conflict, then test "Use server" via discard(row).
-    const serverV4: CollectionEntry = {
+    const serverV4: LibraryEntry = {
       entry: baseItem.entry,
       tracking: {
-        ...lib.collection.find((m) => m.entry.id === baseItem.entry.id)!.tracking,
+        ...lib.items.find((m) => m.entry.id === baseItem.entry.id)!.tracking,
         version: 4,
         notes: 'server wins'
       }
@@ -630,7 +633,7 @@ describe('Library sync engine & offline store', () => {
     });
 
     await lib.save({
-      ...lib.collection.find((m) => m.entry.id === baseItem.entry.id)!.tracking,
+      ...lib.items.find((m) => m.entry.id === baseItem.entry.id)!.tracking,
       notes: 'local loses'
     });
     await vi.waitFor(() =>
@@ -650,14 +653,14 @@ describe('Library sync engine & offline store', () => {
   });
 
   it('rejects stale saves when row.tracking.updatedAt no longer matches', async () => {
-    const serverItem = makeCollection(
+    const serverItem = makeLibraryEntry(
       { title: 'Moon' },
       { version: 1, updatedAt: '2026-02-01T10:00:00.000Z' }
     );
     fetchSpy.mockImplementation(async (input) => snapshot(input, [serverItem]));
 
     const { lib } = createLibrary();
-    await vi.waitFor(() => expect(lib.collection).toHaveLength(1));
+    await vi.waitFor(() => expect(lib.items).toHaveLength(1));
 
     const staleCopy: Tracking = {
       ...serverItem.tracking,
@@ -667,7 +670,7 @@ describe('Library sync engine & offline store', () => {
     await expect(lib.save(staleCopy)).rejects.toThrow(
       'This movie changed. Reopen it to see the latest edits.'
     );
-    expect(lib.collection[0].tracking.notes).toBe('');
+    expect(lib.items[0].tracking.notes).toBe('');
   });
 
   it.each([
@@ -677,11 +680,11 @@ describe('Library sync engine & offline store', () => {
   ])(
     'sets row.error on %i response and allows discard() to restore the server base',
     async (status, body, expectedMessage) => {
-      const syncedItem = makeCollection({ title: 'Heat' }, { version: 1, notes: 'original' });
+      const syncedItem = makeLibraryEntry({ title: 'Heat' }, { version: 1, notes: 'original' });
       fetchSpy.mockImplementation(async (input) => snapshot(input, [syncedItem]));
 
       const { lib } = createLibrary();
-      await vi.waitFor(() => expect(lib.collection).toHaveLength(1));
+      await vi.waitFor(() => expect(lib.items).toHaveLength(1));
 
       fetchSpy.mockImplementation(async (input, init) => {
         if (init?.method === 'PUT') return Response.json(body, { status });
@@ -716,16 +719,16 @@ describe('Library sync engine & offline store', () => {
     await vi.waitFor(() => expect(lib.catalogErrors).toHaveLength(1));
     expect(lib.catalogErrors[0]).toMatchObject({ entry, error: 'Catalog entry rejected.' });
     expect(lib.pending).toHaveLength(1);
-    expect(lib.collection).toHaveLength(1);
+    expect(lib.items).toHaveLength(1);
 
     await lib.discardCatalog(lib.catalogErrors[0].key);
     await vi.waitFor(() => expect(lib.pending).toHaveLength(0));
     expect(lib.catalog).toEqual([]);
-    expect(lib.collection).toEqual([]);
+    expect(lib.items).toEqual([]);
   });
 
   it('does not attach stale 400/422 error if a newer local edit superseded the in-flight PUT', async () => {
-    const item = makeCollection({ title: 'Solaris' }, { version: 1 });
+    const item = makeLibraryEntry({ title: 'Solaris' }, { version: 1 });
     fetchSpy.mockImplementation(async (input) => snapshot(input, [item]));
     const { lib } = createLibrary();
     await vi.waitFor(() => expect(lib.rows).toHaveLength(1));
@@ -782,21 +785,21 @@ describe('Library sync engine & offline store', () => {
   });
 
   it('pushes a soft-delete before collecting the same catalog ID and sends tenant headers', async () => {
-    const old = makeCollection({}, { version: 1, notes: 'old notes' });
+    const old = makeLibraryEntry({}, { version: 1, notes: 'old notes' });
     const entry = old.entry;
     fetchSpy.mockImplementation(async (input) => snapshot(input, [old]));
     const { lib, owner } = createLibrary();
-    await vi.waitFor(() => expect(lib.collection).toEqual([old]));
+    await vi.waitFor(() => expect(lib.items).toEqual([old]));
     setOnline(false);
     await lib.save({ ...old.tracking, deleted: true });
     await lib.add(entry, true);
     await vi.waitFor(() => expect(lib.pending).toHaveLength(2));
 
     const writes: Array<string | undefined> = [];
-    const recollected: CollectionEntry = {
+    const recollected: LibraryEntry = {
       entry,
       tracking: {
-        ...collectEntry(entry, 1, '2026-05-04T12:00:00.000Z').tracking,
+        ...trackEntry(entry, 1, '2026-05-04T12:00:00.000Z').tracking,
         version: 3
       }
     };
@@ -816,9 +819,9 @@ describe('Library sync engine & offline store', () => {
       }
       if (init?.method === 'POST') {
         expect(server.tracking.deleted).toBe(true);
-        expect(JSON.parse(String(init.body))).toEqual({ entry, collect: true });
+        expect(JSON.parse(String(init.body))).toEqual({ entry, track: true });
         server = recollected;
-        return Response.json({ entry, collection: server });
+        return Response.json({ entry, library: server });
       }
       return snapshot(input, [server]);
     });
@@ -827,14 +830,14 @@ describe('Library sync engine & offline store', () => {
     await lib.sync();
 
     expect(writes).toEqual(['PUT', 'POST']);
-    await vi.waitFor(() => expect(lib.collection).toEqual([recollected]));
+    await vi.waitFor(() => expect(lib.items).toEqual([recollected]));
     expect(lib.catalog).toEqual([entry]);
     expect(lib.pending).toHaveLength(0);
   });
 
   it('merges remote pulls without clobbering pending rows, persists ETags across reload, refreshes changed references, and backs off on failure', async () => {
-    const itemA = makeCollection({ title: 'Movie A' }, { version: 1, notes: 'v1' });
-    const itemB = makeCollection(
+    const itemA = makeLibraryEntry({ title: 'Movie A' }, { version: 1, notes: 'v1' });
+    const itemB = makeLibraryEntry(
       {
         title: 'Movie B',
         references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '2' }]
@@ -850,7 +853,7 @@ describe('Library sync engine & offline store', () => {
     const { lib, owner, stop } = createLibrary();
     await vi.waitFor(() => {
       expect(lib.syncing).toBe(false);
-      expect(lib.collection).toHaveLength(2);
+      expect(lib.items).toHaveLength(2);
     });
 
     // Reloading the library reuses persisted ETags so idle sync returns 304 without full downloads.
@@ -863,7 +866,7 @@ describe('Library sync engine & offline store', () => {
     const { lib: reloaded } = createLibrary(owner);
     await vi.waitFor(() => {
       expect(reloaded.syncing).toBe(false);
-      expect(reloaded.collection).toHaveLength(2);
+      expect(reloaded.items).toHaveLength(2);
     });
     expect(reloadHeaders.get('/api/tracking')).toBe('"etag-1"');
     expect(reloadHeaders.get('/api/catalog')).toBe('"catalog-1"');
@@ -873,7 +876,7 @@ describe('Library sync engine & offline store', () => {
     await reloaded.save({ ...itemA.tracking, notes: 'local pending edit' });
     await vi.waitFor(() => expect(reloaded.pending).toHaveLength(1));
 
-    const itemC = makeCollection(
+    const itemC = makeLibraryEntry(
       {
         title: 'Movie C',
         references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '3' }]
@@ -884,11 +887,11 @@ describe('Library sync engine & offline store', () => {
       title: 'Catalog only',
       references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '4' }]
     });
-    const serverA: CollectionEntry = {
+    const serverA: LibraryEntry = {
       entry: itemA.entry,
       tracking: { ...itemA.tracking, version: 5, notes: 'remote v5' }
     };
-    const serverB: CollectionEntry = {
+    const serverB: LibraryEntry = {
       entry: {
         ...itemB.entry,
         references: [
@@ -913,7 +916,7 @@ describe('Library sync engine & offline store', () => {
 
     setOnline(true);
     await reloaded.sync();
-    await vi.waitFor(() => expect(reloaded.collection).toHaveLength(3));
+    await vi.waitFor(() => expect(reloaded.items).toHaveLength(3));
 
     expect(capturedIfNoneMatch.get('/api/tracking')).toBe('"etag-1"');
     expect(capturedIfNoneMatch.get('/api/catalog')).toBe('"catalog-1"');
@@ -921,12 +924,10 @@ describe('Library sync engine & offline store', () => {
     const rowA = reloaded.rows.find((r) => r.entryId === itemA.entry.id) as Row;
     expect(rowA.pending).toBeTruthy();
     expect(rowA.tracking.notes).toBe('local pending edit');
-    expect(reloaded.collection.find((m) => m.entry.id === itemB.entry.id)?.tracking.notes).toBe(
+    expect(reloaded.items.find((m) => m.entry.id === itemB.entry.id)?.tracking.notes).toBe(
       'remote v2'
     );
-    expect(reloaded.collection.find((m) => m.entry.id === itemC.entry.id)?.entry.title).toBe(
-      'Movie C'
-    );
+    expect(reloaded.items.find((m) => m.entry.id === itemC.entry.id)?.entry.title).toBe('Movie C');
 
     // Even when entry count and tracking version do not change, a new attached reference refreshes cache.
     const enrichedCatalogOnly: CatalogEntry = {
@@ -959,9 +960,9 @@ describe('Library sync engine & offline store', () => {
       expect(reloaded.catalog.find((e) => e.id === catalogOnly.id)?.references).toEqual(
         enrichedCatalogOnly.references
       );
-      expect(
-        reloaded.collection.find((m) => m.entry.id === itemB.entry.id)?.entry.references
-      ).toEqual(enrichedEntryB.references);
+      expect(reloaded.items.find((m) => m.entry.id === itemB.entry.id)?.entry.references).toEqual(
+        enrichedEntryB.references
+      );
     });
 
     const jsonSpy = vi.fn();
@@ -1074,7 +1075,7 @@ describe('Library sync engine & offline store', () => {
     // Open upgraded client offline first to verify in-place Dexie v2 -> v4 conversion without network.
     setOnline(false);
     const { lib, stop } = createLibrary(owner);
-    await vi.waitFor(() => expect(lib.collection).toHaveLength(1));
+    await vi.waitFor(() => expect(lib.items).toHaveLength(1));
 
     // Legacy `movies` store is gone, `sending` preserved snapshot A (not reconstructed from B),
     // and `watching` converted to `in-progress` without adding a new viewing or changing timestamps.
@@ -1096,7 +1097,7 @@ describe('Library sync engine & offline store', () => {
     // Reload offline once more to prove upgraded state persists cleanly.
     stop();
     const { lib: reloaded } = createLibrary(owner);
-    await vi.waitFor(() => expect(reloaded.collection).toHaveLength(1));
+    await vi.waitFor(() => expect(reloaded.items).toHaveLength(1));
     expect(reloaded.rows[0].sending?.key).toBe(keyA);
     expect(reloaded.rows[0].pending).toBe(keyB);
 
@@ -1167,8 +1168,8 @@ describe('Library sync engine & offline store', () => {
 
     // Fresh device observes version 4 with both A and B applied exactly once.
     const { lib: freshDevice } = createLibrary();
-    await vi.waitFor(() => expect(freshDevice.collection).toHaveLength(1));
-    expect(freshDevice.collection[0]).toEqual({
+    await vi.waitFor(() => expect(freshDevice.items).toHaveLength(1));
+    expect(freshDevice.items[0]).toEqual({
       entry: canonicalEntry,
       tracking: expect.objectContaining({
         entryId: canonicalEntry.id,
@@ -1375,29 +1376,29 @@ describe('Library sync engine & offline store', () => {
         return Response.json({ entry: serverEntries.get(saved.entryId)!, tracking: saved });
       }
       if (path === '/api/catalog' && init?.method === 'POST') {
-        const body = JSON.parse(String(init.body)) as { entry: CatalogEntry; collect: boolean };
+        const body = JSON.parse(String(init.body)) as { entry: CatalogEntry; track: boolean };
         const key = new Headers(init.headers).get('Idempotency-Key');
-        order.push(`POST:${key}:${body.collect}`);
+        order.push(`POST:${key}:${body.track}`);
         if (key === addOnlyKey) {
           serverEntries.set(canonicalAddOnly.id, canonicalAddOnly);
-          return Response.json({ entry: canonicalAddOnly, collection: null });
+          return Response.json({ entry: canonicalAddOnly, library: null });
         }
         if (key === addCollectKey) {
           serverEntries.set(canonicalAddCollect.id, canonicalAddCollect);
-          const initial = { ...collectEntry(canonicalAddCollect, 100).tracking, version: 1 };
+          const initial = { ...trackEntry(canonicalAddCollect, 100).tracking, version: 1 };
           serverTracking.set(canonicalAddCollect.id, initial);
           return Response.json({
             entry: canonicalAddCollect,
-            collection: { entry: canonicalAddCollect, tracking: initial }
+            library: { entry: canonicalAddCollect, tracking: initial }
           });
         }
         if (key === reCollectKey) {
           expect(serverTracking.get(tombstoneMovie.id)?.deleted).toBe(true);
-          const restored = { ...collectEntry(canonicalRecollect, 200).tracking, version: 4 };
+          const restored = { ...trackEntry(canonicalRecollect, 200).tracking, version: 4 };
           serverTracking.set(canonicalRecollect.id, restored);
           return Response.json({
             entry: canonicalRecollect,
-            collection: { entry: canonicalRecollect, tracking: restored }
+            library: { entry: canonicalRecollect, tracking: restored }
           });
         }
       }
@@ -1422,7 +1423,7 @@ describe('Library sync engine & offline store', () => {
       expect(reloaded.rows.find((r) => r.entryId === addCollectEntry.id)).toBeUndefined();
       expect(reloaded.rows.find((r) => r.entryId === reCollectLocalId)).toBeUndefined();
       expect(
-        reloaded.collection.find((c) => c.entry.id === canonicalAddCollectId)?.tracking
+        reloaded.items.find((c) => c.entry.id === canonicalAddCollectId)?.tracking
       ).toMatchObject({
         version: 2,
         status: 'in-progress',
@@ -1431,9 +1432,9 @@ describe('Library sync engine & offline store', () => {
       });
     });
     // Recollected item exists once at canonical UUID; add-only item is in catalog but not collection.
-    expect(reloaded.collection.filter((c) => c.entry.id === tombstoneMovie.id)).toHaveLength(1);
+    expect(reloaded.items.filter((c) => c.entry.id === tombstoneMovie.id)).toHaveLength(1);
     expect(reloaded.catalog.some((e) => e.id === addOnlyEntry.id)).toBe(true);
-    expect(reloaded.collection.some((c) => c.entry.id === addOnlyEntry.id)).toBe(false);
+    expect(reloaded.items.some((c) => c.entry.id === addOnlyEntry.id)).toBe(false);
     // Unresolved conflict and errored draft remain intact.
     expect(reloaded.rows.find((r) => r.entryId === conflictBase.id)?.conflict).toEqual(
       fromMovieTracking(conflictServer)

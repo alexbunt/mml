@@ -3,7 +3,7 @@ import Dexie from 'dexie';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '../../src/lib/auth-client';
 import type { CatalogEntry } from '../../src/lib/catalog';
-import { collectEntry, type CollectionEntry, type Tracking } from '../../src/lib/tracking';
+import { trackEntry, type LibraryEntry, type Tracking } from '../../src/lib/tracking';
 
 const signOutMock = vi.fn<() => Promise<{ error?: { message?: string } | null }>>();
 
@@ -20,10 +20,10 @@ vi.mock('../../src/lib/auth-client', () => ({
 import Dashboard from '../../src/lib/Dashboard.svelte';
 import Page from '../../src/routes/+page.svelte';
 
-function makeCollection(
+function makeLibraryEntry(
   entryOverrides: Partial<CatalogEntry> = {},
   trackingOverrides: Partial<Tracking> = {}
-): CollectionEntry {
+): LibraryEntry {
   const entry: CatalogEntry = {
     id: crypto.randomUUID(),
     format: 'movie',
@@ -36,7 +36,7 @@ function makeCollection(
     references: [],
     ...entryOverrides
   };
-  const base = collectEntry(entry, 1024);
+  const base = trackEntry(entry, 1024);
   return {
     entry,
     tracking: { ...base.tracking, version: 1, ...trackingOverrides }
@@ -93,7 +93,7 @@ describe('Dashboard.svelte', () => {
   });
 
   function renderDashboard(
-    items: CollectionEntry[],
+    items: LibraryEntry[],
     loadTracking: () => Response | Promise<Response> = () => Response.json(items)
   ) {
     const userId = `dash-${crypto.randomUUID()}`;
@@ -115,7 +115,7 @@ describe('Dashboard.svelte', () => {
   }
 
   it.each(['populated', 'empty'])('shows loading before a %s library settles', async (result) => {
-    const item = makeCollection({ title: 'Arrival' });
+    const item = makeLibraryEntry({ title: 'Arrival' });
     const items = result === 'populated' ? [item] : [];
     let release: ((response: Response) => void) | undefined;
     const loadTracking = vi.fn(() => new Promise<Response>((resolve) => (release = resolve)));
@@ -145,7 +145,7 @@ describe('Dashboard.svelte', () => {
       expect(syncButton().disabled).toBe(true);
       expect(syncButton().getAttribute('aria-busy')).toBe('true');
 
-      const updated: CollectionEntry = {
+      const updated: LibraryEntry = {
         entry: { ...item.entry, title: 'Arrival (updated)' },
         tracking: { ...item.tracking, version: item.tracking.version + 1 }
       };
@@ -160,7 +160,7 @@ describe('Dashboard.svelte', () => {
 
   it('supports search, status/priority/tag filters, reset, sorting, and grid/list toggle', async () => {
     const items = [
-      makeCollection(
+      makeLibraryEntry(
         { title: 'Zodiac', year: 2007 },
         {
           status: 'completed',
@@ -170,7 +170,7 @@ describe('Dashboard.svelte', () => {
           updatedAt: '2026-01-01T00:00:00.000Z'
         }
       ),
-      makeCollection(
+      makeLibraryEntry(
         { title: 'Alien', year: 1979 },
         {
           status: 'queued',
@@ -180,7 +180,7 @@ describe('Dashboard.svelte', () => {
           updatedAt: '2026-03-01T00:00:00.000Z'
         }
       ),
-      makeCollection(
+      makeLibraryEntry(
         { title: 'Blade Runner', year: 1982 },
         {
           status: 'backlog',
@@ -257,7 +257,7 @@ describe('Dashboard.svelte', () => {
 
   it('shows Favourites tab and orders History timeline chronologically', async () => {
     const items = [
-      makeCollection(
+      makeLibraryEntry(
         { title: 'Arrival' },
         {
           favourite: true,
@@ -268,7 +268,7 @@ describe('Dashboard.svelte', () => {
           ]
         }
       ),
-      makeCollection(
+      makeLibraryEntry(
         { title: 'Heat' },
         {
           favourite: false,
@@ -311,15 +311,15 @@ describe('Dashboard.svelte', () => {
   });
 
   it('reorders movies in Queue tab and persists updated queueOrder', async () => {
-    const first = makeCollection(
+    const first = makeLibraryEntry(
       { title: 'Dune' },
       { status: 'queued', queueOrder: 1024, priority: 'high' }
     );
-    const second = makeCollection(
+    const second = makeLibraryEntry(
       { title: 'Moon' },
       { status: 'queued', queueOrder: 2048, priority: 'normal' }
     );
-    const third = makeCollection(
+    const third = makeLibraryEntry(
       { title: 'Solaris' },
       { status: 'queued', queueOrder: 3072, priority: 'low' }
     );
@@ -335,7 +335,7 @@ describe('Dashboard.svelte', () => {
         const body = JSON.parse(String(init.body)) as Tracking;
         putBodies.push(body);
         const entry = serverItems.get(body.entryId)!.entry;
-        const saved: CollectionEntry = { entry, tracking: { ...body, version: body.version + 1 } };
+        const saved: LibraryEntry = { entry, tracking: { ...body, version: body.version + 1 } };
         serverItems.set(saved.entry.id, saved);
         return Response.json(saved);
       }
@@ -371,8 +371,8 @@ describe('Dashboard.svelte', () => {
   });
 
   it('warns before signing out when there are unsynced pending edits, and allows forcing sign-out', async () => {
-    const first = makeCollection({ title: 'Dune' }, { status: 'queued', queueOrder: 1024 });
-    const second = makeCollection({ title: 'Moon' }, { status: 'queued', queueOrder: 2048 });
+    const first = makeLibraryEntry({ title: 'Dune' }, { status: 'queued', queueOrder: 1024 });
+    const second = makeLibraryEntry({ title: 'Moon' }, { status: 'queued', queueOrder: 2048 });
     const userId = `signout-${crypto.randomUUID()}`;
     dbNames.push('mml-' + userId);
     const session = makeSession(userId);

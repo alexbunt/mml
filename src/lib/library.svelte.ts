@@ -15,7 +15,7 @@ import {
   progressEquals,
   reorderQueue,
   sortQueue,
-  type CollectionEntry,
+  type LibraryEntry,
   type Tracking
 } from './tracking';
 
@@ -152,8 +152,8 @@ export class Library {
     }
     return map;
   });
-  collection = $derived.by(() => {
-    const items: CollectionEntry[] = [];
+  items = $derived.by(() => {
+    const items: LibraryEntry[] = [];
     for (const row of this.rows) {
       if (row.tracking.deleted) continue;
       const resolved = this.resolveEntry(row);
@@ -322,7 +322,7 @@ export class Library {
     return this.catalogById.get(id) ?? this.opByLocalId.get(row.entryId)?.entry;
   }
 
-  isCollected(entry: Pick<CatalogEntry, 'id' | 'references'>): boolean {
+  isInLibrary(entry: Pick<CatalogEntry, 'id' | 'references'>): boolean {
     const refKeys = new Set(entry.references.map(providerReferenceKey));
     for (const row of this.rows) {
       if (row.tracking.deleted) continue;
@@ -346,7 +346,7 @@ export class Library {
           this.rows = rows;
           this.cachedCatalog = catalog;
           this.catalogOps = ops;
-          if (settled || this.collection.length || this.catalog.length) this.loading = false;
+          if (settled || this.items.length || this.catalog.length) this.loading = false;
         },
         error: () => {
           this.warning = 'Cannot open local library. Allow browser storage and reload.';
@@ -400,7 +400,7 @@ export class Library {
     return res;
   }
 
-  async add(input: CatalogEntry, collect: boolean) {
+  async add(input: CatalogEntry, track: boolean) {
     const proposal: CatalogEntry = { ...input, references: sortReferences(input.references) };
     await this.db.transaction('rw', this.table, this.entries, this.ops, async () => {
       const [ops, cachedEntries, allRows] = await Promise.all([
@@ -460,11 +460,11 @@ export class Library {
         return !!rowEntry?.references.some((ref) => refKeys.has(providerReferenceKey(ref)));
       });
 
-      if (!collect && (cached.kind === 'reuse' || queued.kind === 'reuse' || rows.length)) return;
-      if (collect && rows.some(({ tracking }) => !tracking.deleted)) return;
+      if (!track && (cached.kind === 'reuse' || queued.kind === 'reuse' || rows.length)) return;
+      if (track && rows.some(({ tracking }) => !tracking.deleted)) return;
       const key = crypto.randomUUID();
-      if (!collect) {
-        await this.ops.add({ key, entry, collect });
+      if (!track) {
+        await this.ops.add({ key, entry, collect: track });
         return;
       }
       // Leave the old tombstone in place until its PUT is acknowledged.
@@ -476,7 +476,7 @@ export class Library {
       );
       const localId = rows.some((row) => row.entryId === entry.id) ? crypto.randomUUID() : entry.id;
       const tracking = { ...newTracking(entry, Date.now()), entryId: localId };
-      await this.ops.add({ key, entry, collect, localId, after: waiting?.entryId });
+      await this.ops.add({ key, entry, collect: track, localId, after: waiting?.entryId });
       await this.table.put({
         entryId: localId,
         ...(localId !== entry.id ? { catalogId: entry.id } : {}),
@@ -649,7 +649,7 @@ export class Library {
       body: JSON.stringify(sent.tracking)
     });
     const result = (await res.json().catch(() => null)) as
-      CollectionEntry | { message?: string } | null;
+      LibraryEntry | { message?: string } | null;
     return this.db.transaction('rw', this.table, this.entries, async () => {
       const current = await this.table.get(id);
       if (!current?.pending) return false;
@@ -688,11 +688,11 @@ export class Library {
   }
 
   private async pushCatalog(op: CatalogOp) {
-    const { key, entry, collect, localId } = op;
+    const { key, entry, collect: track, localId } = op;
     const res = await this.request('catalog', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
-      body: JSON.stringify({ entry, collect })
+      body: JSON.stringify({ entry, track })
     });
     if (!res.ok) {
       if (![400, 404, 409, 422].includes(res.status))
@@ -701,16 +701,16 @@ export class Library {
       await this.ops.update(key, { error: result?.message || 'Could not save catalog entry.' });
       return;
     }
-    const result: { entry: CatalogEntry; collection: CollectionEntry | null } = await res.json();
+    const result: { entry: CatalogEntry; library: LibraryEntry | null } = await res.json();
     if (
       !result?.entry?.id ||
-      (collect && result.collection !== null && !result.collection?.tracking?.entryId)
+      (track && result.library !== null && !result.library?.tracking?.entryId)
     )
       throw new Error('Catalog write was not acknowledged.');
     await this.db.transaction('rw', this.table, this.entries, this.ops, this.meta, async () => {
       await this.entries.put(result.entry);
-      if (localId && result.collection) {
-        const server = result.collection.tracking;
+      if (localId && result.library) {
+        const server = result.library.tracking;
         const canonicalId = server.entryId;
         const local = await this.table.get(localId);
         const existing = localId === canonicalId ? undefined : await this.table.get(canonicalId);
@@ -733,7 +733,7 @@ export class Library {
               }
             : (dirty ?? { entryId: canonicalId, tracking: server })
         );
-      } else if (localId && result.collection === null) {
+      } else if (localId && result.library === null) {
         const id = result.entry.id;
         const local = await this.table.get(localId);
         const existing = localId === id ? undefined : await this.table.get(id);
@@ -778,9 +778,9 @@ export class Library {
         }
       }
       await this.ops.delete(key);
-      if (collect && result.collection === null) await this.meta.delete('trackingETag');
+      if (track && result.library === null) await this.meta.delete('trackingETag');
     });
-    if (collect && result.collection === null) this.trackingETag = '';
+    if (track && result.library === null) this.trackingETag = '';
   }
 
   private async pullTracking() {
@@ -791,7 +791,7 @@ export class Library {
     );
     if (res.status === 304) return;
     if (!res.ok) throw new Error('Could not load library.');
-    const remote: CollectionEntry[] = await res.json();
+    const remote: LibraryEntry[] = await res.json();
     const nextETag = res.headers.get('etag') ?? '';
     await this.db.transaction('rw', this.table, this.entries, this.meta, async () => {
       const ids = remote.map((item) => item.entry.id);
