@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  partId,
   providerReferenceKey,
   type CatalogCandidate,
   type CatalogEntry
@@ -9,7 +10,7 @@ import Editor from '../../src/lib/Editor.svelte';
 import type { Library } from '../../src/lib/library.svelte';
 import { trackEntry, today, type LibraryEntry, type Tracking } from '../../src/lib/tracking';
 
-const arrival: CatalogCandidate = {
+const arrival = {
   format: 'movie',
   title: 'Arrival',
   year: 2016,
@@ -18,14 +19,16 @@ const arrival: CatalogCandidate = {
   metadata: { runtime: 116 },
   classifications: [],
   references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '329865' }]
-};
+} satisfies CatalogCandidate;
 
-function makeEntry(overrides: Partial<CatalogEntry> = {}): CatalogEntry {
+type MovieEntry = Extract<CatalogEntry, { format: 'movie' }>;
+
+function makeEntry(overrides: Partial<MovieEntry> = {}): MovieEntry {
   return { ...structuredClone(arrival), id: crypto.randomUUID(), ...overrides };
 }
 
 function makeLibraryEntry(
-  entryOverrides: Partial<CatalogEntry> = {},
+  entryOverrides: Partial<MovieEntry> = {},
   trackingOverrides: Partial<Tracking> = {}
 ): LibraryEntry {
   const entry = makeEntry(entryOverrides);
@@ -56,15 +59,13 @@ function makeLibrary(
     );
   };
   const library = {
-    offline: false,
-    items,
-    catalog: [] as CatalogEntry[],
+    offline: overrides.offline ?? false,
+    catalog: overrides.catalog ?? [],
     isInLibrary,
     request,
     save,
-    add,
-    ...overrides
-  } as unknown as Library;
+    add
+  };
   return { library, request, save, add };
 }
 
@@ -281,6 +282,48 @@ describe('Editor.svelte', () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  it('does not open the movie editor for an episode with minute progress', async () => {
+    const seasonId = crypto.randomUUID();
+    const episode: CatalogEntry = {
+      ...makeEntry(),
+      id: await partId(seasonId, 'episode', 1),
+      format: 'episode',
+      metadata: { parentId: seasonId, number: 1, runtime: 45 }
+    };
+    const { library, save } = makeLibrary();
+    const close = vi.fn();
+    render(Editor, { library, initial: trackEntry(episode, 1024), close });
+
+    expect(close).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('excludes series from movie search and manual title matching', async () => {
+    const movie = makeEntry({ title: 'Arrival Again', references: [] });
+    const series: CatalogEntry = {
+      ...makeEntry({ year: null, references: [] }),
+      format: 'series',
+      metadata: {}
+    };
+    const { library, add } = makeLibrary({ catalog: [series, movie] });
+    render(Editor, { library, initial: null, close: vi.fn() });
+
+    await fireEvent.input(screen.getByLabelText('Search movies'), {
+      target: { value: 'Arrival' }
+    });
+    expect(screen.getByRole('button', { name: 'Arrival Again 2016 Add to library' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Arrival Add to library' })).toBeNull();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Add manually' }));
+    expect(screen.queryByText(/Matches Arrival/)).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Add to library' }));
+    expect(add).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ format: 'movie', title: 'Arrival' }),
+      true
+    );
+  });
+
   it.each([
     { label: 'Add to catalog', track: false },
     { label: 'Add to library', track: true }
@@ -318,9 +361,18 @@ describe('Editor.svelte', () => {
         ...detailCandidate,
         metadata: { runtime: null }
       };
+      const series: CatalogCandidate = {
+        ...searchCandidate,
+        format: 'series',
+        title: 'Alien Series',
+        metadata: {},
+        references: [{ provider: 'tmdb', mediaType: 'tv', externalId: '679' }]
+      };
       const details = Promise.withResolvers<Response>();
       request
-        .mockResolvedValueOnce(Response.json([knownTitle, searchCandidate, searchCandidate]))
+        .mockResolvedValueOnce(
+          Response.json([knownTitle, series, searchCandidate, searchCandidate])
+        )
         .mockReturnValueOnce(details.promise)
         .mockResolvedValueOnce(Response.json(detailCandidate));
 
@@ -333,6 +385,7 @@ describe('Editor.svelte', () => {
       const newBtn = await screen.findByRole<HTMLButtonElement>('button', { name: 'Aliens 1986' });
       expect(screen.getByRole('button', { name: 'Aliens 1986 Add to library' })).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Alien 1979' })).toBeNull();
+      expect(screen.queryByRole('button', { name: /Alien Series/ })).toBeNull();
       expect(add).not.toHaveBeenCalled();
       expect(save).not.toHaveBeenCalled();
       const existing = screen.getByRole<HTMLButtonElement>('button', {

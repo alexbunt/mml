@@ -23,11 +23,14 @@ An administrator’s consolidation of duplicate **Catalog entries** for the same
 
 ### Library & Tracking
 
+**Ownership**:
+The set of **Editions** a user owns, independent of their **Library** and **Collections**. A user can own several **Editions** of the same **Catalog entry**.
+
 **Library**:
-A user’s personal selection of **Catalog entries** they track, independent of media ownership. Child part tracking rolls up to the parent entry, though any structural part can also be tracked on its own.
+A user’s personal selection of **Catalog entries** they track, independent of **Ownership**. Tracked parts appear once under their root series, even when the user doesn’t track the series itself.
 
 **Tracking**:
-A user’s personal record of a **Catalog entry**’s status, progress, history, rating, review, notes, tags, priority, favourite status, and optional **Edition**. A user must add an entry to their **Library** before tracking it.
+A user’s single record of status, progress, history, rating, review, notes, tags, priority and favourite status for a **Catalog entry** in their **Library**. All **Editions** share that record.
 
 **Untrack**:
 Remove a **Catalog entry** from a **Library** without erasing its **Tracking**. The retained record is private and inactive until the user adds the entry to their **Library** again.

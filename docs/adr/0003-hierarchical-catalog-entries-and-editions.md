@@ -1,6 +1,6 @@
 # Model structural parts as hierarchical Catalog entries and variants as Editions
 
-Structural parts of a work—seasons, episodes, volumes, chapters, and issues—are first-class **Catalog entries** arranged in a hierarchy rather than nested metadata inside a single parent record. Different cuts, releases, printings, platforms, and audio recordings of the same creative work are modeled as **Editions** under one **Catalog entry**. This lets users place specific episodes, volumes, or issues directly into **Collections**, rate or track them individually, and keep unified work-level ratings across **Editions** while allowing progress units and **Collection** pins to target a specific **Edition**.
+Structural parts of a work—seasons, episodes, volumes, chapters, and issues—are first-class **Catalog entries** arranged in a hierarchy. Users can track, rate or curate each part independently. Different cuts, releases, printings, platforms and audio recordings of the same work are **Editions** of one **Catalog entry**. **Ownership** identifies which **Editions** a user owns; **Tracking** describes the work or part, regardless of **Edition**.
 
 ## Considered Options
 
@@ -12,5 +12,6 @@ Structural parts of a work—seasons, episodes, volumes, chapters, and issues—
 
 - A **Catalog entry** can belong to parent entries—including chapters or issues linked both to a series and to a collected volume—while continuous progress within an entry (such as minutes, pages, or percentage) stays on **Tracking** rather than becoming child entries.
 - Child **Catalog entries** can be populated from metadata providers or created on demand when a user tracks or curates an uncataloged part of an ongoing or manual work.
-- In a user’s **Library**, child part tracking rolls up to the parent entry rather than cluttering top-level **Library** views with individual episodes or chapters, while any structural part can still be added and tracked on its own.
-- **Tracking** attaches to a **Catalog entry** and optionally records an **Edition**, allowing edition-specific units (such as pages vs. minutes) without splitting the work. **Collection** memberships reference a **Catalog entry** and may optionally pin a specific **Edition**.
+- **Library** views group tracked parts under their root series. A chapter linked through both series and volume appears once. Grouping neither adds the series to the **Library** nor creates or updates parent **Tracking**. It calculates no completion percentage and propagates no status.
+- A user can own several **Editions** without tracking the work, or track it without owning any. Changing **Ownership** never changes progress, rating or history. Tying progress to an **Edition** would require deciding how to convert units such as pages and minutes when switching releases.
+- **Collection** memberships may pin an **Edition** of their **Catalog entry** without requiring or granting **Ownership**.

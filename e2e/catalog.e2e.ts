@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { CatalogEntry } from '../src/lib/catalog';
+import type { LibraryEntry } from '../src/lib/tracking';
 import { getSessionUserId, signUp, uniqueUser, waitForSynced } from './helpers';
 
 test('separates shared Dune catalog entries from private library and tracking', async ({
@@ -125,4 +126,72 @@ test('separates shared Dune catalog entries from private library and tracking', 
   } finally {
     await bobContext.close();
   }
+});
+
+test('groups tracked episodes and chapters once without tracking their parents', async ({
+  page
+}) => {
+  await signUp(page, uniqueUser('catalog-parts'));
+  const headers = { 'X-MML-User': (await getSessionUserId(page))! };
+
+  async function add(
+    format: CatalogEntry['format'],
+    metadata: CatalogEntry['metadata'],
+    track = false
+  ): Promise<CatalogEntry> {
+    const id = crypto.randomUUID();
+    const entry = {
+      id,
+      format,
+      title: `${format} ${id}`,
+      year: null,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata
+    };
+    const response = await page.request.post('/api/catalog', {
+      headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
+      data: { entry, track }
+    });
+    await expect(response).toBeOK();
+    return (await response.json()).entry;
+  }
+
+  const television = await add('series', {});
+  const season = await add('season', { parentId: television.id, number: 1 });
+  const episode = await add('episode', { parentId: season.id, number: 1 }, true);
+  const print = await add('series', {});
+  const volume = await add('volume', { parentId: print.id, number: 1 });
+  const chapter = await add(
+    'chapter',
+    { parentId: print.id, volumeId: volume.id, number: 1 },
+    true
+  );
+
+  await page.reload();
+  const summaries = page.locator('main details > summary');
+  await expect(summaries).toHaveCount(2);
+  for (const [root, leaf] of [
+    [television, episode],
+    [print, chapter]
+  ] as const) {
+    const summary = summaries.filter({ hasText: root.title });
+    await expect(summary).toHaveText(root.title);
+    await summary.click();
+    const group = page
+      .locator('details')
+      .filter({ has: page.getByText(root.title, { exact: true }) });
+    await expect(
+      group.getByRole('heading', { level: 3, name: leaf.title, exact: true })
+    ).toBeVisible();
+    await expect(page.locator('main h3').filter({ hasText: leaf.title })).toHaveCount(1);
+  }
+
+  const response = await page.request.get('/api/tracking', { headers });
+  await expect(response).toBeOK();
+  const items: LibraryEntry[] = await response.json();
+  const trackedIds = items.map(({ tracking }) => tracking.entryId).sort();
+  expect(trackedIds).toEqual([episode.id, chapter.id].sort());
 });

@@ -1,16 +1,26 @@
 import { and, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import {
+  extendEntry,
+  isPart,
+  mergeConflictMessage,
+  partId,
   providerReferenceKey,
   providerReferenceSchema,
   reconcileCatalogIdentity,
+  validateParents,
+  volumeId,
   type CatalogEntry,
+  type Edition,
   type ProviderReference
 } from '../catalog';
 import type { Tracking } from '../tracking';
 import { db } from './db';
-import { catalog, catalogReferences, tracking } from './movie-schema';
+import { catalog, catalogReferences, editions, tracking } from './movie-schema';
 
 type Executor = Pick<typeof db, 'select' | 'insert' | 'update' | 'execute'>;
+
+// Drizzle strips column qualifiers in single-table selects; keep the outer ID explicit.
+const outerCatalogId = sql`${catalog}."id"`;
 
 export const aggregatedReferences = sql<ProviderReference[]>`coalesce(
   (
@@ -23,10 +33,28 @@ export const aggregatedReferences = sql<ProviderReference[]>`coalesce(
       order by ${catalogReferences.provider}, ${catalogReferences.mediaType}, ${catalogReferences.externalId}
     )
     from ${catalogReferences}
-    where ${catalogReferences.catalogId} = ${catalog.id}
+    where ${catalogReferences.catalogId} = ${outerCatalogId}
   ),
   '[]'::jsonb
 )`;
+
+const aggregatedEditions = sql<Edition[]>`coalesce(
+   (
+     select jsonb_agg(
+       jsonb_strip_nulls(jsonb_build_object(
+         'id', ${editions.id},
+         'title', ${editions.title},
+         'runtime', ${editions.runtime},
+         'pages', ${editions.pages},
+         'identifiers', ${editions.identifiers}
+       ))
+       order by ${editions.id}
+     )
+     from ${editions}
+     where ${editions.entryId} = ${outerCatalogId}
+   ),
+   '[]'::jsonb
+ )`;
 
 export const catalogEntryColumns = {
   id: catalog.id,
@@ -37,7 +65,8 @@ export const catalogEntryColumns = {
   overview: catalog.overview,
   classifications: catalog.classifications,
   metadata: catalog.metadata,
-  references: aggregatedReferences
+  references: aggregatedReferences,
+  editions: aggregatedEditions
 };
 
 export const trackingColumns = {
@@ -75,12 +104,14 @@ export function trackingValues(item: Tracking) {
 export async function lockCatalogClaims(
   tx: Executor,
   ids: readonly string[],
-  references: readonly ProviderReference[]
+  references: readonly ProviderReference[],
+  editionIds: readonly string[] = []
 ) {
   const keys = [
     ...new Set([
       ...ids.map((id) => `id:${id.toLowerCase()}`),
-      ...references.map((ref) => `ref:${providerReferenceKey(ref)}`)
+      ...references.map((ref) => `ref:${providerReferenceKey(ref)}`),
+      ...editionIds.map((id) => `edition:${id.toLowerCase()}`)
     ])
   ].sort();
   for (const key of keys) {
@@ -114,6 +145,115 @@ export async function findCatalogClaims(
     .from(catalog)
     .where(inArray(catalog.id, [...matchedIds]));
   return rows as CatalogEntry[];
+}
+
+const identityConflict = { message: mergeConflictMessage, status: 409 } as const;
+
+// Runs inside the caller's transaction so catalog, mutation and tracking writes commit together.
+export async function writeCatalogEntry(tx: Executor, proposed: CatalogEntry) {
+  const suppliedId = proposed.id.toLowerCase();
+  const parentIds: string[] = [];
+  let id = suppliedId;
+  if (isPart(proposed)) {
+    const { parentId, number } = proposed.metadata;
+    parentIds.push(parentId);
+    const grouping = volumeId(proposed);
+    if (grouping) parentIds.push(grouping);
+    if (parentIds.includes(suppliedId))
+      return { message: 'A Catalog entry cannot be its own parent.', status: 400 } as const;
+    id = await partId(parentId, proposed.format, number);
+  }
+
+  const ids = id === suppliedId ? [id] : [id, suppliedId];
+  const { references } = proposed;
+  await lockCatalogClaims(
+    tx,
+    ids,
+    references,
+    proposed.editions?.map((edition) => edition.id)
+  );
+  const claims = await findCatalogClaims(tx, [...ids, ...parentIds], references);
+  const next = { ...proposed, id };
+  let current: CatalogEntry | undefined;
+  if (isPart(next)) {
+    const parentError = validateParents(next, new Map(claims.map((claim) => [claim.id, claim])));
+    if (parentError) return { message: parentError, status: 400 } as const;
+
+    const keys = new Set(references.map(providerReferenceKey));
+    for (const claim of claims) {
+      if (claim.id === id) {
+        current = claim;
+      } else if (
+        claim.id === suppliedId ||
+        (keys.size && claim.references.some((ref) => keys.has(providerReferenceKey(ref))))
+      ) {
+        return identityConflict;
+      }
+    }
+    // A slot can converge without references, but a proposal cannot change existing claims.
+    if (current?.references.length) {
+      for (const ref of current.references) keys.delete(providerReferenceKey(ref));
+      if (keys.size) return identityConflict;
+    }
+  } else {
+    const match = reconcileCatalogIdentity({ id, references }, claims, (claim) => claim);
+    if (match.kind === 'conflict') return identityConflict;
+    if (match.kind === 'reuse') current = match.entry;
+  }
+
+  const entry = current ? extendEntry(current, next) : next;
+  if (!entry) return identityConflict;
+  if (entry === current) return { entry };
+
+  let addedEditions = entry.editions;
+  if (current && addedEditions?.length) {
+    const existingIds = new Set(current.editions?.map((edition) => edition.id));
+    addedEditions = addedEditions.filter((edition) => !existingIds.has(edition.id));
+  }
+  if (addedEditions?.length) {
+    const [claimed] = await tx
+      .select({ id: editions.id })
+      .from(editions)
+      .where(
+        inArray(
+          editions.id,
+          addedEditions.map((edition) => edition.id)
+        )
+      )
+      .limit(1);
+    if (claimed) return identityConflict;
+  }
+
+  if (current) {
+    await tx
+      .update(catalog)
+      .set({
+        metadata: entry.metadata === current.metadata ? undefined : entry.metadata,
+        revision: sql`${catalog.revision} + 1`
+      })
+      .where(eq(catalog.id, entry.id));
+  } else {
+    const { format, title, year, poster, overview, classifications, metadata } = entry;
+    await tx
+      .insert(catalog)
+      .values({ id, format, title, year, poster, overview, classifications, metadata });
+    if (references.length) {
+      await tx
+        .insert(catalogReferences)
+        .values(references.map((ref) => ({ ...ref, catalogId: id })));
+    }
+  }
+  if (addedEditions?.length) {
+    await tx
+      .insert(editions)
+      .values(addedEditions.map((edition) => ({ ...edition, entryId: entry.id })));
+  }
+
+  const [saved] = await tx
+    .select(catalogEntryColumns)
+    .from(catalog)
+    .where(eq(catalog.id, entry.id));
+  return { entry: saved as CatalogEntry };
 }
 
 // Only server code that has independently verified the match may call this.

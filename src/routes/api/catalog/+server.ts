@@ -1,28 +1,16 @@
 import type { RequestHandler } from '@sveltejs/kit';
 import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import {
-  catalogEntrySchema,
-  mergeConflictMessage,
-  reconcileCatalogIdentity,
-  sortReferences,
-  type CatalogEntry
-} from '#lib/catalog.ts';
+import { catalogEntrySchema, type CatalogEntry } from '#lib/catalog.ts';
 import { newTracking, type LibraryEntry } from '#lib/tracking.ts';
 import {
   catalogEntryColumns,
-  findCatalogClaims,
-  lockCatalogClaims,
   trackingColumns,
-  trackingValues
+  trackingValues,
+  writeCatalogEntry
 } from '#lib/server/catalog.ts';
 import { db } from '#lib/server/db.ts';
-import {
-  catalog,
-  catalogMutations,
-  catalogReferences,
-  tracking
-} from '#lib/server/movie-schema.ts';
+import { catalog, catalogMutations, tracking } from '#lib/server/movie-schema.ts';
 
 const additionSchema = z.strictObject({ entry: catalogEntrySchema, track: z.boolean() });
 
@@ -91,45 +79,9 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     }
 
     const { entry: proposed, track } = input.data;
-    proposed.id = proposed.id.toLowerCase();
-    const sortedRefs = sortReferences(proposed.references);
-    await lockCatalogClaims(tx, [proposed.id], sortedRefs);
-
-    const claims = await findCatalogClaims(tx, [proposed.id], sortedRefs);
-    const match = reconcileCatalogIdentity(
-      { id: proposed.id, references: sortedRefs },
-      claims,
-      (claim) => claim
-    );
-    if (match.kind === 'conflict') return null;
-
-    let entry: CatalogEntry;
-    if (match.kind === 'reuse') {
-      entry = match.entry;
-    } else {
-      await tx.insert(catalog).values({
-        id: proposed.id,
-        format: proposed.format,
-        title: proposed.title,
-        year: proposed.year,
-        poster: proposed.poster,
-        overview: proposed.overview,
-        classifications: proposed.classifications,
-        metadata: proposed.metadata,
-        revision: 1
-      });
-      if (sortedRefs.length) {
-        await tx.insert(catalogReferences).values(
-          sortedRefs.map((ref) => ({
-            catalogId: proposed.id,
-            provider: ref.provider,
-            mediaType: ref.mediaType,
-            externalId: ref.externalId
-          }))
-        );
-      }
-      entry = { ...proposed, references: sortedRefs };
-    }
+    const written = await writeCatalogEntry(tx, proposed);
+    if ('message' in written) return written;
+    const { entry } = written;
 
     await tx
       .insert(catalogMutations)
@@ -155,7 +107,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       .where(and(eq(tracking.userId, userId), eq(tracking.entryId, entry.id)));
     return { entry, library: { entry, tracking: existing } satisfies LibraryEntry };
   });
-  return result === null
-    ? Response.json({ message: mergeConflictMessage }, { status: 409 })
+  return 'status' in result
+    ? Response.json({ message: result.message }, { status: result.status })
     : Response.json(result);
 };

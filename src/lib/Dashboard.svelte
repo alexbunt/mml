@@ -29,6 +29,7 @@
   import Administrators from './Administrators.svelte';
   import Editor from './Editor.svelte';
   import {
+    genericStatusLabels,
     movieStatusLabels,
     priorities,
     selectQueue,
@@ -64,7 +65,11 @@
   let retryWarning = $state('');
   let moving = $state.raw<{ id: string; step: -1 | 1 }>();
   const resolving = new SvelteMap<string, 'keep' | 'discard'>();
-  const watching = $derived(library.items.filter((item) => item.tracking.status === 'in-progress'));
+  const watching = $derived(
+    library.items.filter(
+      (item) => item.entry.format === 'movie' && item.tracking.status === 'in-progress'
+    )
+  );
   const queue = $derived(selectQueue(library.items));
   const favourites = $derived(library.items.filter((item) => item.tracking.favourite));
   const views = $derived(
@@ -81,13 +86,16 @@
   const allTags = $derived(
     [...new Set(library.items.flatMap((item) => item.tracking.tags))].sort()
   );
+  const source = $derived(tab === 'Favourites' ? favourites : library.items);
+  const hasNonMovies = $derived(source.some(({ entry }) => entry.format !== 'movie'));
   const filtered = $derived.by(() => {
-    const rows = (tab === 'Favourites' ? favourites : library.items).filter(
+    const term = query.trim().toLowerCase();
+    const rows = source.filter(
       (item) =>
         (!status || item.tracking.status === status) &&
         (!priority || item.tracking.priority === priority) &&
         (!tag || item.tracking.tags.includes(tag)) &&
-        item.entry.title.toLowerCase().includes(query.trim().toLowerCase())
+        item.entry.title.toLowerCase().includes(term)
     );
     if (sort === 'Title') rows.sort((a, b) => a.entry.title.localeCompare(b.entry.title));
     if (sort === 'Rating') rows.sort((a, b) => (b.tracking.rating ?? 0) - (a.tracking.rating ?? 0));
@@ -99,6 +107,7 @@
       );
     return rows;
   });
+  const groups = $derived(library.group(filtered));
 
   function reset() {
     query = priority = status = tag = '';
@@ -202,8 +211,48 @@
 {#snippet poster(entry: CatalogEntry)}
   <div class="poster">
     {#if entry.poster}<img src={entry.poster} loading="lazy" alt="" />
-    {:else}<Film size={26} /><strong>{entry.title}</strong>{/if}
+    {:else}<Film size={26} />
+      {#if entry.format === 'movie'}<strong>{entry.title}</strong>{/if}
+    {/if}
   </div>
+{/snippet}
+
+{#snippet itemLabel(item: LibraryEntry, title = item.entry.title)}
+  <div class="grow min-w-0">
+    <h3 class="truncate">{title}</h3>
+    <p>
+      {item.entry.year ? item.entry.year + ' · ' : ''}{statusLabels(item.entry.format)[
+        item.tracking.status
+      ]}
+    </p>
+  </div>
+  {#if item.tracking.favourite || item.tracking.rating}
+    <div class="marks">
+      {#if item.tracking.favourite}<Heart size={15} fill="var(--red)" color="var(--red)" />{/if}
+      {#if item.tracking.rating}<Star size={14} color="#f9e2af" fill="#f9e2af" />{item.tracking
+          .rating}{/if}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet itemCard(item: LibraryEntry)}
+  {#if item.entry.format === 'movie'}
+    <button class:row={!grid} class:card={grid} onclick={() => (editing = item)}>
+      {@render poster(item.entry)}
+      {@render itemLabel(item)}
+    </button>
+  {:else}
+    <div class:row={!grid} class:card={grid}>
+      {@render poster(item.entry)}
+      {@render itemLabel(item)}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet historyLabel(view: (typeof views)[number])}
+  {@render poster(view.item.entry)}<strong>{view.item.entry.title}</strong><span>
+    {view.finished ? (view.item.entry.format === 'movie' ? 'Watched' : 'Finished') : 'Started'}
+  </span><span>{view.day ?? 'Undated'}</span>
 {/snippet}
 
 <header>
@@ -324,23 +373,29 @@
     </section>
   {:else if tab === 'History'}
     {#each views as view, i (`${view.item.entry.id}-${i}`)}
-      <button class="row" onclick={() => (editing = view.item)}>
-        {@render poster(view.item.entry)}<strong>{view.item.entry.title}</strong><span>
-          {view.finished ? 'Watched' : 'Started'}
-        </span><span>{view.day ?? 'Undated'}</span>
-      </button>
+      {#if view.item.entry.format === 'movie'}
+        <button class="row" onclick={() => (editing = view.item)}>
+          {@render historyLabel(view)}
+        </button>
+      {:else}
+        <div class="row">{@render historyLabel(view)}</div>
+      {/if}
     {:else}<p>Start watching a movie to record your first viewing.</p>{/each}
   {:else if tab === 'Queue'}
     {#each queue as item, i (item.entry.id)}
       {@const moveUp = moving?.id === item.entry.id && moving.step === -1}
       {@const moveDown = moving?.id === item.entry.id && moving.step === 1}
       <div class="row">
-        <span>{i + 1}</span><button
-          class="grow min-w-0 justify-start!"
-          onclick={() => (editing = item)}
-        >
-          {@render poster(item.entry)}<strong>{item.entry.title}</strong>
-        </button>
+        <span>{i + 1}</span>
+        {#if item.entry.format === 'movie'}
+          <button class="grow min-w-0 justify-start!" onclick={() => (editing = item)}>
+            {@render poster(item.entry)}<strong>{item.entry.title}</strong>
+          </button>
+        {:else}
+          <div class="line grow min-w-0">
+            {@render poster(item.entry)}<strong>{item.entry.title}</strong>
+          </div>
+        {/if}
         <span>{priorities[item.tracking.priority]}</span>
         <button
           class="icon"
@@ -371,17 +426,19 @@
       <h2 class="mb-4">Continue watching</h2>
       <div class="watching">
         {#each watching as item (item.entry.id)}
-          {@const runtime = item.entry.metadata.runtime}
-          {@const minutes = item.tracking.progress.minutes}
-          <button onclick={() => (editing = item)}>
-            {@render poster(item.entry)}
-            <div class="min-w-0 grow">
-              <h3 class="truncate">{item.entry.title}</h3>
-              <p>{minutes}{runtime ? ' / ' + runtime : ''} min</p>
-              {#if runtime}<progress value={minutes} max={runtime}></progress>{/if}
-            </div>
-            <Play size={19} />
-          </button>
+          {#if item.entry.format === 'movie' && item.tracking.progress.format === 'movie'}
+            {@const runtime = item.entry.metadata.runtime}
+            {@const minutes = item.tracking.progress.minutes}
+            <button onclick={() => (editing = item)}>
+              {@render poster(item.entry)}
+              <div class="min-w-0 grow">
+                <h3 class="truncate">{item.entry.title}</h3>
+                <p>{minutes}{runtime ? ' / ' + runtime : ''} min</p>
+                {#if runtime}<progress value={minutes} max={runtime}></progress>{/if}
+              </div>
+              <Play size={19} />
+            </button>
+          {/if}
         {/each}
       </div>
     {/if}
@@ -417,7 +474,9 @@
         <select bind:value={status} aria-label="Filter by status">
           <option value="">
             All statuses
-          </option>{#each Object.entries(movieStatusLabels) as [id, text] (id)}<option value={id}>
+          </option>{#each Object.entries(hasNonMovies ? genericStatusLabels : movieStatusLabels) as [id, text] (id)}<option
+              value={id}
+            >
               {text}
             </option>{/each}
         </select>
@@ -434,32 +493,46 @@
         <button class="link" onclick={reset}>Reset</button>
       </div>
     {/if}
-    <p class="mb-4">{filtered.length} {filtered.length === 1 ? 'movie' : 'movies'}</p>
+    <p class="mb-4">
+      {filtered.length}
+      {hasNonMovies
+        ? filtered.length === 1
+          ? 'entry'
+          : 'entries'
+        : filtered.length === 1
+          ? 'movie'
+          : 'movies'}
+    </p>
     <section class:cards={grid}>
-      {#each filtered as item (item.entry.id)}
-        <button class:row={!grid} class:card={grid} onclick={() => (editing = item)}>
-          {@render poster(item.entry)}
-          <div class="grow min-w-0">
-            <h3 class="truncate">{item.entry.title}</h3>
-            <p>
-              {item.entry.year ? item.entry.year + ' · ' : ''}{statusLabels(item.entry.format)[
-                item.tracking.status
-              ]}
-            </p>
-          </div>
-          {#if item.tracking.favourite || item.tracking.rating}
-            <div class="marks">
-              {#if item.tracking.favourite}<Heart
-                  size={15}
-                  fill="var(--red)"
-                  color="var(--red)"
-                />{/if}
-              {#if item.tracking.rating}<Star size={14} color="#f9e2af" fill="#f9e2af" />{item
-                  .tracking.rating}{/if}
-            </div>
+      {#if !filtered.length}
+        <p>{hasNonMovies ? 'No matching entries.' : 'No matching movies.'}</p>
+      {:else if tab === 'Library'}
+        {#each groups as { root, items } (root.id)}
+          {#if root.format !== 'series' && items.length === 1 && items[0].entry.format === root.format}
+            {@render itemCard(items[0])}
+          {:else}
+            <details class="group">
+              <summary>{root.title}</summary>
+              {#each items as item (item.entry.id)}
+                <div class="row">
+                  {@render itemLabel(
+                    item,
+                    item.entry.format !== root.format
+                      ? item.entry.title
+                      : root.format === 'season'
+                        ? 'Season'
+                        : 'Series'
+                  )}
+                </div>
+              {/each}
+            </details>
           {/if}
-        </button>
-      {:else}<p>No matching movies.</p>{/each}
+        {/each}
+      {:else}
+        {#each filtered as item (item.entry.id)}
+          {@render itemCard(item)}
+        {/each}
+      {/if}
     </section>
   {/if}
 </main>
@@ -671,11 +744,22 @@
   .card h3 {
     margin: 12px 0 4px;
   }
-  button p,
+  .card p,
+  .row p,
   .row span {
     font-weight: 400;
     font-size: 13px;
     color: var(--muted);
+  }
+  .group {
+    min-width: 0;
+    align-self: start;
+  }
+  .group summary {
+    padding: 12px;
+    cursor: pointer;
+    border-bottom: 1px solid var(--line);
+    overflow-wrap: anywhere;
   }
   .marks {
     display: flex;

@@ -27,7 +27,18 @@ export function sortReferences(references: readonly ProviderReference[]): Provid
   );
 }
 
-const { id, title, year, poster, overview, runtime } = movieEntrySchema.shape;
+const uuid = movieEntrySchema.shape.id.toLowerCase();
+const { title, year, poster, overview, runtime } = movieEntrySchema.shape;
+const positiveCount = z.int32().positive();
+const editionSchema = z.strictObject({
+  id: uuid,
+  title,
+  runtime: positiveCount.optional(),
+  pages: positiveCount.optional(),
+  identifiers: z.array(referencePart).optional()
+});
+export type Edition = z.infer<typeof editionSchema>;
+
 const sharedCandidate = {
   title,
   year,
@@ -36,30 +47,174 @@ const sharedCandidate = {
   classifications: z.array(name).refine((values) => new Set(values).size === values.length),
   references: z
     .array(providerReferenceSchema)
-    .refine((refs) => new Set(refs.map(providerReferenceKey)).size === refs.length)
-};
-const shared = {
-  id,
-  ...sharedCandidate
+    .refine((refs) => new Set(refs.map(providerReferenceKey)).size === refs.length),
+  editions: z
+    .array(editionSchema)
+    .refine((editions) => new Set(editions.map((edition) => edition.id)).size === editions.length)
+    .optional()
 };
 
+function catalogVariant<Format extends string, Metadata extends z.ZodType>(
+  format: Format,
+  metadata: Metadata
+) {
+  return z.strictObject({ ...sharedCandidate, format: z.literal(format), metadata });
+}
+
+const partAddress = { parentId: uuid, number: z.int().nonnegative() };
+const printedPart = { ...partAddress, pages: positiveCount.nullable().optional() };
+const groupedPart = z.strictObject({ ...printedPart, volumeId: uuid.optional() });
+const movie = catalogVariant('movie', z.strictObject({ runtime }));
+const series = catalogVariant('series', z.strictObject({}));
+const season = catalogVariant('season', z.strictObject(partAddress));
+const episode = catalogVariant(
+  'episode',
+  z.strictObject({ ...partAddress, runtime: runtime.optional() })
+);
+const volume = catalogVariant('volume', z.strictObject(printedPart));
+const chapter = catalogVariant('chapter', groupedPart);
+const issue = catalogVariant('issue', groupedPart);
+const entryId = { id: uuid };
+
 export const catalogCandidateSchema = z.discriminatedUnion('format', [
-  z.strictObject({
-    ...sharedCandidate,
-    format: z.literal('movie'),
-    metadata: z.strictObject({ runtime })
-  })
+  movie,
+  series,
+  season,
+  episode,
+  volume,
+  chapter,
+  issue
 ]);
 export type CatalogCandidate = z.infer<typeof catalogCandidateSchema>;
 
+const catalogMovie = movie.extend(entryId);
 export const catalogEntrySchema = z.discriminatedUnion('format', [
-  z.strictObject({
-    ...shared,
-    format: z.literal('movie'),
-    metadata: z.strictObject({ runtime })
-  })
+  catalogMovie,
+  series.extend(entryId),
+  season.extend(entryId),
+  episode.extend(entryId),
+  volume.extend(entryId),
+  chapter.extend(entryId),
+  issue.extend(entryId)
 ]);
 export type CatalogEntry = z.infer<typeof catalogEntrySchema>;
+export type PartEntry = Extract<CatalogEntry, { metadata: { parentId: string } }>;
+
+export function isPart(entry: CatalogEntry): entry is PartEntry {
+  return 'parentId' in entry.metadata;
+}
+
+export async function partId(
+  parentId: string,
+  format: PartEntry['format'],
+  number: number
+): Promise<string> {
+  const address = `mml/catalog/part:${parentId.toLowerCase()}:${format}:${number}`;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(address));
+  const bytes = new Uint8Array(digest, 0, 16);
+  // RFC 9562 version 8: app-defined deterministic ID with the standard UUID variant.
+  bytes[6] = (bytes[6]! & 0x0f) | 0x80;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  let hex = '';
+  for (const byte of bytes) hex += byte.toString(16).padStart(2, '0');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export function volumeId(entry: CatalogEntry): string | undefined {
+  return entry.format === 'chapter' || entry.format === 'issue'
+    ? entry.metadata.volumeId
+    : undefined;
+}
+
+export function validateParents(
+  entry: CatalogEntry,
+  parents: ReadonlyMap<string, CatalogEntry>
+): string | null {
+  if (!isPart(entry)) return null;
+  const parentId = entry.metadata.parentId.toLowerCase();
+  const expected = entry.format === 'episode' ? 'season' : 'series';
+  if (parentId === entry.id.toLowerCase() || parents.get(parentId)?.format !== expected) {
+    return `The ${entry.format} must have a ${expected} parent.`;
+  }
+  const grouping = volumeId(entry)?.toLowerCase();
+  if (grouping) {
+    const volume = parents.get(grouping);
+    if (
+      grouping === entry.id.toLowerCase() ||
+      volume?.format !== 'volume' ||
+      volume.metadata.parentId.toLowerCase() !== parentId
+    ) {
+      return 'A volume must belong to the same series as the chapter or issue.';
+    }
+  }
+  return null;
+}
+
+function sameEdition(a: Edition, b: Edition): boolean {
+  return (
+    a.title === b.title &&
+    a.runtime === b.runtime &&
+    a.pages === b.pages &&
+    (a.identifiers?.length ?? 0) === (b.identifiers?.length ?? 0) &&
+    (a.identifiers?.every((identifier, index) => identifier === b.identifiers?.[index]) ?? true)
+  );
+}
+
+export function extendEntry(current: CatalogEntry, proposed: CatalogEntry): CatalogEntry | null {
+  if (current.format !== proposed.format) return null;
+  if (
+    isPart(current) &&
+    isPart(proposed) &&
+    (current.metadata.parentId.toLowerCase() !== proposed.metadata.parentId.toLowerCase() ||
+      current.metadata.number !== proposed.metadata.number)
+  ) {
+    return null;
+  }
+
+  const previousVolume = volumeId(current)?.toLowerCase();
+  const nextVolume = volumeId(proposed)?.toLowerCase();
+  if (previousVolume && nextVolume && previousVolume !== nextVolume) return null;
+
+  let editions: Edition[] | undefined;
+  if (proposed.editions?.length) {
+    const existing = new Map(
+      current.editions?.map((edition) => [edition.id.toLowerCase(), edition])
+    );
+    for (const edition of proposed.editions) {
+      const known = existing.get(edition.id.toLowerCase());
+      if (known) {
+        if (!sameEdition(known, edition)) return null;
+      } else {
+        (editions ??= [...(current.editions ?? [])]).push(edition);
+      }
+    }
+  }
+  if (
+    !previousVolume &&
+    nextVolume &&
+    (current.format === 'chapter' || current.format === 'issue')
+  ) {
+    return {
+      ...current,
+      ...(editions && { editions }),
+      metadata: { ...current.metadata, volumeId: nextVolume }
+    };
+  }
+  return editions ? { ...current, editions } : current;
+}
+
+const collectionPinSchema = z.strictObject({ entryId: uuid, editionId: uuid.optional() });
+
+export function validateCollectionPin(pin: unknown, entry: CatalogEntry): string | null {
+  const parsed = collectionPinSchema.safeParse(pin);
+  if (!parsed.success) return 'Invalid collection pin.';
+  const { entryId, editionId } = parsed.data;
+  if (entryId !== entry.id.toLowerCase()) return 'The pin must reference this catalog entry.';
+  if (editionId && !entry.editions?.some((edition) => edition.id.toLowerCase() === editionId)) {
+    return 'The pinned edition must belong to this catalog entry.';
+  }
+  return null;
+}
 
 export function entryIdentityKeys(entry: Pick<CatalogEntry, 'id' | 'references'>): string[] {
   return [entry.id, ...entry.references.map(providerReferenceKey)];
@@ -87,10 +242,10 @@ export function movieIdentityKey(entry: Pick<MovieEntry, 'id' | 'tmdbId'>) {
   return reference ? providerReferenceKey(reference) : entry.id;
 }
 
-export function fromMovieEntry(entry: MovieEntry): CatalogEntry {
+export function fromMovieEntry(entry: MovieEntry): z.infer<typeof catalogMovie> {
   const { id, title, year, poster, overview, runtime, tmdbId } = movieEntrySchema.parse(entry);
   return {
-    id,
+    id: id.toLowerCase(),
     title,
     year,
     poster,

@@ -1,16 +1,24 @@
 import Dexie, { liveQuery, type Table } from 'dexie';
 import {
+  catalogEntrySchema,
+  extendEntry,
   fromMovieEntry,
+  isPart,
   mergeConflictMessage,
+  partId,
   providerReferenceKey,
   reconcileCatalogIdentity,
   sortReferences,
+  validateParents,
+  volumeId,
   type CatalogEntry
 } from './catalog';
 import type { CatalogEntry as LegacyCatalogEntry, Movie as LegacyMovie } from './movie';
+import { type OwnershipRow, setOwned, syncOwnership } from './ownership';
 import {
   comparePending,
   fromMovieTracking,
+  groupLibrary,
   newTracking,
   progressEquals,
   reorderQueue,
@@ -41,6 +49,7 @@ type CatalogOp = {
   collect: boolean;
   localId?: string;
   after?: string;
+  predecessor?: string;
   error?: string;
 };
 
@@ -127,24 +136,50 @@ const nextTimestamp = (item: Pick<Tracking, 'updatedAt'>) =>
 const catalogChanged = (a: CatalogEntry | undefined, b: CatalogEntry) =>
   !a || JSON.stringify(a) !== JSON.stringify(b);
 
+function projectCatalog(entries: readonly CatalogEntry[], ops: readonly CatalogOp[]) {
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  for (const { entry } of ops) {
+    const current = byId.get(entry.id);
+    byId.set(entry.id, current ? (extendEntry(current, entry) ?? current) : entry);
+  }
+  return byId;
+}
+
+// Parts converge on their structural slot, even when only one side has provider references.
+function reconcileProposal(proposal: CatalogEntry, entries: Map<string, CatalogEntry>) {
+  if (!isPart(proposal))
+    return reconcileCatalogIdentity(proposal, entries.values(), (entry) => entry);
+  const slot = entries.get(proposal.id);
+  if (proposal.references.length) {
+    const refs = new Set(proposal.references.map(providerReferenceKey));
+    for (const entry of entries.values()) {
+      if (entry !== slot && entry.references.some((ref) => refs.has(providerReferenceKey(ref))))
+        return { kind: 'conflict' } as const;
+    }
+    if (slot?.references.length) {
+      for (const ref of slot.references) refs.delete(providerReferenceKey(ref));
+      if (refs.size) return { kind: 'conflict' } as const;
+    }
+  }
+  return slot ? ({ kind: 'reuse', entry: slot } as const) : ({ kind: 'new' } as const);
+}
+
 export class Library {
   private db: Dexie;
   private table: Table<Row, string>;
   private entries: Table<CatalogEntry, string>;
   private ops: Table<CatalogOp, string>;
+  private ownership: Table<OwnershipRow, string>;
   private meta: Table<MetaRow, MetaRow['key']>;
   private owner: string;
   rows = $state.raw<Row[]>([]);
   private cachedCatalog = $state.raw<CatalogEntry[]>([]);
   private catalogOps = $state.raw<CatalogOp[]>([]);
-  private catalogById = $derived.by(() => {
-    const map = new Map<string, CatalogEntry>();
-    for (const entry of this.cachedCatalog) map.set(entry.id, entry);
-    for (const op of this.catalogOps) {
-      if (!map.has(op.entry.id)) map.set(op.entry.id, op.entry);
-    }
-    return map;
-  });
+  private ownershipRows = $state.raw<OwnershipRow[]>([]);
+  private catalogById = $derived(projectCatalog(this.cachedCatalog, this.catalogOps));
+  ownedEditionIds: ReadonlySet<string> = $derived(
+    new Set(this.ownershipRows.filter((row) => row.owned).map((row) => row.editionId))
+  );
   private opByLocalId = $derived.by(() => {
     const map = new Map<string, CatalogOp>();
     for (const op of this.catalogOps) {
@@ -171,18 +206,27 @@ export class Library {
     );
   });
   catalog = $derived.by(() => {
-    const byId = new Map<string, CatalogEntry>();
+    const entries: CatalogEntry[] = [];
     const byRef = new Set<string>();
-    const addEntry = (entry: CatalogEntry) => {
-      if (byId.has(entry.id)) return;
-      if (entry.references.some((ref) => byRef.has(providerReferenceKey(ref)))) return;
-      byId.set(entry.id, entry);
+    for (const entry of this.catalogById.values()) {
+      if (entry.references.some((ref) => byRef.has(providerReferenceKey(ref)))) continue;
+      entries.push(entry);
       for (const ref of entry.references) byRef.add(providerReferenceKey(ref));
-    };
-    for (const entry of this.cachedCatalog) addEntry(entry);
-    for (const op of this.catalogOps) addEntry(op.entry);
-    return [...byId.values()];
+    }
+    return entries;
   });
+  private aliases = $derived.by(() => {
+    const map = new Map<string, string>();
+    for (const row of this.rows) {
+      if (row.catalogId && !row.tracking.deleted) map.set(row.entryId, row.catalogId);
+    }
+    return map;
+  });
+  groups = $derived(groupLibrary(this.items, this.catalog, this.aliases));
+
+  group(items: readonly LibraryEntry[] = this.items) {
+    return groupLibrary(items, this.catalog, this.aliases);
+  }
   pendingRows = $derived.by(() => {
     const items: PendingRow[] = [];
     for (const row of this.rows) {
@@ -192,7 +236,11 @@ export class Library {
     }
     return items;
   });
-  pending = $derived([...this.rows.filter((r) => r.pending && !r.collect), ...this.catalogOps]);
+  pending = $derived([
+    ...this.rows.filter((r) => r.pending && !r.collect),
+    ...this.catalogOps,
+    ...this.ownershipRows.filter((row) => row.pending)
+  ]);
   catalogErrors = $derived(this.catalogOps.filter((op) => op.error !== undefined));
   loading = $state(true);
   syncing = $state(false);
@@ -311,9 +359,11 @@ export class Library {
       catalogOps: 'key,after',
       meta: 'key'
     });
+    this.db.version(5).stores({ ownership: 'editionId' });
     this.table = this.db.table('tracking');
     this.entries = this.db.table('catalog');
     this.ops = this.db.table('catalogOps');
+    this.ownership = this.db.table('ownership');
     this.meta = this.db.table('meta');
   }
 
@@ -338,14 +388,20 @@ export class Library {
   start() {
     const observe = (settled: boolean) =>
       liveQuery(() =>
-        this.db.transaction('r', this.table, this.entries, this.ops, () =>
-          Promise.all([this.table.toArray(), this.entries.toArray(), this.ops.toArray()])
+        this.db.transaction('r', this.table, this.entries, this.ops, this.ownership, () =>
+          Promise.all([
+            this.table.toArray(),
+            this.entries.toArray(),
+            this.ops.toArray(),
+            this.ownership.toArray()
+          ])
         )
       ).subscribe({
-        next: ([rows, catalog, ops]) => {
+        next: ([rows, catalog, ops, ownership]) => {
           this.rows = rows;
           this.cachedCatalog = catalog;
           this.catalogOps = ops;
+          this.ownershipRows = ownership;
           if (settled || this.items.length || this.catalog.length) this.loading = false;
         },
         error: () => {
@@ -400,71 +456,71 @@ export class Library {
     return res;
   }
 
+  async setOwned(editionId: string, owned: boolean) {
+    await this.db.transaction('rw', this.entries, this.ops, this.ownership, async () => {
+      editionId = editionId.toLowerCase();
+      const hasEdition = (entry: CatalogEntry) =>
+        !!entry.editions?.some(({ id }) => id.toLowerCase() === editionId);
+      const entry = await this.entries.filter(hasEdition).first();
+      if (!entry && !(await this.ops.filter((op) => hasEdition(op.entry)).first()))
+        throw new Error('Unknown edition.');
+      await setOwned(this.ownership, editionId, owned);
+    });
+    void this.sync();
+  }
+
   async add(input: CatalogEntry, track: boolean) {
-    const proposal: CatalogEntry = { ...input, references: sortReferences(input.references) };
+    input = catalogEntrySchema.parse(input);
+    if (isPart(input) && (input.id === input.metadata.parentId || input.id === volumeId(input)))
+      throw new Error('A catalog part cannot be its own parent.');
+
+    const id = isPart(input)
+      ? await partId(input.metadata.parentId, input.format, input.metadata.number)
+      : input.id;
     await this.db.transaction('rw', this.table, this.entries, this.ops, async () => {
+      const proposal: CatalogEntry = { ...input, id, references: sortReferences(input.references) };
       const [ops, cachedEntries, allRows] = await Promise.all([
         this.ops.toArray(),
         this.entries.toArray(),
         this.table.toArray()
       ]);
-      const cachedById = new Map(cachedEntries.map((entry) => [entry.id, entry]));
-      const opByLocal = new Map<string, CatalogOp>();
-      for (const op of ops) {
-        if (op.localId) opByLocal.set(op.localId, op);
-      }
-      const rowEntryOf = (row: Row) =>
-        cachedById.get(row.catalogId ?? row.entryId) ?? opByLocal.get(row.entryId)?.entry;
-
-      const local = opByLocal.get(proposal.id);
-      const queued = reconcileCatalogIdentity(
-        { id: local?.entry.id ?? proposal.id, references: proposal.references },
-        ops,
-        (op) => op.entry
-      );
-      const cached = reconcileCatalogIdentity(proposal, cachedEntries, (entry) => entry);
-      const rowById = allRows.find((row) => row.entryId === proposal.id);
-      const rowByIdEntry = rowById ? rowEntryOf(rowById) : undefined;
-      const rowConflict =
-        rowByIdEntry &&
-        reconcileCatalogIdentity(proposal, [rowByIdEntry], (entry) => entry).kind === 'conflict';
-      if (
-        queued.kind === 'conflict' ||
-        cached.kind === 'conflict' ||
-        rowConflict ||
-        (cached.kind === 'reuse' &&
-          queued.kind === 'reuse' &&
-          cached.entry.id !== queued.entry.entry.id)
-      ) {
+      const entries = projectCatalog(cachedEntries, ops);
+      const claimedId = allRows.find((row) => row.entryId === input.id)?.catalogId ?? input.id;
+      if (isPart(proposal) && claimedId !== id && entries.has(claimedId))
         throw new Error(mergeConflictMessage);
+
+      const parentError = validateParents(proposal, entries);
+      if (parentError) throw new Error(parentError);
+
+      const identity =
+        !isPart(proposal) && claimedId !== id && entries.has(claimedId)
+          ? { ...proposal, id: claimedId }
+          : proposal;
+      const match = reconcileProposal(identity, entries);
+      if (match.kind === 'conflict') throw new Error(mergeConflictMessage);
+      const current = match.kind === 'reuse' ? match.entry : undefined;
+      const entry = current ? extendEntry(current, proposal) : proposal;
+      if (!entry) throw new Error(mergeConflictMessage);
+      if (entry !== current && proposal.editions?.length) {
+        const ids = new Set(proposal.editions.map((edition) => edition.id));
+        for (const known of entries.values()) {
+          if (known.id !== entry.id && known.editions?.some((edition) => ids.has(edition.id)))
+            throw new Error(mergeConflictMessage);
+        }
       }
 
-      const entry =
-        cached.kind === 'reuse'
-          ? cached.entry
-          : queued.kind === 'reuse'
-            ? queued.entry.entry
-            : proposal;
+      const rows = allRows.filter((row) => (row.catalogId ?? row.entryId) === entry.id);
+      const collect = track && !rows.some(({ tracking }) => !tracking.deleted);
+      if (!collect && entry === current) return;
 
-      const refKeys = new Set(entry.references.map(providerReferenceKey));
-      const rows = allRows.filter((row) => {
-        if (
-          row.entryId === entry.id ||
-          row.catalogId === entry.id ||
-          row.entryId === proposal.id ||
-          row.catalogId === proposal.id
-        )
-          return true;
-        if (!refKeys.size) return false;
-        const rowEntry = rowEntryOf(row);
-        return !!rowEntry?.references.some((ref) => refKeys.has(providerReferenceKey(ref)));
-      });
-
-      if (!track && (cached.kind === 'reuse' || queued.kind === 'reuse' || rows.length)) return;
-      if (track && rows.some(({ tracking }) => !tracking.deleted)) return;
+      // Never change a POST payload after assigning its idempotency key.
       const key = crypto.randomUUID();
-      if (!track) {
-        await this.ops.add({ key, entry, collect: track });
+      const predecessors = new Set(ops.map((op) => op.predecessor));
+      const predecessor = ops.find(
+        (op) => op.entry.id === entry.id && !predecessors.has(op.key)
+      )?.key;
+      if (!collect) {
+        await this.ops.add({ key, entry, collect, predecessor });
         return;
       }
       // Leave the old tombstone in place until its PUT is acknowledged.
@@ -476,7 +532,7 @@ export class Library {
       );
       const localId = rows.some((row) => row.entryId === entry.id) ? crypto.randomUUID() : entry.id;
       const tracking = { ...newTracking(entry, Date.now()), entryId: localId };
-      await this.ops.add({ key, entry, collect: track, localId, after: waiting?.entryId });
+      await this.ops.add({ key, entry, collect, localId, after: waiting?.entryId, predecessor });
       await this.table.put({
         entryId: localId,
         ...(localId !== entry.id ? { catalogId: entry.id } : {}),
@@ -610,12 +666,39 @@ export class Library {
   }
 
   async discardCatalog(key: string) {
-    await this.db.transaction('rw', this.table, this.ops, async () => {
-      const op = await this.ops.get(key);
-      if (!op?.error) return;
-      if (op.localId) await this.table.delete(op.localId);
-      await this.ops.delete(key);
-    });
+    await this.db.transaction(
+      'rw',
+      this.table,
+      this.entries,
+      this.ops,
+      this.ownership,
+      async () => {
+        const op = await this.ops.get(key);
+        if (!op?.error) return;
+        if (op.localId) await this.table.delete(op.localId);
+        await this.ops.delete(key);
+        if (op.entry.editions?.length) {
+          const dropped = new Set(op.entry.editions.map((edition) => edition.id));
+          const [entries, remainingOps] = await Promise.all([
+            this.entries.toArray(),
+            this.ops.toArray()
+          ]);
+          for (const entry of entries) {
+            for (const edition of entry.editions ?? []) dropped.delete(edition.id);
+          }
+          for (const remaining of remainingOps) {
+            for (const edition of remaining.entry.editions ?? []) dropped.delete(edition.id);
+          }
+          if (dropped.size) {
+            const rows = await this.ownership.bulkGet([...dropped]);
+            const staleIds = rows
+              .filter((row): row is OwnershipRow => !!row?.pending)
+              .map((row) => row.editionId);
+            if (staleIds.length) await this.ownership.bulkDelete(staleIds);
+          }
+        }
+      }
+    );
     void this.sync();
   }
 
@@ -685,6 +768,69 @@ export class Library {
         return superseded;
       } else throw new Error('Sync failed.');
     });
+  }
+
+  // Only unsent dependents change identity: a prerequisite POST must be acknowledged first.
+  private async remapDependents(from: string, to: string) {
+    const ops = await this.ops.toArray();
+    if (!ops.length) return;
+    const ids = new Map([[from, to]]);
+    // Map both tiers before rewriting links: chapters can reference a sibling volume.
+    for (const episode of [false, true]) {
+      for (const { entry } of ops) {
+        if (!isPart(entry) || (entry.format === 'episode') !== episode || ids.has(entry.id))
+          continue;
+        const parent = ids.get(entry.metadata.parentId);
+        if (parent)
+          ids.set(
+            entry.id,
+            await Dexie.waitFor(partId(parent, entry.format, entry.metadata.number))
+          );
+      }
+    }
+
+    const moved = new Map<string, string>();
+    for (const row of await this.table.toArray()) {
+      const catalogId = ids.get(row.catalogId ?? row.entryId);
+      if (!catalogId) continue;
+      // A temporary alias stays separate from an occupied canonical membership until POST rebase.
+      if (row.catalogId || (await this.table.get(catalogId))) {
+        await this.table.update(row.entryId, { catalogId });
+        continue;
+      }
+      moved.set(row.entryId, catalogId);
+      const rename = (tracking: Tracking) => ({ ...tracking, entryId: catalogId });
+      await this.table.delete(row.entryId);
+      await this.table.put({
+        ...row,
+        entryId: catalogId,
+        tracking: rename(row.tracking),
+        base: row.base && rename(row.base),
+        conflict: row.conflict && rename(row.conflict),
+        sending: row.sending && { ...row.sending, tracking: rename(row.sending.tracking) }
+      });
+    }
+    for (const op of ops) {
+      const entry = op.entry;
+      const id = ids.get(entry.id);
+      const parent = isPart(entry) && ids.get(entry.metadata.parentId);
+      const volume = volumeId(entry);
+      const nextVolumeId = volume && ids.get(volume);
+      const localId = op.localId && moved.get(op.localId);
+      const after = op.after && moved.get(op.after);
+      if (!id && !parent && !nextVolumeId && !localId && !after) continue;
+      let next = id ? { ...entry, id } : entry;
+      if (parent && isPart(next))
+        next = { ...next, metadata: { ...next.metadata, parentId: parent } };
+      if (nextVolumeId && (next.format === 'chapter' || next.format === 'issue'))
+        next = { ...next, metadata: { ...next.metadata, volumeId: nextVolumeId } };
+      await this.ops.put({
+        ...op,
+        entry: next,
+        localId: localId ?? op.localId,
+        after: after ?? op.after
+      });
+    }
   }
 
   private async pushCatalog(op: CatalogOp) {
@@ -778,6 +924,7 @@ export class Library {
         }
       }
       await this.ops.delete(key);
+      if (result.entry.id !== entry.id) await this.remapDependents(entry.id, result.entry.id);
       if (track && result.library === null) await this.meta.delete('trackingETag');
     });
     if (track && result.library === null) this.trackingETag = '';
@@ -883,17 +1030,33 @@ export class Library {
           for (const row of dirty) {
             if (await this.push(row.entryId)) progressed = true;
           }
-          for (const op of await this.ops.filter((op) => !op.error).toArray()) {
-            const fresh = await this.ops.get(op.key);
-            if (!fresh) continue;
-            const prior = fresh.after ? await this.table.get(fresh.after) : undefined;
+          const ops = await this.ops.toArray();
+          const keys = new Set(ops.map((op) => op.key));
+          const queued = new Set(ops.map((op) => op.entry.id));
+          for (const op of ops) {
+            if (op.error || (op.predecessor && keys.has(op.predecessor))) continue;
+            const volume = volumeId(op.entry);
+            if (
+              isPart(op.entry) &&
+              (queued.has(op.entry.metadata.parentId) || (volume && queued.has(volume)))
+            )
+              continue;
+            const prior = op.after ? await this.table.get(op.after) : undefined;
             if (prior?.pending || prior?.collect) continue;
+            // Earlier acknowledgments in this pass may have rewritten this op.
+            const fresh = await this.ops.get(op.key);
+            if (!fresh || fresh.after !== op.after || fresh.entry.id !== op.entry.id) continue;
             await this.pushCatalog(fresh);
             progressed = true;
           }
         } while (progressed || this.again);
         await this.pullTracking();
         await this.pullCatalog();
+        if (
+          (await this.ownership.count()) ||
+          (await this.entries.filter((entry) => !!entry.editions?.length).first())
+        )
+          await syncOwnership(this.ownership, this.entries, this.ops, this.request.bind(this));
       });
       this.reconnectDelay = 1500;
     } catch {

@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/sve
 import Dexie from 'dexie';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '../../src/lib/auth-client';
-import type { CatalogEntry } from '../../src/lib/catalog';
+import { partId, type CatalogEntry } from '../../src/lib/catalog';
 import { trackEntry, type LibraryEntry, type Tracking } from '../../src/lib/tracking';
 
 const signOutMock = vi.fn<() => Promise<{ error?: { message?: string } | null }>>();
@@ -21,7 +21,7 @@ import Dashboard from '../../src/lib/Dashboard.svelte';
 import Page from '../../src/routes/+page.svelte';
 
 function makeLibraryEntry(
-  entryOverrides: Partial<CatalogEntry> = {},
+  entryOverrides: Partial<Extract<CatalogEntry, { format: 'movie' }>> = {},
   trackingOverrides: Partial<Tracking> = {}
 ): LibraryEntry {
   const entry: CatalogEntry = {
@@ -94,7 +94,8 @@ describe('Dashboard.svelte', () => {
 
   function renderDashboard(
     items: LibraryEntry[],
-    loadTracking: () => Response | Promise<Response> = () => Response.json(items)
+    loadTracking: () => Response | Promise<Response> = () => Response.json(items),
+    catalog: () => CatalogEntry[] = () => items.map((item) => item.entry)
   ) {
     const userId = `dash-${crypto.randomUUID()}`;
     dbNames.push('mml-' + userId);
@@ -107,7 +108,7 @@ describe('Dashboard.svelte', () => {
         return Response.json({ entry, tracking: { ...body, version: body.version + 1 } });
       }
       if (String(input) === '/api/tracking') return loadTracking();
-      if (String(input) === '/api/catalog') return Response.json(items.map((item) => item.entry));
+      if (String(input) === '/api/catalog') return Response.json(catalog());
       return Response.json([]);
     });
     const rendered = render(Dashboard, { session, user: session.user! });
@@ -254,6 +255,94 @@ describe('Dashboard.svelte', () => {
     expect(gridSection.classList.contains('cards')).toBe(true);
     expect(gridSection.querySelector('button.card')).toBeTruthy();
   });
+
+  it.each([false, true])(
+    'groups filtered chapters in both layouts (series tracked: %s)',
+    async (tracked) => {
+      const { entry: movie } = makeLibraryEntry();
+      const series: CatalogEntry = {
+        ...movie,
+        format: 'series',
+        title: 'Collected Stories',
+        metadata: {}
+      };
+      const volume: CatalogEntry = {
+        ...series,
+        id: await partId(series.id, 'volume', 1),
+        format: 'volume',
+        title: 'First Collection',
+        metadata: { parentId: series.id, number: 1 }
+      };
+      const first: CatalogEntry = {
+        ...series,
+        id: await partId(series.id, 'chapter', 1),
+        format: 'chapter',
+        title: 'The First Story',
+        metadata: { parentId: series.id, number: 1, volumeId: volume.id }
+      };
+      const second: CatalogEntry = {
+        ...first,
+        id: await partId(series.id, 'chapter', 2),
+        title: 'The Second Story',
+        metadata: { parentId: series.id, number: 2 }
+      };
+      const items = [
+        trackEntry(first, 1024),
+        trackEntry(second, 2048),
+        ...(tracked ? [trackEntry(series, 3072)] : [])
+      ];
+      items[0].tracking.status = 'queued';
+      items[0].tracking.favourite = true;
+      items[0].tracking.history = [{ started: '2026-04-01', finished: null }];
+      renderDashboard(items, undefined, () => [series, volume, first, second]);
+
+      const gridSummary = await screen.findByText(series.title);
+      expect(gridSummary.tagName).toBe('SUMMARY');
+      const gridGroup = gridSummary.closest('details')!;
+      expect(gridGroup.open).toBe(false);
+      await fireEvent.click(gridSummary);
+      expect(gridGroup.open).toBe(true);
+      expect(
+        within(gridGroup)
+          .getAllByRole('heading', { level: 3 })
+          .map((heading) => heading.textContent)
+      ).toEqual(expect.arrayContaining([first.title, second.title]));
+      expect(within(gridGroup).getAllByRole('heading')).toHaveLength(tracked ? 3 : 2);
+      expect(within(gridGroup).queryByRole('heading', { name: 'Series' }) !== null).toBe(tracked);
+      expect(gridGroup.querySelector('progress')).toBeNull();
+      expect(screen.getAllByText(first.title)).toHaveLength(1);
+      expect(screen.queryByText(volume.title)).toBeNull();
+      expect(within(gridGroup).queryByRole('button')).toBeNull();
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Show list' }));
+      await fireEvent.input(screen.getByRole('searchbox', { name: 'Search library' }), {
+        target: { value: first.title }
+      });
+      const listSummary = screen.getByText(series.title);
+      const listGroup = listSummary.closest('details')!;
+      if (!listGroup.open) await fireEvent.click(listSummary);
+      expect(within(listGroup).getByRole('heading', { name: first.title })).toBeTruthy();
+      expect(screen.queryByText(second.title)).toBeNull();
+      expect(within(listGroup).queryByRole('heading', { name: 'Series' })).toBeNull();
+      expect(screen.getByText('1 entry')).toBeTruthy();
+
+      if (tracked) {
+        await fireEvent.input(screen.getByRole('searchbox', { name: 'Search library' }), {
+          target: { value: series.title }
+        });
+        expect(screen.getByText(series.title).tagName).toBe('SUMMARY');
+        expect(screen.queryByText(first.title)).toBeNull();
+      }
+
+      for (const tab of ['Queue', 'History', 'Favourites']) {
+        await fireEvent.click(screen.getByRole('button', { name: tab }));
+        const title = screen.getByText(first.title);
+        expect(title.closest('button')).toBeNull();
+        await fireEvent.click(title);
+        expect(screen.queryByRole('dialog', { name: 'Edit movie' })).toBeNull();
+      }
+    }
+  );
 
   it('shows Favourites tab and orders History timeline chronologically', async () => {
     const items = [

@@ -1,6 +1,6 @@
 import Dexie from 'dexie';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fromMovieEntry, type CatalogEntry } from '../../src/lib/catalog';
+import { fromMovieEntry, partId, type CatalogEntry } from '../../src/lib/catalog';
 import { Library, type Row } from '../../src/lib/library.svelte';
 import type { CatalogEntry as LegacyCatalogEntry, Movie as LegacyMovie } from '../../src/lib/movie';
 import {
@@ -11,7 +11,9 @@ import {
   type Tracking
 } from '../../src/lib/tracking';
 
-function makeEntry(overrides: Partial<CatalogEntry> = {}): CatalogEntry {
+type MovieEntry = Extract<CatalogEntry, { format: 'movie' }>;
+
+function makeEntry(overrides: Partial<MovieEntry> = {}): MovieEntry {
   return {
     id: crypto.randomUUID(),
     format: 'movie',
@@ -27,7 +29,7 @@ function makeEntry(overrides: Partial<CatalogEntry> = {}): CatalogEntry {
 }
 
 function makeLibraryEntry(
-  entryOverrides: Partial<CatalogEntry> = {},
+  entryOverrides: Partial<MovieEntry> = {},
   trackingOverrides: Partial<Tracking> = {}
 ): LibraryEntry {
   const entry = makeEntry(entryOverrides);
@@ -35,6 +37,21 @@ function makeLibraryEntry(
   return {
     entry,
     tracking: { ...base.tracking, ...trackingOverrides }
+  };
+}
+
+function seriesEntry(title: string): Extract<CatalogEntry, { format: 'series' }> {
+  return {
+    id: crypto.randomUUID(),
+    format: 'series',
+    title,
+    year: null,
+    poster: null,
+    overview: '',
+    metadata: {},
+    classifications: [],
+    references: [],
+    editions: []
   };
 }
 
@@ -240,6 +257,492 @@ describe('Library sync engine & offline store', () => {
     expect(writes).toEqual([['/api/catalog', 'POST', { entry, track: false }]]);
     expect(reloaded.catalog).toEqual([entry]);
     expect(reloaded.items).toEqual([]);
+  });
+
+  it('reconnects a reloaded episode under remapped provider parents without tracking the parents', async () => {
+    setOnline(false);
+    const { lib, owner, stop } = createLibrary();
+    const series = seriesEntry('The Expanse');
+    series.references = [{ provider: 'tmdb', mediaType: 'tv', externalId: '63639' }];
+    const season = {
+      ...seriesEntry('Season 1'),
+      format: 'season',
+      references: [{ provider: 'tmdb', mediaType: 'season', externalId: '63639:1' }],
+      metadata: { parentId: series.id, number: 1 }
+    } satisfies CatalogEntry;
+    const localSeasonId = await partId(series.id, 'season', 1);
+    const episode = {
+      ...seriesEntry('Dulcinea'),
+      format: 'episode',
+      metadata: { parentId: localSeasonId, number: 1, runtime: 45 }
+    } satisfies CatalogEntry;
+    const localEpisodeId = await partId(localSeasonId, 'episode', 1);
+
+    await lib.add(series, false);
+    await lib.add(season, false);
+    const { lib: secondTab, stop: closeSecondTab } = createLibrary(owner);
+    await Promise.all([
+      lib.add(episode, true),
+      secondTab.add({ ...episode, id: crypto.randomUUID() }, true)
+    ]);
+    closeSecondTab();
+    await vi.waitFor(() =>
+      expect(lib.groups).toMatchObject([
+        {
+          root: series,
+          items: [{ entry: { id: localEpisodeId }, tracking: { entryId: localEpisodeId } }]
+        }
+      ])
+    );
+    await lib.save({
+      ...lib.items[0].tracking,
+      status: 'in-progress',
+      progress: { format: 'episode', minutes: 18 },
+      notes: 'saved offline'
+    });
+    stop();
+
+    const { lib: reloaded } = createLibrary(owner);
+    await vi.waitFor(() => {
+      expect(reloaded.items[0]?.tracking.notes).toBe('saved offline');
+      expect(reloaded.pending).toHaveLength(3);
+    });
+    expect(reloaded.groups).toEqual([{ root: series, items: reloaded.items }]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    const canonicalSeries = { ...series, id: crypto.randomUUID() };
+    const canonicalSeason = {
+      ...season,
+      id: await partId(canonicalSeries.id, 'season', 1),
+      metadata: { ...season.metadata, parentId: canonicalSeries.id }
+    };
+    const canonicalEpisode = {
+      ...episode,
+      id: await partId(canonicalSeason.id, 'episode', 1),
+      metadata: { ...episode.metadata, parentId: canonicalSeason.id }
+    };
+    const entries = {
+      series: canonicalSeries,
+      season: canonicalSeason,
+      episode: canonicalEpisode
+    };
+    let serverItem = trackEntry(canonicalEpisode, 1024);
+    serverItem.tracking.version = 1;
+    const posts: Array<{ entry: CatalogEntry; track: boolean }> = [];
+    const puts: Tracking[] = [];
+    fetchSpy.mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path === '/api/catalog' && init?.method === 'POST') {
+        const body: (typeof posts)[number] = JSON.parse(String(init.body));
+        posts.push(body);
+        if (!(body.entry.format in entries))
+          throw new Error(`Unexpected format: ${body.entry.format}`);
+        const canonical = entries[body.entry.format as keyof typeof entries];
+        return Response.json({ entry: canonical, library: body.track ? serverItem : null });
+      }
+      if (path === '/api/tracking' && init?.method === 'PUT') {
+        const body: Tracking = JSON.parse(String(init.body));
+        puts.push(body);
+        serverItem = { entry: canonicalEpisode, tracking: { ...body, version: 2 } };
+        return Response.json(serverItem);
+      }
+      if (!init?.method) return snapshot(input, [serverItem], [canonicalSeries, canonicalSeason]);
+      throw new Error(`Unexpected request: ${init.method} ${path}`);
+    });
+
+    setOnline(true);
+    await reloaded.sync();
+    await vi.waitFor(() => expect(reloaded.pending).toEqual([]));
+    expect(posts).toEqual([
+      { entry: series, track: false },
+      { entry: canonicalSeason, track: false },
+      { entry: canonicalEpisode, track: true }
+    ]);
+    expect(puts).toEqual([
+      expect.objectContaining({
+        entryId: canonicalEpisode.id,
+        version: 1,
+        status: 'in-progress',
+        progress: { format: 'episode', minutes: 18 },
+        notes: 'saved offline'
+      })
+    ]);
+    expect(reloaded.catalog.map(({ id }) => id).sort()).toEqual(
+      Object.values(entries)
+        .map(({ id }) => id)
+        .sort()
+    );
+    expect(reloaded.items).toEqual([serverItem]);
+    expect(reloaded.groups).toEqual([{ root: canonicalSeries, items: [serverItem] }]);
+  });
+
+  it('groups a tracked chapter added to a volume offline without changing its Tracking', async () => {
+    const series = seriesEntry('Collected comics');
+    const volume = {
+      ...seriesEntry('Volume 1'),
+      id: await partId(series.id, 'volume', 1),
+      format: 'volume',
+      metadata: { parentId: series.id, number: 1 }
+    } satisfies CatalogEntry;
+    const chapter = {
+      ...seriesEntry('Chapter 3'),
+      id: await partId(series.id, 'chapter', 3),
+      format: 'chapter',
+      metadata: { parentId: series.id, number: 3, pages: 36 }
+    } satisfies CatalogEntry;
+    const grouped = { ...chapter, metadata: { ...chapter.metadata, volumeId: volume.id } };
+    const tracked = trackEntry(chapter, 1024);
+    const tracking: Tracking = {
+      ...tracked.tracking,
+      version: 2,
+      status: 'in-progress',
+      progress: { format: 'chapter', pages: 16 },
+      rating: 8,
+      history: [{ started: '2026-04-10', finished: null }]
+    };
+    const parent = trackEntry(series, 1);
+    parent.tracking.progress = { format: 'series', percentage: 12 };
+    parent.tracking.status = 'on-hold';
+    parent.tracking.updatedAt = '2026-01-01T00:00:00.000Z';
+    tracking.updatedAt = '2026-04-10T00:00:00.000Z';
+    let serverItem = { entry: chapter as CatalogEntry, tracking };
+    const posts: Array<{ entry: CatalogEntry; track: boolean }> = [];
+    fetchSpy.mockImplementation(async (input, init) => {
+      if (String(input) === '/api/catalog' && init?.method === 'POST') {
+        const body: (typeof posts)[number] = JSON.parse(String(init.body));
+        posts.push(body);
+        if (body.entry.format === 'chapter') serverItem = { entry: grouped, tracking };
+        const entry = body.entry.format === 'volume' ? volume : grouped;
+        return Response.json({ entry, library: null });
+      }
+      if (!init?.method) return snapshot(input, [serverItem, parent], posts.length ? [volume] : []);
+      throw new Error(`Unexpected request: ${init.method} ${input}`);
+    });
+
+    const { lib, owner, stop } = createLibrary();
+    await vi.waitFor(() => {
+      expect(lib.groups).toEqual([{ root: series, items: [serverItem, parent] }]);
+      expect(lib.syncing).toBe(false);
+    });
+    setOnline(false);
+    await lib.add({ ...volume, id: crypto.randomUUID() }, false);
+    await lib.add({ ...grouped, id: crypto.randomUUID() }, false);
+    const expected = [{ entry: grouped, tracking }, parent];
+    await vi.waitFor(() => {
+      expect(lib.groups).toEqual([{ root: series, items: expected }]);
+      expect(lib.pending).toHaveLength(2);
+    });
+    stop();
+
+    const { lib: reloaded } = createLibrary(owner);
+    await vi.waitFor(() => expect(reloaded.groups).toEqual([{ root: series, items: expected }]));
+    expect(reloaded.items).toEqual(expected);
+    expect(posts).toEqual([]);
+
+    setOnline(true);
+    await reloaded.sync();
+    await vi.waitFor(() => expect(reloaded.pending).toEqual([]));
+    expect(posts).toEqual([
+      { entry: volume, track: false },
+      { entry: grouped, track: false }
+    ]);
+    expect(reloaded.groups).toEqual([{ root: series, items: expected }]);
+    expect(reloaded.items).toEqual(expected);
+    expect(reloaded.catalog).toContainEqual(volume);
+  });
+
+  it('reloads and retries owned Editions without leaking between accounts or dropping a newer edit', async () => {
+    const first = { id: crypto.randomUUID(), title: 'Theatrical cut' };
+    const second = { id: crypto.randomUUID(), title: 'Director’s cut' };
+    const item = makeLibraryEntry(
+      { editions: [first, second] },
+      {
+        version: 3,
+        rating: 8,
+        progress: { format: 'movie', minutes: 26 },
+        history: [{ started: '2026-04-10', finished: null }]
+      }
+    );
+    const owner = `owner-${crypto.randomUUID()}`;
+    const other = `other-${crypto.randomUUID()}`;
+    const remote = new Map([
+      [owner, new Set<string>()],
+      [other, new Set([first.id])]
+    ]);
+    const gets: Array<{ user: string; owned: string[] }> = [];
+    const puts: Array<{ user: string; key: string | null; editionId: string; owned: boolean }> = [];
+    const releaseRetry = deferred<void>();
+    const retryStarted = deferred<void>();
+    fetchSpy.mockImplementation(async (input, init) => {
+      const headers = new Headers(init?.headers);
+      const user = headers.get('X-MML-User')!;
+      const ownedIds = remote.get(user)!;
+      if (String(input) === '/api/ownership') {
+        if (!init?.method || init.method === 'GET') {
+          const owned = [...ownedIds];
+          gets.push({ user, owned });
+          return Response.json(owned);
+        }
+        if (init.method === 'PUT') {
+          const body: { editionId: string; owned: boolean } = JSON.parse(String(init.body));
+          puts.push({ user, key: headers.get('Idempotency-Key'), ...body });
+          if (body.owned) ownedIds.add(body.editionId);
+          else ownedIds.delete(body.editionId);
+          if (puts.length === 1) throw new TypeError('Lost response after commit');
+          if (body.editionId === first.id && body.owned) {
+            retryStarted.resolve();
+            await releaseRetry.promise;
+          }
+          return Response.json({ editionId: body.editionId, owned: ownedIds.has(body.editionId) });
+        }
+      }
+      if (!init?.method) return snapshot(input, user === owner ? [item] : [], [item.entry]);
+      throw new Error(`Unexpected request: ${init.method} ${input}`);
+    });
+
+    const { lib, stop } = createLibrary(owner);
+    await vi.waitFor(() => {
+      expect(gets).toContainEqual({ user: owner, owned: [] });
+      expect(lib.items).toEqual([item]);
+      expect(lib.syncing).toBe(false);
+    });
+    expect(lib.ownedEditionIds).toEqual(new Set());
+    setOnline(false);
+    await lib.setOwned(first.id, true);
+    await vi.waitFor(() => expect(lib.ownedEditionIds).toEqual(new Set([first.id])));
+    expect(puts).toEqual([]);
+
+    setOnline(true);
+    await lib.sync();
+    expect(lib.warning).toContain('Local edits are kept');
+    expect(puts).toEqual([
+      { user: owner, key: expect.any(String), editionId: first.id, owned: true }
+    ]);
+    setOnline(false);
+    stop();
+
+    const { lib: reloaded } = createLibrary(owner);
+    await vi.waitFor(() => expect(reloaded.ownedEditionIds).toEqual(new Set([first.id])));
+    expect(reloaded.pending).toHaveLength(1);
+    await reloaded.setOwned(second.id, true);
+    await vi.waitFor(() =>
+      expect(reloaded.ownedEditionIds).toEqual(new Set([first.id, second.id]))
+    );
+
+    const { lib: otherLibrary } = createLibrary(other);
+    await vi.waitFor(() => expect(otherLibrary.loading).toBe(false));
+    expect(otherLibrary.ownedEditionIds).toEqual(new Set());
+
+    setOnline(true);
+    const syncing = reloaded.sync();
+    try {
+      await Promise.race([retryStarted.promise, syncing]);
+      expect(puts.filter(({ editionId }) => editionId === first.id)).toEqual([puts[0], puts[0]]);
+      await reloaded.setOwned(first.id, false);
+      await vi.waitFor(() => expect(reloaded.ownedEditionIds).toEqual(new Set([second.id])));
+    } finally {
+      releaseRetry.resolve();
+      await syncing;
+    }
+
+    await vi.waitFor(() => expect(reloaded.pending).toEqual([]));
+    expect(puts.filter(({ editionId }) => editionId === first.id)).toEqual([
+      puts[0],
+      puts[0],
+      { user: owner, key: expect.any(String), editionId: first.id, owned: false }
+    ]);
+    expect(puts.filter(({ editionId }) => editionId === first.id)[2].key).not.toBe(puts[0].key);
+    expect(puts.filter(({ editionId }) => editionId === second.id)).toEqual([
+      { user: owner, key: expect.any(String), editionId: second.id, owned: true }
+    ]);
+    await vi.waitFor(() => expect(gets).toContainEqual({ user: owner, owned: [second.id] }));
+    expect(reloaded.ownedEditionIds).toEqual(new Set([second.id]));
+    expect(reloaded.groups).toEqual([{ root: item.entry, items: [item] }]);
+
+    await otherLibrary.sync();
+    await vi.waitFor(() => expect(otherLibrary.ownedEditionIds).toEqual(new Set([first.id])));
+    expect(gets).toContainEqual({ user: other, owned: [first.id] });
+    await otherLibrary.setOwned(second.id, true);
+    await vi.waitFor(() => {
+      expect(otherLibrary.ownedEditionIds).toEqual(new Set([first.id, second.id]));
+      expect(gets).toContainEqual({ user: other, owned: [first.id, second.id] });
+      expect(puts).toContainEqual({
+        user: other,
+        key: expect.any(String),
+        editionId: second.id,
+        owned: true
+      });
+    });
+    expect(otherLibrary.items).toEqual([]);
+    expect(otherLibrary.groups).toEqual([]);
+    expect(reloaded.ownedEditionIds).toEqual(new Set([second.id]));
+  });
+
+  it('keeps ownership pending until an Edition queued during a catalog pull is published', async () => {
+    const known = makeEntry({ editions: [{ id: crypto.randomUUID(), title: 'Original' }] });
+    const edition = { id: crypto.randomUUID(), title: 'Restored' };
+    const draft = makeEntry({ references: [], editions: [edition] });
+    const catalog = [known];
+    const owned = new Set<string>();
+    const writes: unknown[] = [];
+    const releasePull = deferred<void>();
+    const releasePost = deferred<void>();
+    let holdPull = false;
+    let pulling = false;
+    fetchSpy.mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path === '/api/catalog' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        writes.push(body);
+        await releasePost.promise;
+        catalog.push(body.entry);
+        return Response.json({ entry: body.entry, library: null });
+      }
+      if (path === '/api/ownership' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body));
+        writes.push(body);
+        if (!catalog.some((entry) => entry.editions?.some(({ id }) => id === body.editionId)))
+          return new Response(null, { status: 404 });
+        if (body.owned) owned.add(body.editionId);
+        return Response.json(body);
+      }
+      if (path === '/api/catalog' && holdPull) {
+        pulling = true;
+        await releasePull.promise;
+      }
+      if (path === '/api/ownership') return Response.json([...owned]);
+      return snapshot(input, [], catalog);
+    });
+
+    const { lib } = createLibrary();
+    await vi.waitFor(() => {
+      expect(lib.catalog).toEqual([known]);
+      expect(lib.syncing).toBe(false);
+    });
+    holdPull = true;
+    const syncing = lib.sync();
+    const post = { entry: draft, track: false };
+    try {
+      await vi.waitFor(() => expect(pulling).toBe(true));
+      await lib.add(draft, false);
+      await lib.setOwned(edition.id, true);
+      releasePull.resolve();
+      await vi.waitFor(() => {
+        expect(writes).toEqual([post]);
+        expect(lib.pending).toContainEqual(
+          expect.objectContaining({ editionId: edition.id, owned: true })
+        );
+        expect(lib.ownedEditionIds).toEqual(new Set([edition.id]));
+      });
+    } finally {
+      releasePull.resolve();
+      releasePost.resolve();
+      await syncing;
+    }
+    await vi.waitFor(() => {
+      expect(writes).toEqual([post, { editionId: edition.id, owned: true }]);
+      expect(lib.syncing).toBe(false);
+      expect(lib.pending).toEqual([]);
+      expect(lib.ownedEditionIds).toEqual(new Set([edition.id]));
+    });
+  });
+
+  it('does not read Ownership when there are no Editions', async () => {
+    const item = makeLibraryEntry();
+    fetchSpy.mockImplementation(async (input) => snapshot(input, [item]));
+    const { lib } = createLibrary();
+    await vi.waitFor(() => expect(lib.loading).toBe(false));
+    await lib.sync();
+    await vi.waitFor(() => expect(lib.syncing).toBe(false));
+    expect(fetchSpy.mock.calls.map(([input]) => String(input))).toEqual(
+      expect.arrayContaining(['/api/catalog', '/api/tracking'])
+    );
+    expect(fetchSpy.mock.calls.some(([input]) => String(input) === '/api/ownership')).toBe(false);
+    expect(lib.ownedEditionIds).toEqual(new Set());
+  });
+
+  it('clears orphaned ownership on catalog discard and recovers from 404 ownership rejection', async () => {
+    const existingEdition = { id: crypto.randomUUID(), title: 'Original release' };
+    const existing = makeEntry({ editions: [existingEdition] });
+    const rejectedEdition = { id: crypto.randomUUID(), title: 'Conflicting release' };
+    const rejectedEntry = makeEntry({ references: [], editions: [rejectedEdition] });
+    fetchSpy.mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path === '/api/catalog' && init?.method === 'POST') {
+        return Response.json({ message: 'Catalog conflict.' }, { status: 409 });
+      }
+      if (path === '/api/ownership' && init?.method === 'PUT') {
+        return Response.json({ message: 'Edition not found.' }, { status: 404 });
+      }
+      if (path === '/api/ownership') return Response.json([]);
+      return snapshot(input, [], [existing]);
+    });
+
+    const { lib } = createLibrary();
+    await vi.waitFor(() => {
+      expect(lib.catalog).toEqual([existing]);
+      expect(lib.syncing).toBe(false);
+    });
+
+    setOnline(false);
+    await lib.add(rejectedEntry, false);
+    await lib.setOwned(rejectedEdition.id, true);
+    await lib.setOwned(existingEdition.id, true);
+    await vi.waitFor(() =>
+      expect(lib.ownedEditionIds).toEqual(new Set([rejectedEdition.id, existingEdition.id]))
+    );
+
+    setOnline(true);
+    await lib.sync();
+    await vi.waitFor(() => {
+      expect(lib.catalogErrors).toHaveLength(1);
+      expect(lib.syncing).toBe(false);
+    });
+    // 404-rejected ownership cleared without deadlocking sync; unconfirmed op edition stays until discard.
+    expect(lib.warning).toBe('');
+    expect(lib.ownedEditionIds).toEqual(new Set([rejectedEdition.id]));
+
+    await lib.discardCatalog(lib.catalogErrors[0].key);
+    await vi.waitFor(() => {
+      expect(lib.pending).toEqual([]);
+      expect(lib.syncing).toBe(false);
+    });
+    expect(lib.warning).toBe('');
+    expect(lib.ownedEditionIds).toEqual(new Set());
+  });
+
+  it('keeps an offline-readded series grouped with its tracked parts under one root', async () => {
+    const series = seriesEntry('Ongoing serial');
+    const chapter: CatalogEntry = {
+      ...seriesEntry('Chapter 1'),
+      id: await partId(series.id, 'chapter', 1),
+      format: 'chapter',
+      metadata: { parentId: series.id, number: 1 }
+    };
+    const trackedSeries = trackEntry(series, 1);
+    trackedSeries.tracking.version = 1;
+    const trackedChapter = trackEntry(chapter, 2);
+    trackedChapter.tracking.version = 1;
+    fetchSpy.mockImplementation(async (input) =>
+      snapshot(input, [trackedSeries, trackedChapter], [series, chapter])
+    );
+
+    const { lib } = createLibrary();
+    await vi.waitFor(() => {
+      expect(lib.groups).toHaveLength(1);
+      expect(lib.syncing).toBe(false);
+    });
+
+    setOnline(false);
+    await lib.save({ ...trackedSeries.tracking, deleted: true });
+    await lib.add(series, true);
+    await vi.waitFor(() => expect(lib.items).toHaveLength(2));
+    expect(lib.groups).toHaveLength(1);
+    expect(lib.groups[0].root).toEqual(series);
+    expect(lib.groups[0].items.map(({ entry }) => entry.format).sort()).toEqual([
+      'chapter',
+      'series'
+    ]);
   });
 
   it('reuses an exact pending reference without merging manual entries or changing Tracking', async () => {
@@ -1018,6 +1521,79 @@ describe('Library sync engine & offline store', () => {
     expect(scheduledDelays).toEqual([1500, 3000, 1500]);
   });
 
+  it('retains pending Catalog and Tracking changes from a v4 database', async () => {
+    setOnline(false);
+    const owner = `upgrade-v4-${crypto.randomUUID()}`;
+    const legacyDb = new Dexie('mml-' + owner);
+    legacyDb.version(4).stores({
+      tracking: 'entryId',
+      catalog: 'id',
+      catalogOps: 'key,after',
+      meta: 'key'
+    });
+    const saved = makeLibraryEntry({}, { version: 2, notes: 'before the update' });
+    const draft = { ...saved.tracking, notes: 'saved in v4 while offline' };
+    const catalogOnly = makeEntry({ references: [], title: 'Pending manual movie' });
+    const savedKey = crypto.randomUUID();
+    const catalogKey = crypto.randomUUID();
+    try {
+      await legacyDb.table('catalog').put(saved.entry);
+      await legacyDb.table('tracking').put({
+        entryId: draft.entryId,
+        tracking: draft,
+        base: saved.tracking,
+        pending: savedKey
+      } satisfies Row);
+      await legacyDb
+        .table('catalogOps')
+        .put({ key: catalogKey, entry: catalogOnly, collect: false });
+    } finally {
+      legacyDb.close();
+    }
+
+    const { lib } = createLibrary(owner);
+    await vi.waitFor(() => expect(lib.pending).toHaveLength(2));
+    expect(lib.groups).toEqual([
+      { root: saved.entry, items: [{ entry: saved.entry, tracking: draft }] }
+    ]);
+    expect(lib.catalog).toContainEqual(catalogOnly);
+    expect(lib.ownedEditionIds).toEqual(new Set());
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    let serverItem = saved;
+    const extraCatalog: CatalogEntry[] = [];
+    const writes: Array<[string, string, string | null, unknown]> = [];
+    fetchSpy.mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (!init?.method) return snapshot(input, [serverItem], extraCatalog);
+      const key = new Headers(init.headers).get('Idempotency-Key');
+      const body = JSON.parse(String(init.body));
+      writes.push([path, init.method, key, body]);
+      if (path === '/api/tracking' && init.method === 'PUT') {
+        serverItem = { ...saved, tracking: { ...body, version: 3 } };
+        return Response.json(serverItem);
+      }
+      if (path === '/api/catalog' && init.method === 'POST') {
+        extraCatalog.push(catalogOnly);
+        return Response.json({ entry: catalogOnly, library: null });
+      }
+      throw new Error(`Unexpected request: ${init.method} ${path}`);
+    });
+
+    setOnline(true);
+    await lib.sync();
+    await vi.waitFor(() => expect(lib.pending).toEqual([]));
+    expect(writes).toHaveLength(2);
+    expect(writes).toEqual(
+      expect.arrayContaining([
+        ['/api/tracking', 'PUT', savedKey, draft],
+        ['/api/catalog', 'POST', catalogKey, { entry: catalogOnly, track: false }]
+      ])
+    );
+    expect(lib.items).toEqual([{ entry: saved.entry, tracking: { ...draft, version: 3 } }]);
+    expect(lib.catalog).toContainEqual(catalogOnly);
+  });
+
   it('upgrades #37 Dexie v2 in place and replays lost PUT A before rebasing newer edit B', async () => {
     const owner = `upgrade-gate-${crypto.randomUUID()}`;
     const dbName = 'mml-' + owner;
@@ -1072,7 +1648,7 @@ describe('Library sync engine & offline store', () => {
     });
     legacyDb.close();
 
-    // Open upgraded client offline first to verify in-place Dexie v2 -> v4 conversion without network.
+    // Open the upgraded client offline to verify the in-place conversion without network.
     setOnline(false);
     const { lib, stop } = createLibrary(owner);
     await vi.waitFor(() => expect(lib.items).toHaveLength(1));

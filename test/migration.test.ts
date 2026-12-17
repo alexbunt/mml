@@ -16,6 +16,9 @@ import {
   catalog,
   catalogMutations,
   catalogReferences,
+  editions,
+  ownership,
+  ownershipMutations,
   tracking
 } from '../src/lib/server/movie-schema';
 import type { LibraryEntry } from '../src/lib/tracking';
@@ -88,7 +91,7 @@ test.skipIf(!integration)(
 );
 
 test.skipIf(!integration)(
-  'migrates populated #37 PostgreSQL data in place and preserves lost-ACK replay state',
+  'upgrades populated #37 PostgreSQL data through parts and editions without losing replay state',
   async () => {
     await withDisposableDb(async (dbName) => {
       const sql = connectTo(dbName);
@@ -153,10 +156,10 @@ test.skipIf(!integration)(
             (${bobId}, ${receiptBob}, ${manualEntryId}, false)
         `;
 
-        // 3. Apply the forward #53 migration (0004).
         await execMigrationFile(sql, 'drizzle/0004_cross_media_catalog_and_tracking.sql');
+        await execMigrationFile(sql, 'drizzle/0005_parts_and_editions.sql');
 
-        // 4. Verify converted data through Drizzle against the new schema.
+        // Verify converted data through Drizzle against the new schema.
         const db = drizzle(sql, { schema: { ...authSchema, ...mediaSchema } });
 
         const catalogRows = (await db.select(catalogEntryColumns).from(catalog)) as CatalogEntry[];
@@ -170,7 +173,8 @@ test.skipIf(!integration)(
           overview: 'A singer becomes an actor.',
           classifications: [],
           metadata: { runtime: 81 },
-          references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '42' }]
+          references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '42' }],
+          editions: []
         });
         expect(catalogRows.find((e) => e.id === manualEntryId)).toEqual({
           id: manualEntryId,
@@ -181,7 +185,8 @@ test.skipIf(!integration)(
           overview: 'Handmade.',
           classifications: [],
           metadata: { runtime: null },
-          references: []
+          references: [],
+          editions: []
         });
 
         const aliceRows = (await db
@@ -294,6 +299,95 @@ test.skipIf(!integration)(
           .from(catalog)
           .where(eq(catalog.id, manualEntryId));
         expect(rev.revision).toBe(2);
+
+        const seriesId = '33333333-3333-4333-8333-333333333333';
+        const otherSeriesId = '44444444-4444-4444-8444-444444444444';
+        const volumeId = '55555555-5555-4555-8555-555555555555';
+        const chapterId = '66666666-6666-4666-8666-666666666666';
+        const otherChapterId = '77777777-7777-4777-8777-777777777777';
+        const editionId = '88888888-8888-4888-8888-888888888888';
+        const rejectedChapterId = '99999999-9999-4999-8999-999999999999';
+        const missingId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab';
+        const title = 'Collected Stories';
+        const overview = '';
+        await db.insert(catalog).values([
+          { id: seriesId, format: 'series', title, overview, metadata: {} },
+          { id: otherSeriesId, format: 'series', title, overview, metadata: {} }
+        ]);
+        await db.insert(catalog).values({
+          id: volumeId,
+          format: 'volume',
+          title,
+          overview,
+          metadata: { parentId: seriesId, number: 0 }
+        });
+        await db.insert(catalog).values([
+          {
+            id: chapterId,
+            format: 'chapter',
+            title,
+            overview,
+            metadata: { parentId: seriesId, volumeId, number: 0 }
+          },
+          {
+            id: otherChapterId,
+            format: 'chapter',
+            title,
+            overview,
+            metadata: { parentId: otherSeriesId, number: 0 }
+          }
+        ]);
+
+        const insertChapter = (metadata: { parentId: string; number: number; volumeId?: string }) =>
+          db
+            .insert(catalog)
+            .values({ id: rejectedChapterId, format: 'chapter', title, overview, metadata })
+            .execute();
+        await expect(insertChapter({ parentId: seriesId, number: 0 })).rejects.toHaveProperty(
+          'cause.code',
+          '23505'
+        );
+        await expect(insertChapter({ parentId: seriesId, number: 1.5 })).rejects.toHaveProperty(
+          'cause.code',
+          '23514'
+        );
+        await expect(insertChapter({ parentId: missingId, number: 1 })).rejects.toHaveProperty(
+          'cause.code',
+          '23503'
+        );
+        await expect(
+          insertChapter({ parentId: seriesId, volumeId: missingId, number: 1 })
+        ).rejects.toHaveProperty('cause.code', '23503');
+
+        await expect(
+          db.insert(editions).values({ id: editionId, entryId: missingId, title }).execute()
+        ).rejects.toHaveProperty('cause.code', '23503');
+        await db.insert(editions).values({ id: editionId, entryId: tmdbEntryId, title });
+        await expect(
+          db.insert(editions).values({ id: editionId, entryId: chapterId, title }).execute()
+        ).rejects.toHaveProperty('cause.code', '23505');
+
+        await expect(
+          db.insert(ownership).values({ userId: aliceId, editionId: missingId }).execute()
+        ).rejects.toHaveProperty('cause.code', '23503');
+        await expect(
+          db.insert(ownership).values({ userId: 'missing-user', editionId }).execute()
+        ).rejects.toHaveProperty('cause.code', '23503');
+        await expect(
+          db.insert(ownershipMutations).values({ userId: 'missing-user', id: keyA }).execute()
+        ).rejects.toHaveProperty('cause.code', '23503');
+
+        await db.insert(ownership).values({ userId: aliceId, editionId });
+        expect(await db.select().from(ownership).where(eq(ownership.userId, bobId))).toEqual([]);
+        await db.insert(ownership).values({ userId: bobId, editionId });
+        await db.insert(ownershipMutations).values([
+          { userId: aliceId, id: keyA },
+          { userId: bobId, id: keyA }
+        ]);
+
+        await db.delete(authSchema.user).where(eq(authSchema.user.id, bobId));
+        expect(await db.select().from(ownership)).toEqual([{ userId: aliceId, editionId }]);
+        expect(await db.select().from(ownershipMutations)).toEqual([{ userId: aliceId, id: keyA }]);
       } finally {
         await sql.end();
       }
