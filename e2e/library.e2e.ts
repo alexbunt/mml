@@ -1,0 +1,268 @@
+import { readFile } from 'node:fs/promises';
+import { expect, test } from '@playwright/test';
+import { addManualMovie, signUp, uniqueUser, waitForSynced } from './helpers';
+
+test.describe('Library CRUD, tracking, queue, filtering & export', () => {
+  test('tracks a movie from Backlog to Watching, Watched, History, and Rewatch', async ({ page }) => {
+    const user = uniqueUser('lib-tracking');
+    await signUp(page, user);
+
+    await addManualMovie(page, { title: 'Inception', year: 2010, runtime: 148 });
+    await waitForSynced(page);
+
+    const libraryCard = page.locator('section.cards button.card', { hasText: 'Inception' });
+    await expect(libraryCard).toBeVisible();
+    await expect(libraryCard).toContainText('2010 · Backlog');
+
+    // Transition to Watching with partial progress.
+    await libraryCard.click();
+    const editDialog = page.getByRole('dialog', { name: 'Edit movie' });
+    await expect(editDialog).toBeVisible();
+    await editDialog.getByLabel('Status').selectOption('watching');
+    await editDialog.getByLabel('Progress (min)').fill('60');
+    await editDialog.getByRole('button', { name: 'Save changes' }).click();
+    await expect(editDialog).toBeHidden();
+    await waitForSynced(page);
+
+    // Appears in Continue watching with progress bar.
+    await expect(page.getByRole('heading', { name: 'Continue watching' })).toBeVisible();
+    const watchingCard = page.locator('.watching button', { hasText: 'Inception' });
+    await expect(watchingCard).toContainText('60 / 148 min');
+    const progress = watchingCard.locator('progress');
+    await expect(progress).toHaveAttribute('value', '60');
+    await expect(progress).toHaveAttribute('max', '148');
+
+    // Mark as Watched -> auto-fills progress to runtime and disables progress field.
+    await watchingCard.click();
+    await expect(editDialog).toBeVisible();
+    await editDialog.getByLabel('Status').selectOption('completed');
+    const progressInput = editDialog.getByLabel('Progress (min)');
+    await expect(progressInput).toHaveValue('148');
+    await expect(progressInput).toBeDisabled();
+    await editDialog.getByRole('button', { name: 'Save changes' }).click();
+    await expect(editDialog).toBeHidden();
+    await waitForSynced(page);
+
+    await expect(page.getByRole('heading', { name: 'Continue watching' })).toBeHidden();
+
+    // Appears in History tab as Watched.
+    await page.getByRole('navigation', { name: 'Library views' }).getByRole('button', { name: 'History' }).click();
+    const historyRows = page.locator('main > button.row');
+    await expect(historyRows).toHaveCount(1);
+    await expect(historyRows.first()).toContainText('Inception');
+    await expect(historyRows.first()).toContainText('Watched');
+
+    // Click Rewatch -> resets progress to 0 and adds a second viewing entry.
+    await historyRows.first().click();
+    await expect(editDialog).toBeVisible();
+    await expect(editDialog.getByText('Viewing history (1)')).toBeVisible();
+    await editDialog.getByRole('button', { name: 'Rewatch' }).click();
+
+    await expect(editDialog.getByLabel('Status')).toHaveValue('watching');
+    await expect(editDialog.getByLabel('Progress (min)')).toHaveValue('0');
+    await expect(editDialog.getByText('Viewing history (2)')).toBeVisible();
+    await editDialog.getByRole('button', { name: 'Save changes' }).click();
+    await expect(editDialog).toBeHidden();
+    await waitForSynced(page);
+
+    // History now lists both viewings, and Continue watching shows 0 / 148 min.
+    await expect(historyRows).toHaveCount(2);
+    await expect(page.locator('main')).toContainText('Started');
+    await expect(page.locator('main')).toContainText('Watched');
+
+    await page.getByRole('navigation', { name: 'Library views' }).getByRole('button', { name: 'Library' }).click();
+    await expect(page.locator('.watching button', { hasText: 'Inception' })).toContainText('0 / 148 min');
+  });
+
+  test('supports search, filters, sorting, grid/list toggle, and Favourites tab', async ({ page }) => {
+    const user = uniqueUser('lib-filters');
+    await signUp(page, user);
+
+    // Add 3 movies with distinct Recent, Title, Rating, and Priority orders.
+    await addManualMovie(page, {
+      title: 'Middle Ground',
+      year: 2022,
+      status: 'watching',
+      priority: 'urgent',
+      rating: 8.5,
+      tags: ['sci-fi', 'drama']
+    });
+    await addManualMovie(page, {
+      title: 'Zeta Horizon',
+      year: 2021,
+      status: 'backlog',
+      priority: 'low',
+      rating: 9.5,
+      tags: ['sci-fi', 'space']
+    });
+    await addManualMovie(page, {
+      title: 'Alpha Drift',
+      year: 2019,
+      status: 'completed',
+      priority: 'high',
+      rating: 7,
+      favourite: true,
+      tags: ['action']
+    });
+    await waitForSynced(page);
+
+    const cardTitles = () => page.locator('section.cards button.card h3').allTextContents();
+    await expect(page.getByText('3 movies')).toBeVisible();
+
+    // Default sort is Recent (most recently updated first).
+    await expect.poll(cardTitles).toEqual(['Alpha Drift', 'Zeta Horizon', 'Middle Ground']);
+
+    // Search filter.
+    const searchInput = page.getByLabel('Search library');
+    await searchInput.fill('Alpha');
+    await expect(page.getByText('1 movie')).toBeVisible();
+    await expect.poll(cardTitles).toEqual(['Alpha Drift']);
+    await searchInput.fill('');
+    await expect(page.getByText('3 movies')).toBeVisible();
+
+    // Filters panel: status, priority, tag, and Reset.
+    await page.getByRole('button', { name: 'Filters' }).click();
+    await page.getByLabel('Filter by status').selectOption('completed');
+    await expect(page.getByText('1 movie')).toBeVisible();
+    await expect.poll(cardTitles).toEqual(['Alpha Drift']);
+    await page.getByRole('button', { name: 'Reset' }).click();
+    await expect(page.getByText('3 movies')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Filters' }).click();
+    await page.getByLabel('Filter by priority').selectOption('urgent');
+    await expect.poll(cardTitles).toEqual(['Middle Ground']);
+    await page.getByRole('button', { name: 'Reset' }).click();
+
+    await page.getByRole('button', { name: 'Filters' }).click();
+    await page.getByLabel('Filter by tag').selectOption('sci-fi');
+    await expect(page.getByText('2 movies')).toBeVisible();
+    await expect.poll(cardTitles).toEqual(['Zeta Horizon', 'Middle Ground']);
+    await page.getByRole('button', { name: 'Reset' }).click();
+    await expect(page.getByText('3 movies')).toBeVisible();
+
+    // Sorting: Title, Rating, Priority, Recent.
+    const sortSelect = page.getByLabel('Sort by');
+    await sortSelect.selectOption('Title');
+    await expect.poll(cardTitles).toEqual(['Alpha Drift', 'Middle Ground', 'Zeta Horizon']);
+
+    await sortSelect.selectOption('Rating');
+    await expect.poll(cardTitles).toEqual(['Zeta Horizon', 'Middle Ground', 'Alpha Drift']);
+
+    await sortSelect.selectOption('Priority');
+    await expect.poll(cardTitles).toEqual(['Middle Ground', 'Alpha Drift', 'Zeta Horizon']);
+
+    await sortSelect.selectOption('Recent');
+    await expect.poll(cardTitles).toEqual(['Alpha Drift', 'Zeta Horizon', 'Middle Ground']);
+
+    // Grid / list toggle.
+    await page.getByRole('button', { name: 'Show list' }).click();
+    await expect(page.locator('main section button.row')).toHaveCount(3);
+    await expect(page.locator('section.cards')).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Show grid' }).click();
+    await expect(page.locator('section.cards button.card')).toHaveCount(3);
+
+    // Favourites tab.
+    await page.getByRole('navigation', { name: 'Library views' }).getByRole('button', { name: 'Favourites' }).click();
+    await expect(page.getByText('1 movie')).toBeVisible();
+    await expect.poll(cardTitles).toEqual(['Alpha Drift']);
+  });
+
+  test('reorders queued movies and persists order from server after reload', async ({ page }) => {
+    const user = uniqueUser('lib-queue');
+    await signUp(page, user);
+
+    await addManualMovie(page, { title: 'Queue First', status: 'queued' });
+    await addManualMovie(page, { title: 'Queue Second', status: 'queued' });
+    await addManualMovie(page, { title: 'Queue Third', status: 'queued' });
+    await waitForSynced(page);
+
+    const nav = page.getByRole('navigation', { name: 'Library views' });
+    await nav.getByRole('button', { name: 'Queue' }).click();
+
+    const queueTitles = () => page.locator('main .row button > strong').allTextContents();
+    await expect.poll(queueTitles).toEqual(['Queue First', 'Queue Second', 'Queue Third']);
+    await expect(page.getByRole('button', { name: 'Move Queue First up' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Move Queue Third down' })).toBeDisabled();
+
+    await page.getByRole('button', { name: 'Move Queue Third up' }).click();
+    await expect.poll(queueTitles).toEqual(['Queue First', 'Queue Third', 'Queue Second']);
+
+    await page.getByRole('button', { name: 'Move Queue First down' }).click();
+    await expect.poll(queueTitles).toEqual(['Queue Third', 'Queue First', 'Queue Second']);
+
+    await waitForSynced(page);
+
+    // Reload and verify the server-persisted queue order.
+    await page.reload();
+    await expect(page.getByRole('heading', { name: 'My library' })).toBeVisible();
+    await nav.getByRole('button', { name: 'Queue' }).click();
+    await expect.poll(queueTitles).toEqual(['Queue Third', 'Queue First', 'Queue Second']);
+  });
+
+  test('exports library as valid mml-library.json', async ({ page }) => {
+    const user = uniqueUser('lib-export');
+    await signUp(page, user);
+
+    await addManualMovie(page, { title: 'Export One', year: 2020, rating: 8 });
+    await addManualMovie(page, { title: 'Export Two', year: 2024, favourite: true });
+    await waitForSynced(page);
+
+    await page.getByRole('button', { name: 'Account settings' }).click();
+    const accountDialog = page.getByRole('dialog', { name: 'Account settings' });
+    await expect(accountDialog).toBeVisible();
+
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      accountDialog.getByRole('button', { name: 'Export JSON' }).click()
+    ]);
+
+    expect(download.suggestedFilename()).toBe('mml-library.json');
+    const filePath = await download.path();
+    expect(filePath).toBeTruthy();
+
+    const parsed = JSON.parse(await readFile(filePath!, 'utf8')) as Array<{
+      title: string;
+      year: number | null;
+      favourite: boolean;
+    }>;
+    expect(parsed).toHaveLength(2);
+    expect(parsed.map(m => m.title).sort()).toEqual(['Export One', 'Export Two']);
+    expect(parsed.find(m => m.title === 'Export Two')?.favourite).toBe(true);
+  });
+
+  test('soft-deletes a movie via confirmation dialog and stays deleted after reload', async ({
+    page
+  }) => {
+    const user = uniqueUser('lib-delete');
+    await signUp(page, user);
+
+    await addManualMovie(page, { title: 'Disposable Film', year: 2018 });
+    await waitForSynced(page);
+
+    await page.locator('section.cards button.card', { hasText: 'Disposable Film' }).click();
+    const editDialog = page.getByRole('dialog', { name: 'Edit movie' });
+    await expect(editDialog).toBeVisible();
+
+    await editDialog.getByRole('button', { name: 'Remove movie' }).click();
+    await expect(
+      editDialog.getByText('Remove Disposable Film and its viewing history from your library?')
+    ).toBeVisible();
+
+    // Cancel returns to editing without deleting.
+    await editDialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(editDialog.getByRole('button', { name: 'Save changes' })).toBeVisible();
+
+    // Confirm deletion.
+    await editDialog.getByRole('button', { name: 'Remove movie' }).click();
+    await editDialog.getByRole('button', { name: 'Remove movie' }).click();
+    await expect(editDialog).toBeHidden();
+
+    await expect(page.getByRole('heading', { name: 'Start your library' })).toBeVisible();
+    await waitForSynced(page);
+
+    // Reload confirms soft-delete persisted on the server.
+    await page.reload();
+    await expect(page.getByRole('heading', { name: 'Start your library' })).toBeVisible();
+  });
+});
