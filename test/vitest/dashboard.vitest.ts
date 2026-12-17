@@ -2,8 +2,8 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/sve
 import Dexie from 'dexie';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '../../src/lib/auth-client';
-import type { Movie } from '../../src/lib/movie';
-import { newMovie } from '../../src/lib/tracking';
+import type { CatalogEntry } from '../../src/lib/catalog';
+import { collectEntry, type CollectionEntry, type Tracking } from '../../src/lib/tracking';
 
 const signOutMock = vi.fn<() => Promise<{ error?: { message?: string } | null }>>();
 
@@ -20,21 +20,26 @@ vi.mock('../../src/lib/auth-client', () => ({
 import Dashboard from '../../src/lib/Dashboard.svelte';
 import Page from '../../src/routes/+page.svelte';
 
-function makeMovie(overrides: Partial<Movie> = {}): Movie {
+function makeCollection(
+  entryOverrides: Partial<CatalogEntry> = {},
+  trackingOverrides: Partial<Tracking> = {}
+): CollectionEntry {
+  const entry: CatalogEntry = {
+    id: crypto.randomUUID(),
+    format: 'movie',
+    title: 'Untitled',
+    year: 2020,
+    poster: null,
+    overview: '',
+    metadata: { runtime: 100 },
+    classifications: [],
+    references: [],
+    ...entryOverrides
+  };
+  const base = collectEntry(entry, 1024);
   return {
-    ...newMovie(
-      {
-        title: 'Untitled',
-        year: 2020,
-        tmdbId: null,
-        poster: null,
-        overview: '',
-        runtime: 100
-      },
-      1024
-    ),
-    version: 1,
-    ...overrides
+    entry,
+    tracking: { ...base.tracking, version: 1, ...trackingOverrides }
   };
 }
 
@@ -88,96 +93,106 @@ describe('Dashboard.svelte', () => {
   });
 
   function renderDashboard(
-    movies: Movie[],
-    loadMovies: () => Response | Promise<Response> = () => Response.json(movies)
+    items: CollectionEntry[],
+    loadTracking: () => Response | Promise<Response> = () => Response.json(items)
   ) {
     const userId = `dash-${crypto.randomUUID()}`;
     dbNames.push('mml-' + userId);
     const session = makeSession(userId);
+    const byId = new Map(items.map((item) => [item.entry.id, item]));
     fetchSpy.mockImplementation(async (input, init) => {
-      if (String(input) === '/api/movies' && init?.method === 'PUT') {
-        const body = JSON.parse(String(init.body)) as Movie;
-        return Response.json({ ...body, version: body.version + 1 });
+      if (String(input) === '/api/tracking' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as Tracking;
+        const entry = byId.get(body.entryId)!.entry;
+        return Response.json({ entry, tracking: { ...body, version: body.version + 1 } });
       }
-      return String(input) === '/api/movies' ? loadMovies() : Response.json([]);
+      if (String(input) === '/api/tracking') return loadTracking();
+      if (String(input) === '/api/catalog') return Response.json(items.map((item) => item.entry));
+      return Response.json([]);
     });
     const rendered = render(Dashboard, { session, user: session.user! });
     return { ...rendered, userId, session };
   }
 
   it.each(['populated', 'empty'])('shows loading before a %s library settles', async (result) => {
-    const movie = makeMovie({ title: 'Arrival' });
-    const movies = result === 'populated' ? [movie] : [];
+    const item = makeCollection({ title: 'Arrival' });
+    const items = result === 'populated' ? [item] : [];
     let release: ((response: Response) => void) | undefined;
-    const loadMovies = vi.fn(() => new Promise<Response>((resolve) => (release = resolve)));
+    const loadTracking = vi.fn(() => new Promise<Response>((resolve) => (release = resolve)));
     const syncButton = () =>
       screen.getByRole<HTMLButtonElement>('button', { name: 'Sync library' });
 
-    renderDashboard(movies, loadMovies);
+    renderDashboard(items, loadTracking);
     try {
-      await vi.waitFor(() => expect(loadMovies).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(loadTracking).toHaveBeenCalledTimes(1));
       expect(screen.getByRole('status').textContent).toContain('Loading library…');
       expect(screen.queryByRole('heading', { name: 'Start your library' })).toBeNull();
       expect(syncButton().disabled).toBe(true);
       expect(syncButton().getAttribute('aria-busy')).toBe('true');
 
-      release!(Response.json(movies));
+      release!(Response.json(items));
       await screen.findByRole('heading', {
-        name: movies.length ? movie.title : 'Start your library'
+        name: items.length ? item.entry.title : 'Start your library'
       });
       await vi.waitFor(() => expect(syncButton().disabled).toBe(false));
       expect(screen.queryByText('Loading library…')).toBeNull();
-      if (!movies.length) return;
+      if (!items.length) return;
 
       await fireEvent.click(syncButton());
-      await vi.waitFor(() => expect(loadMovies).toHaveBeenCalledTimes(2));
-      expect(screen.getByRole('heading', { name: movie.title })).toBeTruthy();
+      await vi.waitFor(() => expect(loadTracking).toHaveBeenCalledTimes(2));
+      expect(screen.getByRole('heading', { name: item.entry.title })).toBeTruthy();
       expect(screen.queryByText('Loading library…')).toBeNull();
       expect(syncButton().disabled).toBe(true);
       expect(syncButton().getAttribute('aria-busy')).toBe('true');
 
-      release!(
-        Response.json([{ ...movie, title: 'Arrival (updated)', version: movie.version + 1 }])
-      );
+      const updated: CollectionEntry = {
+        entry: { ...item.entry, title: 'Arrival (updated)' },
+        tracking: { ...item.tracking, version: item.tracking.version + 1 }
+      };
+      items[0] = updated;
+      release!(Response.json([updated]));
       await screen.findByRole('heading', { name: 'Arrival (updated)' });
       await vi.waitFor(() => expect(syncButton().disabled).toBe(false));
     } finally {
-      release?.(Response.json(movies));
+      release?.(Response.json(items));
     }
   });
 
   it('supports search, status/priority/tag filters, reset, sorting, and grid/list toggle', async () => {
-    const movies = [
-      makeMovie({
-        title: 'Zodiac',
-        year: 2007,
-        status: 'completed',
-        priority: 'normal',
-        rating: 9,
-        tags: ['thriller', 'crime'],
-        updatedAt: '2026-01-01T00:00:00.000Z'
-      }),
-      makeMovie({
-        title: 'Alien',
-        year: 1979,
-        status: 'queued',
-        priority: 'urgent',
-        rating: null,
-        tags: ['sci-fi', 'horror'],
-        updatedAt: '2026-03-01T00:00:00.000Z'
-      }),
-      makeMovie({
-        title: 'Blade Runner',
-        year: 1982,
-        status: 'backlog',
-        priority: 'high',
-        rating: 9.5,
-        tags: ['sci-fi', 'noir'],
-        updatedAt: '2026-02-01T00:00:00.000Z'
-      })
+    const items = [
+      makeCollection(
+        { title: 'Zodiac', year: 2007 },
+        {
+          status: 'completed',
+          priority: 'normal',
+          rating: 9,
+          tags: ['thriller', 'crime'],
+          updatedAt: '2026-01-01T00:00:00.000Z'
+        }
+      ),
+      makeCollection(
+        { title: 'Alien', year: 1979 },
+        {
+          status: 'queued',
+          priority: 'urgent',
+          rating: null,
+          tags: ['sci-fi', 'horror'],
+          updatedAt: '2026-03-01T00:00:00.000Z'
+        }
+      ),
+      makeCollection(
+        { title: 'Blade Runner', year: 1982 },
+        {
+          status: 'backlog',
+          priority: 'high',
+          rating: 9.5,
+          tags: ['sci-fi', 'noir'],
+          updatedAt: '2026-02-01T00:00:00.000Z'
+        }
+      )
     ];
 
-    const { container } = renderDashboard(movies);
+    const { container } = renderDashboard(items);
     await vi.waitFor(() => expect(screen.getByText('3 movies')).toBeTruthy());
 
     // Default sort: Recent (updatedAt descending).
@@ -241,28 +256,32 @@ describe('Dashboard.svelte', () => {
   });
 
   it('shows Favourites tab and orders History timeline chronologically', async () => {
-    const movies = [
-      makeMovie({
-        title: 'Arrival',
-        favourite: true,
-        status: 'completed',
-        history: [
-          { started: '2025-12-01', finished: '2025-12-02' },
-          { started: '2026-04-01', finished: null }
-        ]
-      }),
-      makeMovie({
-        title: 'Heat',
-        favourite: false,
-        status: 'completed',
-        history: [
-          { started: '2026-02-10', finished: '2026-02-11' },
-          { started: null, finished: null }
-        ]
-      })
+    const items = [
+      makeCollection(
+        { title: 'Arrival' },
+        {
+          favourite: true,
+          status: 'completed',
+          history: [
+            { started: '2025-12-01', finished: '2025-12-02' },
+            { started: '2026-04-01', finished: null }
+          ]
+        }
+      ),
+      makeCollection(
+        { title: 'Heat' },
+        {
+          favourite: false,
+          status: 'completed',
+          history: [
+            { started: '2026-02-10', finished: '2026-02-11' },
+            { started: null, finished: null }
+          ]
+        }
+      )
     ];
 
-    const { container } = renderDashboard(movies);
+    const { container } = renderDashboard(items);
     await vi.waitFor(() => expect(screen.getByText('2 movies')).toBeTruthy());
 
     // Favourites tab shows only favourite movies.
@@ -292,40 +311,38 @@ describe('Dashboard.svelte', () => {
   });
 
   it('reorders movies in Queue tab and persists updated queueOrder', async () => {
-    const first = makeMovie({
-      title: 'Dune',
-      status: 'queued',
-      queueOrder: 1024,
-      priority: 'high'
-    });
-    const second = makeMovie({
-      title: 'Moon',
-      status: 'queued',
-      queueOrder: 2048,
-      priority: 'normal'
-    });
-    const third = makeMovie({
-      title: 'Solaris',
-      status: 'queued',
-      queueOrder: 3072,
-      priority: 'low'
-    });
+    const first = makeCollection(
+      { title: 'Dune' },
+      { status: 'queued', queueOrder: 1024, priority: 'high' }
+    );
+    const second = makeCollection(
+      { title: 'Moon' },
+      { status: 'queued', queueOrder: 2048, priority: 'normal' }
+    );
+    const third = makeCollection(
+      { title: 'Solaris' },
+      { status: 'queued', queueOrder: 3072, priority: 'low' }
+    );
 
-    const serverMovies = new Map([first, second, third].map((m) => [m.id, m]));
-    const putBodies: Movie[] = [];
+    const serverItems = new Map([first, second, third].map((item) => [item.entry.id, item]));
+    const putBodies: Tracking[] = [];
     const userId = `queue-${crypto.randomUUID()}`;
     dbNames.push('mml-' + userId);
     const session = makeSession(userId);
 
     fetchSpy.mockImplementation(async (input, init) => {
-      if (String(input) === '/api/movies' && init?.method === 'PUT') {
-        const body = JSON.parse(String(init.body)) as Movie;
+      if (String(input) === '/api/tracking' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as Tracking;
         putBodies.push(body);
-        const saved = { ...body, version: body.version + 1 };
-        serverMovies.set(saved.id, saved);
+        const entry = serverItems.get(body.entryId)!.entry;
+        const saved: CollectionEntry = { entry, tracking: { ...body, version: body.version + 1 } };
+        serverItems.set(saved.entry.id, saved);
         return Response.json(saved);
       }
-      return Response.json(String(input) === '/api/movies' ? [...serverMovies.values()] : []);
+      if (String(input) === '/api/tracking') return Response.json([...serverItems.values()]);
+      if (String(input) === '/api/catalog')
+        return Response.json([...serverItems.values()].map((item) => item.entry));
+      return Response.json([]);
     });
 
     const { container } = render(Dashboard, { session, user: session.user! });
@@ -349,13 +366,13 @@ describe('Dashboard.svelte', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Move Dune down' }));
     await vi.waitFor(() => expect(queueTitles()).toEqual(['Moon', 'Dune', 'Solaris']));
     await vi.waitFor(() => expect(putBodies).toHaveLength(1));
-    expect(putBodies[0].id).toBe(first.id);
+    expect(putBodies[0].entryId).toBe(first.entry.id);
     expect(putBodies[0].queueOrder).toBe(2560);
   });
 
   it('warns before signing out when there are unsynced pending edits, and allows forcing sign-out', async () => {
-    const first = makeMovie({ title: 'Dune', status: 'queued', queueOrder: 1024 });
-    const second = makeMovie({ title: 'Moon', status: 'queued', queueOrder: 2048 });
+    const first = makeCollection({ title: 'Dune' }, { status: 'queued', queueOrder: 1024 });
+    const second = makeCollection({ title: 'Moon' }, { status: 'queued', queueOrder: 2048 });
     const userId = `signout-${crypto.randomUUID()}`;
     dbNames.push('mml-' + userId);
     const session = makeSession(userId);
@@ -366,7 +383,9 @@ describe('Dashboard.svelte', () => {
 
     fetchSpy.mockImplementation(async (input, init) => {
       if (init?.method === 'PUT') return new Response('Offline', { status: 503 });
-      return Response.json(String(input) === '/api/movies' ? [first, second] : []);
+      if (String(input) === '/api/tracking') return Response.json([first, second]);
+      if (String(input) === '/api/catalog') return Response.json([first.entry, second.entry]);
+      return Response.json([]);
     });
 
     render(Dashboard, { session, user: session.user! });
@@ -527,7 +546,9 @@ describe('+page.svelte offline session cache & recovery', () => {
     render(Page);
 
     expect(await screen.findByRole('heading', { name: 'My library' })).toBeTruthy();
-    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledWith('/api/movies', expect.anything()));
+    await vi.waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith('/api/tracking', expect.anything())
+    );
     expect(localStorage.getItem('mml-session')).toBe(JSON.stringify(cached));
   });
 
@@ -553,7 +574,9 @@ describe('+page.svelte offline session cache & recovery', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByRole('heading', { name: 'My library' })).toBeTruthy();
-    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledWith('/api/movies', expect.anything()));
+    await vi.waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith('/api/tracking', expect.anything())
+    );
     expect(localStorage.getItem('mml-session')).toBe(JSON.stringify(freshSession));
   });
 

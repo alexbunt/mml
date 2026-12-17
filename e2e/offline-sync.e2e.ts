@@ -231,20 +231,26 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     const suffix = crypto.randomUUID();
     const tmdbId = 1_000_000_000 + (crypto.getRandomValues(new Uint32Array(1))[0]! % 500_000_000);
     const matrix = {
+      format: 'movie',
       title: `The Matrix ${suffix}`,
       year: 1999,
-      tmdbId,
       poster: 'https://image.tmdb.org/t/p/w500/matrix-poster.jpg',
       overview: 'A computer hacker learns about the true nature of reality.',
-      runtime: 136
+      metadata: { runtime: 136 },
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'movie', externalId: String(tmdbId) }]
     };
     const reloaded = {
+      format: 'movie',
       title: `The Matrix Reloaded ${suffix}`,
       year: 2003,
-      tmdbId: tmdbId + 500_000_000,
       poster: null,
       overview: 'Neo and the rebel leaders estimate they have 72 hours.',
-      runtime: 138
+      metadata: { runtime: 138 },
+      classifications: [],
+      references: [
+        { provider: 'tmdb', mediaType: 'movie', externalId: String(tmdbId + 500_000_000) }
+      ]
     };
 
     await page.route('https://image.tmdb.org/**', (route) =>
@@ -304,7 +310,7 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     await expect(addDialog).toBeHidden();
 
     // Simulate sync outage while deleting and re-collecting the same catalog entry.
-    const syncRoutes = /\/api\/(movies|catalog)$/;
+    const syncRoutes = /\/api\/(tracking|catalog)$/;
     await page.route(syncRoutes, (route) => route.abort('failed'));
 
     const card = page.locator('section.cards button.card', { hasText: matrix.title });
@@ -327,7 +333,7 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     page.on('response', (res) => {
       const path = new URL(res.url()).pathname;
       const req = res.request();
-      if (path === '/api/movies' && req.method() === 'PUT' && req.postDataJSON().deleted) {
+      if (path === '/api/tracking' && req.method() === 'PUT' && req.postDataJSON().deleted) {
         writes.push({ action: 'delete', status: res.status() });
       }
       if (path === '/api/catalog' && req.method() === 'POST' && req.postDataJSON().collect) {

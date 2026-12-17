@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { fromMovieEntry } from '../src/lib/catalog';
+import { catalogCandidateSchema, fromMovieEntry } from '../src/lib/catalog';
 import {
   newMovie,
   changeStatus,
@@ -114,7 +114,7 @@ test('comparePending pushes soft-deletes before active mutations', () => {
   expect([active, removed].sort(comparePending)).toEqual([removed, active]);
 });
 
-test('TMDB film schema sanitizes malformed metadata into a valid movie candidate', () => {
+test('TMDB film schema sanitizes malformed metadata into a valid catalog candidate', () => {
   const candidate = film.parse({
     id: 550,
     title: '  Fight Club  ',
@@ -124,14 +124,20 @@ test('TMDB film schema sanitizes malformed metadata into a valid movie candidate
     runtime: -10
   });
   expect(candidate).toEqual({
+    format: 'movie',
     title: 'Fight Club',
     year: null,
     overview: 'Rule one',
-    runtime: null,
-    tmdbId: 550,
+    metadata: { runtime: null },
+    classifications: [],
+    references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '550' }],
     poster: null
   });
-  expect(movieSchema.safeParse(newMovie(candidate, 1)).success).toBe(true);
+  expect(catalogCandidateSchema.safeParse(candidate).success).toBe(true);
+  expect(
+    collectionEntrySchema.safeParse(collectEntry({ ...candidate, id: crypto.randomUUID() }, 1))
+      .success
+  ).toBe(true);
 });
 
 test('adding to the Catalog creates no Tracking and users track the same UUID independently', () => {

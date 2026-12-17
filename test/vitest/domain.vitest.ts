@@ -209,11 +209,13 @@ describe('server search handlers & TMDB error handling', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual([
       {
+        format: 'movie',
         title: 'Blade Runner',
         year: 1982,
         overview: 'Neo-noir sci-fi.',
-        runtime: null,
-        tmdbId: 78,
+        metadata: { runtime: null },
+        classifications: [],
+        references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '78' }],
         poster: 'https://image.tmdb.org/t/p/w500/blade.jpg'
       }
     ]);
@@ -253,11 +255,13 @@ describe('server search handlers & TMDB error handling', () => {
     const res = await getMovieDetails({ params: { id: '550' } } as unknown as RequestEvent);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
+      format: 'movie',
       title: 'Fight Club',
       year: 1999,
       overview: 'An insomniac office worker...',
-      runtime: 139,
-      tmdbId: 550,
+      metadata: { runtime: 139 },
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '550' }],
       poster: 'https://image.tmdb.org/t/p/w500/fc.jpg'
     });
   });

@@ -18,9 +18,17 @@ export function providerReferenceKey({ provider, mediaType, externalId }: Provid
   return JSON.stringify([provider, mediaType, externalId]);
 }
 
+export function sortReferences(references: readonly ProviderReference[]): ProviderReference[] {
+  return [...references].sort(
+    (a, b) =>
+      a.provider.localeCompare(b.provider) ||
+      a.mediaType.localeCompare(b.mediaType) ||
+      a.externalId.localeCompare(b.externalId)
+  );
+}
+
 const { id, title, year, poster, overview, runtime } = movieEntrySchema.shape;
-const shared = {
-  id,
+const sharedCandidate = {
   title,
   year,
   poster,
@@ -30,6 +38,19 @@ const shared = {
     .array(providerReferenceSchema)
     .refine((refs) => new Set(refs.map(providerReferenceKey)).size === refs.length)
 };
+const shared = {
+  id,
+  ...sharedCandidate
+};
+
+export const catalogCandidateSchema = z.discriminatedUnion('format', [
+  z.strictObject({
+    ...sharedCandidate,
+    format: z.literal('movie'),
+    metadata: z.strictObject({ runtime })
+  })
+]);
+export type CatalogCandidate = z.infer<typeof catalogCandidateSchema>;
 
 export const catalogEntrySchema = z.discriminatedUnion('format', [
   z.strictObject({
@@ -39,6 +60,10 @@ export const catalogEntrySchema = z.discriminatedUnion('format', [
   })
 ]);
 export type CatalogEntry = z.infer<typeof catalogEntrySchema>;
+
+export function entryIdentityKeys(entry: Pick<CatalogEntry, 'id' | 'references'>): string[] {
+  return [entry.id, ...entry.references.map(providerReferenceKey)];
+}
 
 type Identity = { id: string; references: readonly ProviderReference[] };
 

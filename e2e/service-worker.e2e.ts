@@ -15,7 +15,7 @@ test.describe('Service Worker caching invariant', () => {
     const apiCacheHeaders = new Map<string, string | null>();
     page.on('response', (response) => {
       const path = new URL(response.url()).pathname;
-      if (path === '/api/session' || path === '/api/movies') {
+      if (path === '/api/session' || path === '/api/tracking') {
         apiCacheHeaders.set(path, response.headers()['cache-control'] ?? null);
       }
     });
@@ -29,7 +29,7 @@ test.describe('Service Worker caching invariant', () => {
 
     // Verify API responses carry cache-control: private, no-store.
     expect(apiCacheHeaders.get('/api/session')).toBe('private, no-store');
-    expect(apiCacheHeaders.get('/api/movies')).toBe('private, no-store');
+    expect(apiCacheHeaders.get('/api/tracking')).toBe('private, no-store');
 
     // Inspect Cache Storage: shell cache exists with / and static/immutable assets, and zero /api/* entries.
     const cacheAudit = await page.evaluate(async () => {
@@ -65,7 +65,7 @@ test.describe('Service Worker caching invariant', () => {
 
     const apiOfflineResult = await page.evaluate(async () => {
       try {
-        const res = await fetch('/api/movies');
+        const res = await fetch('/api/tracking');
         return { ok: true, status: res.status };
       } catch {
         return { ok: false, status: 0 };

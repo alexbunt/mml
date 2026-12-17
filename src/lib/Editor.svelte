@@ -2,66 +2,73 @@
   import { onMount, tick } from 'svelte';
   import { Heart, Search, X, Plus, Trash2, RotateCcw, Film, LoaderCircle } from '@lucide/svelte';
   import {
+    catalogEntrySchema,
     combineCatalogResults,
-    movieIdentityKey,
-    movieReference,
-    movieReferences
+    providerReferenceKey,
+    type CatalogCandidate,
+    type CatalogEntry
   } from './catalog';
   import type { Library } from './library.svelte';
   import {
-    catalogEntrySchema,
-    movieSchema,
-    type Candidate,
-    type CatalogEntry,
-    type Movie,
-    type Status
-  } from './movie';
-  import { changeStatus, priorities, statuses, today } from './tracking';
+    changeStatus,
+    collectionEntrySchema,
+    priorities,
+    statusLabels,
+    today,
+    type CollectionEntry,
+    type HistoryEntry,
+    type TrackingStatus
+  } from './tracking';
 
-  let { library, initial, close }: { library: Library; initial: Movie | null; close: () => void } =
-    $props();
+  let {
+    library,
+    initial,
+    close
+  }: { library: Library; initial: CollectionEntry | null; close: () => void } = $props();
   let dialog: HTMLDialogElement;
-  let movie = $state<Movie>();
+  let item = $state<CollectionEntry>();
   let entry = $state<CatalogEntry>();
   let query = $state('');
   let tags = $state('');
-  let results = $state.raw<Candidate[]>([]);
+  let results = $state.raw<CatalogCandidate[]>([]);
   let searchedQuery = $state('');
-  let pending = $state<string | number>();
+  let pending = $state<string>();
   let busy = $derived(pending !== undefined);
   let message = $state('');
   let confirmDelete = $state(false);
-  let originalStatus = $state<Status>();
-  let history = $state<Movie['history']>([]);
+  let originalStatus = $state<TrackingStatus>();
+  let history = $state<HistoryEntry[]>([]);
   let originalProgress = $state(0);
   let autoProgress = $state(false);
-  let collected = $derived(new Set(library.movies.map(movieIdentityKey)));
+  let labels = $derived(statusLabels(item?.entry.format ?? 'movie'));
   let matches = $derived.by(() => {
     const term = normalize(query);
     if (!term) return { local: [], remote: [] };
     return combineCatalogResults(
       library.catalog,
       query.trim() === searchedQuery ? results : [],
-      movieReferences,
-      movieReference,
-      (item) => normalize(`${item.title} ${item.year ?? ''}`).includes(term)
+      (catalogEntry) => catalogEntry.references,
+      (candidate) => candidate.references[0] ?? null,
+      (catalogEntry) => normalize(`${catalogEntry.title} ${catalogEntry.year ?? ''}`).includes(term)
     );
   });
   let manualMatch = $derived.by(() => {
-    if (!entry || entry.tmdbId !== null) return;
+    if (!entry || entry.references.length > 0) return;
     const title = normalize(entry.title);
     const year = entry.year ?? null;
     if (!title) return;
-    return library.catalog.find((item) => item.year === year && normalize(item.title) === title);
+    return library.catalog.find(
+      (candidate) => candidate.year === year && normalize(candidate.title) === title
+    );
   });
 
   onMount(() => {
     if (initial) {
-      movie = structuredClone(initial);
-      tags = initial.tags.join(', ');
-      originalStatus = initial.status;
-      originalProgress = initial.progress;
-      history = structuredClone(initial.history);
+      item = structuredClone(initial);
+      tags = initial.tracking.tags.join(', ');
+      originalStatus = initial.tracking.status;
+      originalProgress = initial.tracking.progress.minutes;
+      history = structuredClone(initial.tracking.history);
     }
     dialog.showModal();
   });
@@ -70,8 +77,8 @@
     return text.trim().toLowerCase();
   }
 
-  function startEntry(data: Candidate) {
-    entry = { ...data, id: crypto.randomUUID() };
+  function startEntry(data: CatalogCandidate) {
+    entry = { ...structuredClone(data), id: crypto.randomUUID() };
     message = '';
   }
 
@@ -94,32 +101,34 @@
     input.select();
   }
 
-  function setStatus(status: Status) {
-    if (!movie || !originalStatus) return;
+  function setStatus(status: TrackingStatus) {
+    if (!item || !originalStatus) return;
     // Undo only automatic changes from a previous selection in this dialog.
-    if (autoProgress) movie.progress = originalProgress;
-    else originalProgress = movie.progress;
-    if (movie.status === originalStatus) history = $state.snapshot(movie.history);
-    movie.history = $state.snapshot(history);
-    movie.status = originalStatus;
-    const before = movie.progress;
-    changeStatus(movie, status, today());
-    autoProgress = movie.progress !== before;
+    if (autoProgress) item.tracking.progress.minutes = originalProgress;
+    else originalProgress = item.tracking.progress.minutes;
+    if (item.tracking.status === originalStatus) history = $state.snapshot(item.tracking.history);
+    item.tracking.history = $state.snapshot(history);
+    item.tracking.status = originalStatus;
+    const before = item.tracking.progress.minutes;
+    changeStatus(item, status, today());
+    autoProgress = item.tracking.progress.minutes !== before;
   }
 
-  async function search(id?: number) {
+  async function search(externalId?: string) {
     if (busy || library.offline) return;
     const title = query.trim();
-    if (id === undefined && !title) return;
+    if (externalId === undefined && !title) return;
     message = '';
-    pending = id ?? 'search';
+    pending = externalId ?? 'search';
     try {
       const res = await library.request(
-        id === undefined ? 'search?q=' + encodeURIComponent(title) : 'search/' + id
+        externalId === undefined
+          ? 'search?q=' + encodeURIComponent(title)
+          : 'search/' + encodeURIComponent(externalId)
       );
       const data = await res.json().catch(() => null);
       if (!res.ok) throw new Error(data?.message || 'Search failed.');
-      if (id !== undefined) startEntry(data);
+      if (externalId !== undefined) startEntry(data);
       else {
         results = data;
         searchedQuery = title;
@@ -138,7 +147,10 @@
       const parsed = catalogEntrySchema.safeParse({
         ...data,
         year: data.year ?? null,
-        runtime: data.runtime ?? null
+        metadata: {
+          ...data.metadata,
+          runtime: data.metadata.runtime ?? null
+        }
       });
       if (!parsed.success) throw new Error(parsed.error.issues[0].message);
       pending = action;
@@ -152,12 +164,14 @@
   }
 
   async function save(deleted = false) {
-    if (!movie || !initial || busy) return;
+    if (!item || !initial || busy) return;
     message = '';
     try {
-      const draft = deleted ? { ...initial, deleted: true } : $state.snapshot(movie);
+      const draft: CollectionEntry = deleted
+        ? { entry: initial.entry, tracking: { ...initial.tracking, deleted: true } }
+        : $state.snapshot(item);
       if (!deleted) {
-        draft.tags = [
+        draft.tracking.tags = [
           ...new Set(
             tags
               .split(',')
@@ -165,15 +179,18 @@
               .filter(Boolean)
           )
         ];
-        if (draft.runtime && draft.status === 'completed') draft.progress = draft.runtime;
-        if (draft.runtime && draft.progress > draft.runtime)
+        const runtime = draft.entry.metadata.runtime;
+        if (runtime && draft.tracking.status === 'completed')
+          draft.tracking.progress.minutes = runtime;
+        if (runtime && draft.tracking.progress.minutes > runtime)
           throw new Error('Progress exceeds runtime.');
-        if (draft.status === 'queued' && originalStatus !== 'queued') draft.queueOrder = Date.now();
+        if (draft.tracking.status === 'queued' && originalStatus !== 'queued')
+          draft.tracking.queueOrder = Date.now();
       }
-      const parsed = movieSchema.safeParse(draft);
+      const parsed = collectionEntrySchema.safeParse(draft);
       if (!parsed.success) throw new Error(parsed.error.issues[0].message);
       pending = deleted ? 'remove' : 'save';
-      await library.save(parsed.data);
+      await library.save(parsed.data.tracking);
       close();
     } catch (e) {
       message = (e as Error).message;
@@ -183,7 +200,7 @@
   }
 </script>
 
-{#snippet preview(data: Candidate, focusHeading = false)}
+{#snippet preview(data: CatalogCandidate, focusHeading = false)}
   <div class="line">
     {#if data.poster}<img src={data.poster} alt="" width="92" />{/if}
     <div>
@@ -191,13 +208,13 @@
         {data.title}
         {data.year ?? ''}
       </h3>
-      {#if data.runtime !== null}<p class="text-sm">{data.runtime} min</p>{/if}
+      {#if data.metadata.runtime !== null}<p class="text-sm">{data.metadata.runtime} min</p>{/if}
       {#if data.overview}<p class="mt-2 text-sm line-clamp-4">{data.overview}</p>{/if}
     </div>
   </div>
 {/snippet}
 
-{#snippet resultLabel(data: Candidate)}
+{#snippet resultLabel(data: CatalogCandidate)}
   {#if data.poster}<img width="44" src={data.poster} alt="" />{:else}<Film size={22} />{/if}
   <span class="grow">{data.title} <small>{data.year ?? ''}</small></span>
 {/snippet}
@@ -246,12 +263,14 @@
       disabled={busy}
       onclick={() =>
         startEntry({
+          format: 'movie',
           title: query.trim(),
           year: null,
-          runtime: null,
-          tmdbId: null,
           poster: null,
-          overview: ''
+          overview: '',
+          metadata: { runtime: null },
+          classifications: [],
+          references: []
         })}
     >
       <Plus size={17} />Add manually
@@ -259,33 +278,37 @@
     {#if library.offline}<p>TMDB search requires a connection.</p>{/if}
     {#if matches.local.length}
       <h3 class="my-2">Catalog</h3>
-      {#each matches.local as item (item.id)}
-        {@const inLibrary = collected.has(movieIdentityKey(item))}
+      {#each matches.local as candidate (candidate.id)}
+        {@const inLibrary = library.isCollected(candidate)}
         <button
           type="button"
           class="result"
           disabled={inLibrary || busy}
-          aria-busy={pending === item.id}
-          onclick={() => add(item, true, item.id)}
+          aria-busy={pending === candidate.id}
+          onclick={() => add(candidate, true, candidate.id)}
         >
-          {@render resultLabel(item)}
-          {#if pending === item.id}<LoaderCircle size={16} class="motion-safe:animate-spin" />{/if}
+          {@render resultLabel(candidate)}
+          {#if pending === candidate.id}<LoaderCircle
+              size={16}
+              class="motion-safe:animate-spin"
+            />{/if}
           <small>{inLibrary ? 'Collected' : 'Collect'}</small>
         </button>
       {/each}
     {/if}
     {#if matches.remote.length}
       <h3 class="my-2">TMDB</h3>
-      {#each matches.remote as result (result.tmdbId)}
+      {#each matches.remote as result (providerReferenceKey(result.references[0]))}
+        {@const externalId = result.references[0].externalId}
         <button
           type="button"
           class="result"
           disabled={busy || library.offline}
-          aria-busy={pending === result.tmdbId}
-          onclick={() => search(result.tmdbId!)}
+          aria-busy={pending === externalId}
+          onclick={() => search(externalId)}
         >
           {@render resultLabel(result)}
-          {#if pending === result.tmdbId}
+          {#if pending === externalId}
             <LoaderCircle size={16} class="motion-safe:animate-spin" />
             <small>Loading…</small>
           {:else}
@@ -305,7 +328,7 @@
         if (entry) void add(entry, collect, collect ? 'collect' : 'catalog');
       }}
     >
-      {#if entry.tmdbId === null}
+      {#if entry.references.length === 0}
         <label>
           Title<input
             bind:value={entry.title}
@@ -326,7 +349,12 @@
             />
           </label>
           <label>
-            Runtime (min)<input type="number" min="1" bind:value={entry.runtime} readonly={busy} />
+            Runtime (min)<input
+              type="number"
+              min="1"
+              bind:value={entry.metadata.runtime}
+              readonly={busy}
+            />
           </label>
         </div>
         {#if manualMatch}
@@ -364,8 +392,8 @@
         </div>
       </div>
     </form>
-  {:else if movie && confirmDelete}
-    <p>Remove {movie.title} and its viewing history from your library?</p>
+  {:else if item && confirmDelete}
+    <p>Remove {item.entry.title} and its viewing history from your library?</p>
     <div class="line mt-5">
       <button
         class="secondary"
@@ -391,7 +419,7 @@
         {/if}
       </button>
     </div>
-  {:else if movie}
+  {:else if item}
     <form
       class="grid gap-5"
       onsubmit={(e) => {
@@ -399,22 +427,22 @@
         void save();
       }}
     >
-      {@render preview(movie)}
+      {@render preview(item.entry)}
       <div class="grid grid-cols-2 gap-4">
         <label>
           Status<select
             {@attach focus}
             disabled={busy}
-            value={movie.status}
-            onchange={(e) => setStatus(e.currentTarget.value as Status)}
+            value={item.tracking.status}
+            onchange={(e) => setStatus(e.currentTarget.value as TrackingStatus)}
           >
-            {#each Object.entries(statuses) as [key, label] (key)}<option value={key}>
+            {#each Object.entries(labels) as [key, label] (key)}<option value={key}>
                 {label}
               </option>{/each}
           </select>
         </label>
         <label>
-          Priority<select bind:value={movie.priority} disabled={busy}>
+          Priority<select bind:value={item.tracking.priority} disabled={busy}>
             {#each Object.entries(priorities) as [key, label] (key)}<option value={key}>
                 {label}
               </option>{/each}
@@ -425,13 +453,14 @@
             type="number"
             required
             min="0"
-            disabled={busy || (movie.status === 'completed' && !!movie.runtime)}
-            bind:value={movie.progress}
+            disabled={busy ||
+              (item.tracking.status === 'completed' && !!item.entry.metadata.runtime)}
+            bind:value={item.tracking.progress.minutes}
             oninput={() => (autoProgress = false)}
           />
         </label>
         <label>
-          Rating<select bind:value={movie.rating} disabled={busy}>
+          Rating<select bind:value={item.tracking.rating} disabled={busy}>
             <option value={null}>Unrated</option>
             {#each Array.from({ length: 19 }, (_, i) => 10 - i / 2) as score (score)}<option
                 value={score}
@@ -445,43 +474,43 @@
         <button
           type="button"
           class="secondary"
-          class:loved={movie.favourite}
+          class:loved={item.tracking.favourite}
           disabled={busy}
-          aria-pressed={movie.favourite}
+          aria-pressed={item.tracking.favourite}
           onclick={() => {
-            if (movie) movie.favourite = !movie.favourite;
+            if (item) item.tracking.favourite = !item.tracking.favourite;
           }}
         >
-          <Heart size={16} fill={movie.favourite ? 'currentColor' : 'none'} />Favourite
+          <Heart size={16} fill={item.tracking.favourite ? 'currentColor' : 'none'} />Favourite
         </button>
-        {#if movie.status === 'completed' && originalStatus === 'completed'}<button
+        {#if item.tracking.status === 'completed' && originalStatus === 'completed'}<button
             type="button"
             class="link"
             disabled={busy}
-            onclick={() => setStatus('watching')}
+            onclick={() => setStatus('in-progress')}
           >
             <RotateCcw size={15} />Rewatch
           </button>{/if}
       </div>
-      {#if movie.history.length}
-        <details open={movie.history.length === 1}>
-          <summary>Viewing history ({movie.history.length})</summary>
-          {#each movie.history as entry, i (i)}
+      {#if item.tracking.history.length}
+        <details open={item.tracking.history.length === 1}>
+          <summary>Viewing history ({item.tracking.history.length})</summary>
+          {#each item.tracking.history as view, i (i)}
             <div class="grid grid-cols-2 gap-3 mt-3">
               <label>
                 Started<input
                   type="date"
-                  value={entry.started ?? ''}
+                  value={view.started ?? ''}
                   readonly={busy}
-                  onchange={(e) => (entry.started = e.currentTarget.value || null)}
+                  onchange={(e) => (view.started = e.currentTarget.value || null)}
                 />
               </label>
               <label>
                 Finished<input
                   type="date"
-                  value={entry.finished ?? ''}
+                  value={view.finished ?? ''}
                   readonly={busy}
-                  onchange={(e) => (entry.finished = e.currentTarget.value || null)}
+                  onchange={(e) => (view.finished = e.currentTarget.value || null)}
                 />
               </label>
             </div>
@@ -492,8 +521,11 @@
         Tags<input bind:value={tags} placeholder="Separate tags with commas" readonly={busy} />
       </label>
       <label>
-        Private notes<textarea bind:value={movie.notes} maxlength="20000" rows="2" readonly={busy}
-        ></textarea>
+        Private notes<textarea
+          bind:value={item.tracking.notes}
+          maxlength="20000"
+          rows="2"
+          readonly={busy}></textarea>
       </label>
       <div class="between actions">
         <button

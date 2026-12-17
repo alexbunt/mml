@@ -10,7 +10,7 @@ export type ManualMovieInput = {
   title: string;
   year?: number;
   runtime?: number;
-  status?: 'backlog' | 'queued' | 'watching' | 'on-hold' | 'dropped' | 'completed';
+  status?: 'backlog' | 'queued' | 'in-progress' | 'on-hold' | 'dropped' | 'completed';
   priority?: 'urgent' | 'high' | 'normal' | 'low';
   progress?: number;
   rating?: number;
@@ -77,24 +77,24 @@ export async function getPendingRowCount(page: Page): Promise<number> {
       req.onerror = () => reject(req.error);
       req.onsuccess = () => {
         const db = req.result;
-        if (!db.objectStoreNames.contains('movies')) {
+        if (!db.objectStoreNames.contains('tracking')) {
           db.close();
           resolve(0);
           return;
         }
         const hasCatalogOps = db.objectStoreNames.contains('catalogOps');
         const tx = db.transaction(
-          hasCatalogOps ? ['movies', 'catalogOps'] : ['movies'],
+          hasCatalogOps ? ['tracking', 'catalogOps'] : ['tracking'],
           'readonly'
         );
-        const movies = tx.objectStore('movies').getAll();
+        const trackingRows = tx.objectStore('tracking').getAll();
         const catalogOps = hasCatalogOps ? tx.objectStore('catalogOps').count() : undefined;
         tx.onabort = () => {
           db.close();
           reject(tx.error);
         };
         tx.oncomplete = () => {
-          const rows = movies.result as Array<{ pending?: string; collect?: string }>;
+          const rows = trackingRows.result as Array<{ pending?: string; collect?: string }>;
           db.close();
           resolve(
             rows.filter((row) => row.pending && !row.collect).length + (catalogOps?.result ?? 0)

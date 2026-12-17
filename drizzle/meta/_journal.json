@@ -29,6 +29,13 @@
       "when": 1797504811679,
       "tag": "0003_catalog_and_administrators",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797525714798,
+      "tag": "0004_cross_media_catalog_and_tracking",
+      "breakpoints": true
     }
   ]
 }
