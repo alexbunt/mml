@@ -1,17 +1,19 @@
 import Dexie from 'dexie';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fromMovieEntry, type CatalogEntry } from '../../src/lib/catalog';
+import { fromMovieEntry, partId, type CatalogEntry } from '../../src/lib/catalog';
 import { Library, type Row } from '../../src/lib/library.svelte';
 import type { CatalogEntry as LegacyCatalogEntry, Movie as LegacyMovie } from '../../src/lib/movie';
 import {
-  collectEntry,
+  trackEntry,
   fromMovieTracking,
   newMovie,
-  type CollectionEntry,
+  type LibraryEntry,
   type Tracking
 } from '../../src/lib/tracking';
 
-function makeEntry(overrides: Partial<CatalogEntry> = {}): CatalogEntry {
+type MovieEntry = Extract<CatalogEntry, { format: 'movie' }>;
+
+function makeEntry(overrides: Partial<MovieEntry> = {}): MovieEntry {
   return {
     id: crypto.randomUUID(),
     format: 'movie',
@@ -26,15 +28,30 @@ function makeEntry(overrides: Partial<CatalogEntry> = {}): CatalogEntry {
   };
 }
 
-function makeCollection(
-  entryOverrides: Partial<CatalogEntry> = {},
+function makeLibraryEntry(
+  entryOverrides: Partial<MovieEntry> = {},
   trackingOverrides: Partial<Tracking> = {}
-): CollectionEntry {
+): LibraryEntry {
   const entry = makeEntry(entryOverrides);
-  const base = collectEntry(entry, 1024);
+  const base = trackEntry(entry, 1024);
   return {
     entry,
     tracking: { ...base.tracking, ...trackingOverrides }
+  };
+}
+
+function seriesEntry(title: string): Extract<CatalogEntry, { format: 'series' }> {
+  return {
+    id: crypto.randomUUID(),
+    format: 'series',
+    title,
+    year: null,
+    poster: null,
+    overview: '',
+    metadata: {},
+    classifications: [],
+    references: [],
+    editions: []
   };
 }
 
@@ -69,7 +86,7 @@ function legacyEntryFrom({
 
 function snapshot(
   input: RequestInfo | URL,
-  items: CollectionEntry[],
+  items: LibraryEntry[],
   extraCatalog: CatalogEntry[] = []
 ) {
   if (String(input) === '/api/catalog') {
@@ -130,15 +147,15 @@ describe('Library sync engine & offline store', () => {
     setOnline(false);
     const { lib } = createLibrary();
     const entry = makeEntry({ title: 'Dune' });
-    const serverItem = makeCollection(
+    const serverItem = makeLibraryEntry(
       { ...entry, id: crypto.randomUUID(), title: 'Dune (canonical)' },
       { version: 3, priority: 'high', queueOrder: 42 }
     );
     await lib.add(entry, true);
-    await vi.waitFor(() => expect(lib.collection).toHaveLength(1));
-    await lib.save({ ...lib.collection[0].tracking, notes: 'offline edit' });
-    await vi.waitFor(() => expect(lib.collection[0].tracking.notes).toBe('offline edit'));
-    expect(lib.collection[0].entry.title).toBe(entry.title);
+    await vi.waitFor(() => expect(lib.items).toHaveLength(1));
+    await lib.save({ ...lib.items[0].tracking, notes: 'offline edit' });
+    await vi.waitFor(() => expect(lib.items[0].tracking.notes).toBe('offline edit'));
+    expect(lib.items[0].entry.title).toBe(entry.title);
     expect(lib.pending).toHaveLength(1);
 
     const postStarted = deferred<void>();
@@ -151,7 +168,7 @@ describe('Library sync engine & offline store', () => {
 
     fetchSpy.mockImplementation(async (input, init) => {
       if (String(input) === '/api/catalog' && init?.method === 'POST') {
-        expect(JSON.parse(String(init.body))).toEqual({ entry, collect: true });
+        expect(JSON.parse(String(init.body))).toEqual({ entry, track: true });
         postStarted.resolve();
         return postResponse.promise;
       }
@@ -172,16 +189,16 @@ describe('Library sync engine & offline store', () => {
     setOnline(true);
     const syncing = lib.sync();
     await postStarted.promise;
-    await lib.save({ ...lib.collection[0].tracking, favourite: true });
-    await vi.waitFor(() => expect(lib.collection[0].tracking.favourite).toBe(true));
+    await lib.save({ ...lib.items[0].tracking, favourite: true });
+    await vi.waitFor(() => expect(lib.items[0].tracking.favourite).toBe(true));
     expect(lib.pending).toHaveLength(1);
-    postResponse.resolve(Response.json({ entry: serverItem.entry, collection: serverItem }));
+    postResponse.resolve(Response.json({ entry: serverItem.entry, library: serverItem }));
 
     await firstPutStarted.promise;
     await vi.waitFor(() =>
-      expect(lib.collection.map((item) => item.entry.id)).toEqual([serverItem.entry.id])
+      expect(lib.items.map((item) => item.entry.id)).toEqual([serverItem.entry.id])
     );
-    await lib.save({ ...lib.collection[0].tracking, notes: 'edit during PUT' });
+    await lib.save({ ...lib.items[0].tracking, notes: 'edit during PUT' });
     firstPutResponse.resolve(Response.json(server));
 
     await syncing;
@@ -203,7 +220,7 @@ describe('Library sync engine & offline store', () => {
     ]);
     expect(putKeys[0]).not.toBe(putKeys[1]);
     expect(lib.catalog).toEqual([serverItem.entry]);
-    expect(lib.collection).toEqual([server]);
+    expect(lib.items).toEqual([server]);
   });
 
   it('keeps a catalog-only add offline across reload without creating personal tracking', async () => {
@@ -213,8 +230,8 @@ describe('Library sync engine & offline store', () => {
     await lib.add(entry, false);
     await vi.waitFor(() => expect(lib.catalog).toEqual([entry]));
     expect(lib.pending).toHaveLength(1);
-    expect(lib.collection).toEqual([]);
-    await expect(lib.save(collectEntry(entry, 1).tracking)).rejects.toThrow(
+    expect(lib.items).toEqual([]);
+    await expect(lib.save(trackEntry(entry, 1).tracking)).rejects.toThrow(
       'This movie is not in your library.'
     );
     stop();
@@ -230,20 +247,506 @@ describe('Library sync engine & offline store', () => {
     fetchSpy.mockImplementation(async (input, init) => {
       if (init?.method) {
         writes.push([String(input), init.method, JSON.parse(String(init.body))]);
-        return Response.json({ entry, collection: null });
+        return Response.json({ entry, library: null });
       }
       return Response.json(String(input) === '/api/catalog' ? [entry] : []);
     });
     setOnline(true);
     await reloaded.sync();
     await vi.waitFor(() => expect(reloaded.pending).toHaveLength(0));
-    expect(writes).toEqual([['/api/catalog', 'POST', { entry, collect: false }]]);
+    expect(writes).toEqual([['/api/catalog', 'POST', { entry, track: false }]]);
     expect(reloaded.catalog).toEqual([entry]);
-    expect(reloaded.collection).toEqual([]);
+    expect(reloaded.items).toEqual([]);
+  });
+
+  it('reconnects a reloaded episode under remapped provider parents without tracking the parents', async () => {
+    setOnline(false);
+    const { lib, owner, stop } = createLibrary();
+    const series = seriesEntry('The Expanse');
+    series.references = [{ provider: 'tmdb', mediaType: 'tv', externalId: '63639' }];
+    const season = {
+      ...seriesEntry('Season 1'),
+      format: 'season',
+      references: [{ provider: 'tmdb', mediaType: 'season', externalId: '63639:1' }],
+      metadata: { parentId: series.id, number: 1 }
+    } satisfies CatalogEntry;
+    const localSeasonId = await partId(series.id, 'season', 1);
+    const episode = {
+      ...seriesEntry('Dulcinea'),
+      format: 'episode',
+      metadata: { parentId: localSeasonId, number: 1, runtime: 45 }
+    } satisfies CatalogEntry;
+    const localEpisodeId = await partId(localSeasonId, 'episode', 1);
+
+    await lib.add(series, false);
+    await lib.add(season, false);
+    const { lib: secondTab, stop: closeSecondTab } = createLibrary(owner);
+    await Promise.all([
+      lib.add(episode, true),
+      secondTab.add({ ...episode, id: crypto.randomUUID() }, true)
+    ]);
+    closeSecondTab();
+    await vi.waitFor(() =>
+      expect(lib.groups).toMatchObject([
+        {
+          root: series,
+          items: [{ entry: { id: localEpisodeId }, tracking: { entryId: localEpisodeId } }]
+        }
+      ])
+    );
+    await lib.save({
+      ...lib.items[0].tracking,
+      status: 'in-progress',
+      progress: { format: 'episode', minutes: 18 },
+      notes: 'saved offline'
+    });
+    stop();
+
+    const { lib: reloaded } = createLibrary(owner);
+    await vi.waitFor(() => {
+      expect(reloaded.items[0]?.tracking.notes).toBe('saved offline');
+      expect(reloaded.pending).toHaveLength(3);
+    });
+    expect(reloaded.groups).toEqual([{ root: series, items: reloaded.items }]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    const canonicalSeries = { ...series, id: crypto.randomUUID() };
+    const canonicalSeason = {
+      ...season,
+      id: await partId(canonicalSeries.id, 'season', 1),
+      metadata: { ...season.metadata, parentId: canonicalSeries.id }
+    };
+    const canonicalEpisode = {
+      ...episode,
+      id: await partId(canonicalSeason.id, 'episode', 1),
+      metadata: { ...episode.metadata, parentId: canonicalSeason.id }
+    };
+    const entries = {
+      series: canonicalSeries,
+      season: canonicalSeason,
+      episode: canonicalEpisode
+    };
+    let serverItem = trackEntry(canonicalEpisode, 1024);
+    serverItem.tracking.version = 1;
+    const posts: Array<{ entry: CatalogEntry; track: boolean }> = [];
+    const puts: Tracking[] = [];
+    fetchSpy.mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path === '/api/catalog' && init?.method === 'POST') {
+        const body: (typeof posts)[number] = JSON.parse(String(init.body));
+        posts.push(body);
+        if (!(body.entry.format in entries))
+          throw new Error(`Unexpected format: ${body.entry.format}`);
+        const canonical = entries[body.entry.format as keyof typeof entries];
+        return Response.json({ entry: canonical, library: body.track ? serverItem : null });
+      }
+      if (path === '/api/tracking' && init?.method === 'PUT') {
+        const body: Tracking = JSON.parse(String(init.body));
+        puts.push(body);
+        serverItem = { entry: canonicalEpisode, tracking: { ...body, version: 2 } };
+        return Response.json(serverItem);
+      }
+      if (!init?.method) return snapshot(input, [serverItem], [canonicalSeries, canonicalSeason]);
+      throw new Error(`Unexpected request: ${init.method} ${path}`);
+    });
+
+    setOnline(true);
+    await reloaded.sync();
+    await vi.waitFor(() => expect(reloaded.pending).toEqual([]));
+    expect(posts).toEqual([
+      { entry: series, track: false },
+      { entry: canonicalSeason, track: false },
+      { entry: canonicalEpisode, track: true }
+    ]);
+    expect(puts).toEqual([
+      expect.objectContaining({
+        entryId: canonicalEpisode.id,
+        version: 1,
+        status: 'in-progress',
+        progress: { format: 'episode', minutes: 18 },
+        notes: 'saved offline'
+      })
+    ]);
+    expect(reloaded.catalog.map(({ id }) => id).sort()).toEqual(
+      Object.values(entries)
+        .map(({ id }) => id)
+        .sort()
+    );
+    expect(reloaded.items).toEqual([serverItem]);
+    expect(reloaded.groups).toEqual([{ root: canonicalSeries, items: [serverItem] }]);
+  });
+
+  it('groups a tracked chapter added to a volume offline without changing its Tracking', async () => {
+    const series = seriesEntry('Collected comics');
+    const volume = {
+      ...seriesEntry('Volume 1'),
+      id: await partId(series.id, 'volume', 1),
+      format: 'volume',
+      metadata: { parentId: series.id, number: 1 }
+    } satisfies CatalogEntry;
+    const chapter = {
+      ...seriesEntry('Chapter 3'),
+      id: await partId(series.id, 'chapter', 3),
+      format: 'chapter',
+      metadata: { parentId: series.id, number: 3, pages: 36 }
+    } satisfies CatalogEntry;
+    const grouped = { ...chapter, metadata: { ...chapter.metadata, volumeId: volume.id } };
+    const tracked = trackEntry(chapter, 1024);
+    const tracking: Tracking = {
+      ...tracked.tracking,
+      version: 2,
+      status: 'in-progress',
+      progress: { format: 'chapter', pages: 16 },
+      rating: 8,
+      history: [{ started: '2026-04-10', finished: null }]
+    };
+    const parent = trackEntry(series, 1);
+    parent.tracking.progress = { format: 'series', percentage: 12 };
+    parent.tracking.status = 'on-hold';
+    parent.tracking.updatedAt = '2026-01-01T00:00:00.000Z';
+    tracking.updatedAt = '2026-04-10T00:00:00.000Z';
+    let serverItem = { entry: chapter as CatalogEntry, tracking };
+    const posts: Array<{ entry: CatalogEntry; track: boolean }> = [];
+    fetchSpy.mockImplementation(async (input, init) => {
+      if (String(input) === '/api/catalog' && init?.method === 'POST') {
+        const body: (typeof posts)[number] = JSON.parse(String(init.body));
+        posts.push(body);
+        if (body.entry.format === 'chapter') serverItem = { entry: grouped, tracking };
+        const entry = body.entry.format === 'volume' ? volume : grouped;
+        return Response.json({ entry, library: null });
+      }
+      if (!init?.method) return snapshot(input, [serverItem, parent], posts.length ? [volume] : []);
+      throw new Error(`Unexpected request: ${init.method} ${input}`);
+    });
+
+    const { lib, owner, stop } = createLibrary();
+    await vi.waitFor(() => {
+      expect(lib.groups).toEqual([{ root: series, items: [serverItem, parent] }]);
+      expect(lib.syncing).toBe(false);
+    });
+    setOnline(false);
+    await lib.add({ ...volume, id: crypto.randomUUID() }, false);
+    await lib.add({ ...grouped, id: crypto.randomUUID() }, false);
+    const expected = [{ entry: grouped, tracking }, parent];
+    await vi.waitFor(() => {
+      expect(lib.groups).toEqual([{ root: series, items: expected }]);
+      expect(lib.pending).toHaveLength(2);
+    });
+    stop();
+
+    const { lib: reloaded } = createLibrary(owner);
+    await vi.waitFor(() => expect(reloaded.groups).toEqual([{ root: series, items: expected }]));
+    expect(reloaded.items).toEqual(expected);
+    expect(posts).toEqual([]);
+
+    setOnline(true);
+    await reloaded.sync();
+    await vi.waitFor(() => expect(reloaded.pending).toEqual([]));
+    expect(posts).toEqual([
+      { entry: volume, track: false },
+      { entry: grouped, track: false }
+    ]);
+    expect(reloaded.groups).toEqual([{ root: series, items: expected }]);
+    expect(reloaded.items).toEqual(expected);
+    expect(reloaded.catalog).toContainEqual(volume);
+  });
+
+  it('reloads and retries owned Editions without leaking between accounts or dropping a newer edit', async () => {
+    const first = { id: crypto.randomUUID(), title: 'Theatrical cut' };
+    const second = { id: crypto.randomUUID(), title: 'Director’s cut' };
+    const item = makeLibraryEntry(
+      { editions: [first, second] },
+      {
+        version: 3,
+        rating: 8,
+        progress: { format: 'movie', minutes: 26 },
+        history: [{ started: '2026-04-10', finished: null }]
+      }
+    );
+    const owner = `owner-${crypto.randomUUID()}`;
+    const other = `other-${crypto.randomUUID()}`;
+    const remote = new Map([
+      [owner, new Set<string>()],
+      [other, new Set([first.id])]
+    ]);
+    const gets: Array<{ user: string; owned: string[] }> = [];
+    const puts: Array<{ user: string; key: string | null; editionId: string; owned: boolean }> = [];
+    const releaseRetry = deferred<void>();
+    const retryStarted = deferred<void>();
+    fetchSpy.mockImplementation(async (input, init) => {
+      const headers = new Headers(init?.headers);
+      const user = headers.get('X-MML-User')!;
+      const ownedIds = remote.get(user)!;
+      if (String(input) === '/api/ownership') {
+        if (!init?.method || init.method === 'GET') {
+          const owned = [...ownedIds];
+          gets.push({ user, owned });
+          return Response.json(owned);
+        }
+        if (init.method === 'PUT') {
+          const body: { editionId: string; owned: boolean } = JSON.parse(String(init.body));
+          puts.push({ user, key: headers.get('Idempotency-Key'), ...body });
+          if (body.owned) ownedIds.add(body.editionId);
+          else ownedIds.delete(body.editionId);
+          if (puts.length === 1) throw new TypeError('Lost response after commit');
+          if (body.editionId === first.id && body.owned) {
+            retryStarted.resolve();
+            await releaseRetry.promise;
+          }
+          return Response.json({ editionId: body.editionId, owned: ownedIds.has(body.editionId) });
+        }
+      }
+      if (!init?.method) return snapshot(input, user === owner ? [item] : [], [item.entry]);
+      throw new Error(`Unexpected request: ${init.method} ${input}`);
+    });
+
+    const { lib, stop } = createLibrary(owner);
+    await vi.waitFor(() => {
+      expect(gets).toContainEqual({ user: owner, owned: [] });
+      expect(lib.items).toEqual([item]);
+      expect(lib.syncing).toBe(false);
+    });
+    expect(lib.ownedEditionIds).toEqual(new Set());
+    setOnline(false);
+    await lib.setOwned(first.id, true);
+    await vi.waitFor(() => expect(lib.ownedEditionIds).toEqual(new Set([first.id])));
+    expect(puts).toEqual([]);
+
+    setOnline(true);
+    await lib.sync();
+    expect(lib.warning).toContain('Local edits are kept');
+    expect(puts).toEqual([
+      { user: owner, key: expect.any(String), editionId: first.id, owned: true }
+    ]);
+    setOnline(false);
+    stop();
+
+    const { lib: reloaded } = createLibrary(owner);
+    await vi.waitFor(() => expect(reloaded.ownedEditionIds).toEqual(new Set([first.id])));
+    expect(reloaded.pending).toHaveLength(1);
+    await reloaded.setOwned(second.id, true);
+    await vi.waitFor(() =>
+      expect(reloaded.ownedEditionIds).toEqual(new Set([first.id, second.id]))
+    );
+
+    const { lib: otherLibrary } = createLibrary(other);
+    await vi.waitFor(() => expect(otherLibrary.loading).toBe(false));
+    expect(otherLibrary.ownedEditionIds).toEqual(new Set());
+
+    setOnline(true);
+    const syncing = reloaded.sync();
+    try {
+      await Promise.race([retryStarted.promise, syncing]);
+      expect(puts.filter(({ editionId }) => editionId === first.id)).toEqual([puts[0], puts[0]]);
+      await reloaded.setOwned(first.id, false);
+      await vi.waitFor(() => expect(reloaded.ownedEditionIds).toEqual(new Set([second.id])));
+    } finally {
+      releaseRetry.resolve();
+      await syncing;
+    }
+
+    await vi.waitFor(() => expect(reloaded.pending).toEqual([]));
+    expect(puts.filter(({ editionId }) => editionId === first.id)).toEqual([
+      puts[0],
+      puts[0],
+      { user: owner, key: expect.any(String), editionId: first.id, owned: false }
+    ]);
+    expect(puts.filter(({ editionId }) => editionId === first.id)[2].key).not.toBe(puts[0].key);
+    expect(puts.filter(({ editionId }) => editionId === second.id)).toEqual([
+      { user: owner, key: expect.any(String), editionId: second.id, owned: true }
+    ]);
+    await vi.waitFor(() => expect(gets).toContainEqual({ user: owner, owned: [second.id] }));
+    expect(reloaded.ownedEditionIds).toEqual(new Set([second.id]));
+    expect(reloaded.groups).toEqual([{ root: item.entry, items: [item] }]);
+
+    await otherLibrary.sync();
+    await vi.waitFor(() => expect(otherLibrary.ownedEditionIds).toEqual(new Set([first.id])));
+    expect(gets).toContainEqual({ user: other, owned: [first.id] });
+    await otherLibrary.setOwned(second.id, true);
+    await vi.waitFor(() => {
+      expect(otherLibrary.ownedEditionIds).toEqual(new Set([first.id, second.id]));
+      expect(gets).toContainEqual({ user: other, owned: [first.id, second.id] });
+      expect(puts).toContainEqual({
+        user: other,
+        key: expect.any(String),
+        editionId: second.id,
+        owned: true
+      });
+    });
+    expect(otherLibrary.items).toEqual([]);
+    expect(otherLibrary.groups).toEqual([]);
+    expect(reloaded.ownedEditionIds).toEqual(new Set([second.id]));
+  });
+
+  it('keeps ownership pending until an Edition queued during a catalog pull is published', async () => {
+    const known = makeEntry({ editions: [{ id: crypto.randomUUID(), title: 'Original' }] });
+    const edition = { id: crypto.randomUUID(), title: 'Restored' };
+    const draft = makeEntry({ references: [], editions: [edition] });
+    const catalog = [known];
+    const owned = new Set<string>();
+    const writes: unknown[] = [];
+    const releasePull = deferred<void>();
+    const releasePost = deferred<void>();
+    let holdPull = false;
+    let pulling = false;
+    fetchSpy.mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path === '/api/catalog' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        writes.push(body);
+        await releasePost.promise;
+        catalog.push(body.entry);
+        return Response.json({ entry: body.entry, library: null });
+      }
+      if (path === '/api/ownership' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body));
+        writes.push(body);
+        if (!catalog.some((entry) => entry.editions?.some(({ id }) => id === body.editionId)))
+          return new Response(null, { status: 404 });
+        if (body.owned) owned.add(body.editionId);
+        return Response.json(body);
+      }
+      if (path === '/api/catalog' && holdPull) {
+        pulling = true;
+        await releasePull.promise;
+      }
+      if (path === '/api/ownership') return Response.json([...owned]);
+      return snapshot(input, [], catalog);
+    });
+
+    const { lib } = createLibrary();
+    await vi.waitFor(() => {
+      expect(lib.catalog).toEqual([known]);
+      expect(lib.syncing).toBe(false);
+    });
+    holdPull = true;
+    const syncing = lib.sync();
+    const post = { entry: draft, track: false };
+    try {
+      await vi.waitFor(() => expect(pulling).toBe(true));
+      await lib.add(draft, false);
+      await lib.setOwned(edition.id, true);
+      releasePull.resolve();
+      await vi.waitFor(() => {
+        expect(writes).toEqual([post]);
+        expect(lib.pending).toContainEqual(
+          expect.objectContaining({ editionId: edition.id, owned: true })
+        );
+        expect(lib.ownedEditionIds).toEqual(new Set([edition.id]));
+      });
+    } finally {
+      releasePull.resolve();
+      releasePost.resolve();
+      await syncing;
+    }
+    await vi.waitFor(() => {
+      expect(writes).toEqual([post, { editionId: edition.id, owned: true }]);
+      expect(lib.syncing).toBe(false);
+      expect(lib.pending).toEqual([]);
+      expect(lib.ownedEditionIds).toEqual(new Set([edition.id]));
+    });
+  });
+
+  it('does not read Ownership when there are no Editions', async () => {
+    const item = makeLibraryEntry();
+    fetchSpy.mockImplementation(async (input) => snapshot(input, [item]));
+    const { lib } = createLibrary();
+    await vi.waitFor(() => expect(lib.loading).toBe(false));
+    await lib.sync();
+    await vi.waitFor(() => expect(lib.syncing).toBe(false));
+    expect(fetchSpy.mock.calls.map(([input]) => String(input))).toEqual(
+      expect.arrayContaining(['/api/catalog', '/api/tracking'])
+    );
+    expect(fetchSpy.mock.calls.some(([input]) => String(input) === '/api/ownership')).toBe(false);
+    expect(lib.ownedEditionIds).toEqual(new Set());
+  });
+
+  it('clears orphaned ownership on catalog discard and recovers from 404 ownership rejection', async () => {
+    const existingEdition = { id: crypto.randomUUID(), title: 'Original release' };
+    const existing = makeEntry({ editions: [existingEdition] });
+    const rejectedEdition = { id: crypto.randomUUID(), title: 'Conflicting release' };
+    const rejectedEntry = makeEntry({ references: [], editions: [rejectedEdition] });
+    fetchSpy.mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path === '/api/catalog' && init?.method === 'POST') {
+        return Response.json({ message: 'Catalog conflict.' }, { status: 409 });
+      }
+      if (path === '/api/ownership' && init?.method === 'PUT') {
+        return Response.json({ message: 'Edition not found.' }, { status: 404 });
+      }
+      if (path === '/api/ownership') return Response.json([]);
+      return snapshot(input, [], [existing]);
+    });
+
+    const { lib } = createLibrary();
+    await vi.waitFor(() => {
+      expect(lib.catalog).toEqual([existing]);
+      expect(lib.syncing).toBe(false);
+    });
+
+    setOnline(false);
+    await lib.add(rejectedEntry, false);
+    await lib.setOwned(rejectedEdition.id, true);
+    await lib.setOwned(existingEdition.id, true);
+    await vi.waitFor(() =>
+      expect(lib.ownedEditionIds).toEqual(new Set([rejectedEdition.id, existingEdition.id]))
+    );
+
+    setOnline(true);
+    await lib.sync();
+    await vi.waitFor(() => {
+      expect(lib.catalogErrors).toHaveLength(1);
+      expect(lib.syncing).toBe(false);
+    });
+    // 404-rejected ownership cleared without deadlocking sync; unconfirmed op edition stays until discard.
+    expect(lib.warning).toBe('');
+    expect(lib.ownedEditionIds).toEqual(new Set([rejectedEdition.id]));
+
+    await lib.discardCatalog(lib.catalogErrors[0].key);
+    await vi.waitFor(() => {
+      expect(lib.pending).toEqual([]);
+      expect(lib.syncing).toBe(false);
+    });
+    expect(lib.warning).toBe('');
+    expect(lib.ownedEditionIds).toEqual(new Set());
+  });
+
+  it('keeps an offline-readded series grouped with its tracked parts under one root', async () => {
+    const series = seriesEntry('Ongoing serial');
+    const chapter: CatalogEntry = {
+      ...seriesEntry('Chapter 1'),
+      id: await partId(series.id, 'chapter', 1),
+      format: 'chapter',
+      metadata: { parentId: series.id, number: 1 }
+    };
+    const trackedSeries = trackEntry(series, 1);
+    trackedSeries.tracking.version = 1;
+    const trackedChapter = trackEntry(chapter, 2);
+    trackedChapter.tracking.version = 1;
+    fetchSpy.mockImplementation(async (input) =>
+      snapshot(input, [trackedSeries, trackedChapter], [series, chapter])
+    );
+
+    const { lib } = createLibrary();
+    await vi.waitFor(() => {
+      expect(lib.groups).toHaveLength(1);
+      expect(lib.syncing).toBe(false);
+    });
+
+    setOnline(false);
+    await lib.save({ ...trackedSeries.tracking, deleted: true });
+    await lib.add(series, true);
+    await vi.waitFor(() => expect(lib.items).toHaveLength(2));
+    expect(lib.groups).toHaveLength(1);
+    expect(lib.groups[0].root).toEqual(series);
+    expect(lib.groups[0].items.map(({ entry }) => entry.format).sort()).toEqual([
+      'chapter',
+      'series'
+    ]);
   });
 
   it('reuses an exact pending reference without merging manual entries or changing Tracking', async () => {
-    const queued = makeCollection({}, { status: 'queued', queueOrder: 42, version: 1 });
+    const queued = makeLibraryEntry({}, { status: 'queued', queueOrder: 42, version: 1 });
     fetchSpy.mockImplementation(async (input) => snapshot(input, [queued]));
     const { lib } = createLibrary();
     await vi.waitFor(() => expect(lib.catalog).toEqual([queued.entry]));
@@ -270,7 +773,7 @@ describe('Library sync engine & offline store', () => {
         expect.arrayContaining([queued.entry, first, manual, otherManual])
       );
       expect(lib.pending).toHaveLength(3);
-      expect(lib.collection).toEqual([queued]);
+      expect(lib.items).toEqual([queued]);
     });
   });
 
@@ -278,7 +781,10 @@ describe('Library sync engine & offline store', () => {
     setOnline(false);
     const { lib, owner, stop } = createLibrary();
     const draft = makeEntry({ title: 'Offline title' });
-    const server = makeCollection({ references: draft.references }, { version: 1, queueOrder: 42 });
+    const server = makeLibraryEntry(
+      { references: draft.references },
+      { version: 1, queueOrder: 42 }
+    );
     await lib.add(draft, true);
     await vi.waitFor(() => expect(lib.catalog).toEqual([draft]));
     const posts = new Map<string | null, string>();
@@ -295,7 +801,7 @@ describe('Library sync engine & offline store', () => {
         }
         expect(posts.get(key)).toBe(body);
         replayed.push(key);
-        return Response.json({ entry: server.entry, collection: server });
+        return Response.json({ entry: server.entry, library: server });
       }
       if (init?.method === 'PUT') {
         const body: Tracking = JSON.parse(String(init.body));
@@ -315,11 +821,11 @@ describe('Library sync engine & offline store', () => {
     await vi.waitFor(() => expect(reloaded.catalog).toEqual([draft]));
     await reloaded.add({ ...draft, id: crypto.randomUUID() }, true);
     await reloaded.save({
-      ...reloaded.collection[0].tracking,
+      ...reloaded.items[0].tracking,
       notes: 'changed after lost acknowledgement'
     });
     await vi.waitFor(() =>
-      expect(reloaded.collection[0].tracking.notes).toBe('changed after lost acknowledgement')
+      expect(reloaded.items[0].tracking.notes).toBe('changed after lost acknowledgement')
     );
     expect(reloaded.pending).toHaveLength(1);
 
@@ -338,14 +844,14 @@ describe('Library sync engine & offline store', () => {
       })
     ]);
     expect(reloaded.catalog).toEqual([server.entry]);
-    expect(reloaded.collection).toEqual([saved]);
+    expect(reloaded.items).toEqual([saved]);
   });
 
   it.each(['unedited', 'Use server', 'Keep local'])(
     'settles a lost collect acknowledgement after remote deletion: %s',
     async (resolution) => {
       const draft = makeEntry({ title: 'Offline title' });
-      const membership = makeCollection(
+      const membership = makeLibraryEntry(
         resolution === 'unedited'
           ? { references: draft.references }
           : {
@@ -355,15 +861,15 @@ describe('Library sync engine & offline store', () => {
         { version: 1 }
       );
       const canonical = membership.entry;
-      const tombstone: CollectionEntry = {
+      const tombstone: LibraryEntry = {
         entry: canonical,
         tracking: { ...membership.tracking, version: 2, deleted: true }
       };
-      const recollected: CollectionEntry = {
+      const recollected: LibraryEntry = {
         entry: canonical,
         tracking: { ...membership.tracking, version: 3, deleted: false }
       };
-      const unrelated = makeCollection(
+      const unrelated = makeLibraryEntry(
         {
           title: 'Arrival',
           references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '329865' }]
@@ -373,15 +879,15 @@ describe('Library sync engine & offline store', () => {
       const notes = 'edited after the lost acknowledgement';
       const writes: Array<[string, string, string | null, unknown]> = [];
       let collectKey: string | null = null;
-      let serverItem: CollectionEntry | undefined;
-      let otherItem: CollectionEntry | undefined;
+      let serverItem: LibraryEntry | undefined;
+      let otherItem: LibraryEntry | undefined;
 
       fetchSpy.mockImplementation(async (input, init) => {
         const path = String(input);
         if (!init?.method) {
           return snapshot(
             input,
-            [serverItem, otherItem].filter((item): item is CollectionEntry => item !== undefined)
+            [serverItem, otherItem].filter((item): item is LibraryEntry => item !== undefined)
           );
         }
 
@@ -391,16 +897,16 @@ describe('Library sync engine & offline store', () => {
         if (path === '/api/catalog' && init.method === 'POST') {
           if (body.entry.id === unrelated.entry.id) {
             otherItem = unrelated;
-            return Response.json({ entry: unrelated.entry, collection: otherItem });
+            return Response.json({ entry: unrelated.entry, library: otherItem });
           }
           if (!serverItem) {
             collectKey = key;
             serverItem = membership;
             throw new TypeError('Lost response after commit');
           }
-          if (key === collectKey) return Response.json({ entry: canonical, collection: null });
+          if (key === collectKey) return Response.json({ entry: canonical, library: null });
           serverItem = recollected;
-          return Response.json({ entry: canonical, collection: serverItem });
+          return Response.json({ entry: canonical, library: serverItem });
         }
         if (path === '/api/tracking' && init.method === 'PUT') {
           if (
@@ -421,24 +927,24 @@ describe('Library sync engine & offline store', () => {
       setOnline(false);
       const { lib, owner, stop } = createLibrary();
       await lib.add(draft, true);
-      await vi.waitFor(() => expect(lib.collection[0]?.entry.id).toBe(draft.id));
+      await vi.waitFor(() => expect(lib.items[0]?.entry.id).toBe(draft.id));
       setOnline(true);
       await lib.sync();
       expect(lib.warning).toContain('Local edits are kept');
       expect(collectKey).toBeTruthy();
-      const collect = ['/api/catalog', 'POST', collectKey, { entry: draft, collect: true }];
+      const collect = ['/api/catalog', 'POST', collectKey, { entry: draft, track: true }];
       expect(writes).toEqual([collect]);
 
       serverItem = tombstone;
       setOnline(false);
-      if (resolution !== 'unedited') await lib.save({ ...lib.collection[0].tracking, notes });
+      if (resolution !== 'unedited') await lib.save({ ...lib.items[0].tracking, notes });
       await lib.add(unrelated.entry, true);
       setOnline(true);
       await lib.sync();
       await vi.waitFor(() => {
         expect(lib.catalog).toHaveLength(2);
         expect(lib.catalog).toContainEqual(canonical);
-        expect(lib.collection).toContainEqual(unrelated);
+        expect(lib.items).toContainEqual(unrelated);
       });
       expect(lib.warning).toBe('');
       expect(lib.catalogErrors).toEqual([]);
@@ -448,7 +954,7 @@ describe('Library sync engine & offline store', () => {
         '/api/catalog',
         'POST',
         expect.any(String),
-        { entry: unrelated.entry, collect: true }
+        { entry: unrelated.entry, track: true }
       ]);
       expect(lib.rows).toContainEqual(
         expect.objectContaining(
@@ -459,7 +965,7 @@ describe('Library sync engine & offline store', () => {
       );
 
       if (resolution === 'unedited') {
-        const remote = makeCollection(
+        const remote = makeLibraryEntry(
           {
             title: 'Contact',
             references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '686' }]
@@ -473,8 +979,8 @@ describe('Library sync engine & offline store', () => {
             : snapshot(input, [tombstone, unrelated, remote])
         );
         await lib.sync();
-        await vi.waitFor(() => expect(lib.collection).toContainEqual(remote));
-        expect(lib.collection).toHaveLength(2);
+        await vi.waitFor(() => expect(lib.items).toContainEqual(remote));
+        expect(lib.items).toHaveLength(2);
         expect(lib.pending).toEqual([]);
         expect(lib.warning).toBe('');
         expect(writes).toHaveLength(3);
@@ -508,7 +1014,7 @@ describe('Library sync engine & offline store', () => {
         await vi.waitFor(() => {
           expect(reloaded.syncing).toBe(false);
           expect(reloaded.pending).toEqual([]);
-          expect(reloaded.collection).toEqual([unrelated]);
+          expect(reloaded.items).toEqual([unrelated]);
         });
         expect(writes).toHaveLength(3);
       } else {
@@ -516,7 +1022,7 @@ describe('Library sync engine & offline store', () => {
         await vi.waitFor(() => {
           expect(reloaded.syncing).toBe(false);
           expect(reloaded.pending).toEqual([]);
-          expect(reloaded.collection).toContainEqual({
+          expect(reloaded.items).toContainEqual({
             entry: canonical,
             tracking: {
               ...recollected.tracking,
@@ -527,7 +1033,7 @@ describe('Library sync engine & offline store', () => {
           });
         });
         expect(writes.slice(3)).toEqual([
-          ['/api/catalog', 'POST', expect.any(String), { entry: canonical, collect: true }],
+          ['/api/catalog', 'POST', expect.any(String), { entry: canonical, track: true }],
           [
             '/api/tracking',
             'PUT',
@@ -547,25 +1053,25 @@ describe('Library sync engine & offline store', () => {
   );
 
   it('handles 409 conflicts, blocks edits/reorders until resolved, and supports Keep local and Use server', async () => {
-    const baseItem = makeCollection(
+    const baseItem = makeLibraryEntry(
       { title: 'Arrival' },
       { version: 1, status: 'queued', queueOrder: 1024, notes: 'base' }
     );
-    const otherQueued = makeCollection(
+    const otherQueued = makeLibraryEntry(
       {
         title: 'Contact',
         references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '686' }]
       },
       { version: 1, status: 'queued', queueOrder: 2048 }
     );
-    const serverConflict: CollectionEntry = {
+    const serverConflict: LibraryEntry = {
       entry: baseItem.entry,
       tracking: { ...baseItem.tracking, version: 2, notes: 'edited on phone' }
     };
 
     fetchSpy.mockImplementation(async (input) => snapshot(input, [baseItem, otherQueued]));
     const { lib } = createLibrary();
-    await vi.waitFor(() => expect(lib.collection).toHaveLength(2));
+    await vi.waitFor(() => expect(lib.items).toHaveLength(2));
 
     // Local edit hits 409 conflict on push.
     fetchSpy.mockImplementation(async (input, init) => {
@@ -613,13 +1119,13 @@ describe('Library sync engine & offline store', () => {
     expect(pushed[0].version).toBe(2);
     expect(pushed[0].notes).toBe('edited on laptop');
     expect(lib.rows.find((r) => r.entryId === baseItem.entry.id)?.conflict).toBeUndefined();
-    expect(lib.collection.find((m) => m.entry.id === baseItem.entry.id)?.tracking.version).toBe(3);
+    expect(lib.items.find((m) => m.entry.id === baseItem.entry.id)?.tracking.version).toBe(3);
 
     // Trigger another 409 conflict, then test "Use server" via discard(row).
-    const serverV4: CollectionEntry = {
+    const serverV4: LibraryEntry = {
       entry: baseItem.entry,
       tracking: {
-        ...lib.collection.find((m) => m.entry.id === baseItem.entry.id)!.tracking,
+        ...lib.items.find((m) => m.entry.id === baseItem.entry.id)!.tracking,
         version: 4,
         notes: 'server wins'
       }
@@ -630,7 +1136,7 @@ describe('Library sync engine & offline store', () => {
     });
 
     await lib.save({
-      ...lib.collection.find((m) => m.entry.id === baseItem.entry.id)!.tracking,
+      ...lib.items.find((m) => m.entry.id === baseItem.entry.id)!.tracking,
       notes: 'local loses'
     });
     await vi.waitFor(() =>
@@ -650,14 +1156,14 @@ describe('Library sync engine & offline store', () => {
   });
 
   it('rejects stale saves when row.tracking.updatedAt no longer matches', async () => {
-    const serverItem = makeCollection(
+    const serverItem = makeLibraryEntry(
       { title: 'Moon' },
       { version: 1, updatedAt: '2026-02-01T10:00:00.000Z' }
     );
     fetchSpy.mockImplementation(async (input) => snapshot(input, [serverItem]));
 
     const { lib } = createLibrary();
-    await vi.waitFor(() => expect(lib.collection).toHaveLength(1));
+    await vi.waitFor(() => expect(lib.items).toHaveLength(1));
 
     const staleCopy: Tracking = {
       ...serverItem.tracking,
@@ -667,7 +1173,7 @@ describe('Library sync engine & offline store', () => {
     await expect(lib.save(staleCopy)).rejects.toThrow(
       'This movie changed. Reopen it to see the latest edits.'
     );
-    expect(lib.collection[0].tracking.notes).toBe('');
+    expect(lib.items[0].tracking.notes).toBe('');
   });
 
   it.each([
@@ -677,11 +1183,11 @@ describe('Library sync engine & offline store', () => {
   ])(
     'sets row.error on %i response and allows discard() to restore the server base',
     async (status, body, expectedMessage) => {
-      const syncedItem = makeCollection({ title: 'Heat' }, { version: 1, notes: 'original' });
+      const syncedItem = makeLibraryEntry({ title: 'Heat' }, { version: 1, notes: 'original' });
       fetchSpy.mockImplementation(async (input) => snapshot(input, [syncedItem]));
 
       const { lib } = createLibrary();
-      await vi.waitFor(() => expect(lib.collection).toHaveLength(1));
+      await vi.waitFor(() => expect(lib.items).toHaveLength(1));
 
       fetchSpy.mockImplementation(async (input, init) => {
         if (init?.method === 'PUT') return Response.json(body, { status });
@@ -716,16 +1222,16 @@ describe('Library sync engine & offline store', () => {
     await vi.waitFor(() => expect(lib.catalogErrors).toHaveLength(1));
     expect(lib.catalogErrors[0]).toMatchObject({ entry, error: 'Catalog entry rejected.' });
     expect(lib.pending).toHaveLength(1);
-    expect(lib.collection).toHaveLength(1);
+    expect(lib.items).toHaveLength(1);
 
     await lib.discardCatalog(lib.catalogErrors[0].key);
     await vi.waitFor(() => expect(lib.pending).toHaveLength(0));
     expect(lib.catalog).toEqual([]);
-    expect(lib.collection).toEqual([]);
+    expect(lib.items).toEqual([]);
   });
 
   it('does not attach stale 400/422 error if a newer local edit superseded the in-flight PUT', async () => {
-    const item = makeCollection({ title: 'Solaris' }, { version: 1 });
+    const item = makeLibraryEntry({ title: 'Solaris' }, { version: 1 });
     fetchSpy.mockImplementation(async (input) => snapshot(input, [item]));
     const { lib } = createLibrary();
     await vi.waitFor(() => expect(lib.rows).toHaveLength(1));
@@ -782,21 +1288,21 @@ describe('Library sync engine & offline store', () => {
   });
 
   it('pushes a soft-delete before collecting the same catalog ID and sends tenant headers', async () => {
-    const old = makeCollection({}, { version: 1, notes: 'old notes' });
+    const old = makeLibraryEntry({}, { version: 1, notes: 'old notes' });
     const entry = old.entry;
     fetchSpy.mockImplementation(async (input) => snapshot(input, [old]));
     const { lib, owner } = createLibrary();
-    await vi.waitFor(() => expect(lib.collection).toEqual([old]));
+    await vi.waitFor(() => expect(lib.items).toEqual([old]));
     setOnline(false);
     await lib.save({ ...old.tracking, deleted: true });
     await lib.add(entry, true);
     await vi.waitFor(() => expect(lib.pending).toHaveLength(2));
 
     const writes: Array<string | undefined> = [];
-    const recollected: CollectionEntry = {
+    const recollected: LibraryEntry = {
       entry,
       tracking: {
-        ...collectEntry(entry, 1, '2026-05-04T12:00:00.000Z').tracking,
+        ...trackEntry(entry, 1, '2026-05-04T12:00:00.000Z').tracking,
         version: 3
       }
     };
@@ -816,9 +1322,9 @@ describe('Library sync engine & offline store', () => {
       }
       if (init?.method === 'POST') {
         expect(server.tracking.deleted).toBe(true);
-        expect(JSON.parse(String(init.body))).toEqual({ entry, collect: true });
+        expect(JSON.parse(String(init.body))).toEqual({ entry, track: true });
         server = recollected;
-        return Response.json({ entry, collection: server });
+        return Response.json({ entry, library: server });
       }
       return snapshot(input, [server]);
     });
@@ -827,14 +1333,14 @@ describe('Library sync engine & offline store', () => {
     await lib.sync();
 
     expect(writes).toEqual(['PUT', 'POST']);
-    await vi.waitFor(() => expect(lib.collection).toEqual([recollected]));
+    await vi.waitFor(() => expect(lib.items).toEqual([recollected]));
     expect(lib.catalog).toEqual([entry]);
     expect(lib.pending).toHaveLength(0);
   });
 
   it('merges remote pulls without clobbering pending rows, persists ETags across reload, refreshes changed references, and backs off on failure', async () => {
-    const itemA = makeCollection({ title: 'Movie A' }, { version: 1, notes: 'v1' });
-    const itemB = makeCollection(
+    const itemA = makeLibraryEntry({ title: 'Movie A' }, { version: 1, notes: 'v1' });
+    const itemB = makeLibraryEntry(
       {
         title: 'Movie B',
         references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '2' }]
@@ -850,7 +1356,7 @@ describe('Library sync engine & offline store', () => {
     const { lib, owner, stop } = createLibrary();
     await vi.waitFor(() => {
       expect(lib.syncing).toBe(false);
-      expect(lib.collection).toHaveLength(2);
+      expect(lib.items).toHaveLength(2);
     });
 
     // Reloading the library reuses persisted ETags so idle sync returns 304 without full downloads.
@@ -863,7 +1369,7 @@ describe('Library sync engine & offline store', () => {
     const { lib: reloaded } = createLibrary(owner);
     await vi.waitFor(() => {
       expect(reloaded.syncing).toBe(false);
-      expect(reloaded.collection).toHaveLength(2);
+      expect(reloaded.items).toHaveLength(2);
     });
     expect(reloadHeaders.get('/api/tracking')).toBe('"etag-1"');
     expect(reloadHeaders.get('/api/catalog')).toBe('"catalog-1"');
@@ -873,7 +1379,7 @@ describe('Library sync engine & offline store', () => {
     await reloaded.save({ ...itemA.tracking, notes: 'local pending edit' });
     await vi.waitFor(() => expect(reloaded.pending).toHaveLength(1));
 
-    const itemC = makeCollection(
+    const itemC = makeLibraryEntry(
       {
         title: 'Movie C',
         references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '3' }]
@@ -884,11 +1390,11 @@ describe('Library sync engine & offline store', () => {
       title: 'Catalog only',
       references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '4' }]
     });
-    const serverA: CollectionEntry = {
+    const serverA: LibraryEntry = {
       entry: itemA.entry,
       tracking: { ...itemA.tracking, version: 5, notes: 'remote v5' }
     };
-    const serverB: CollectionEntry = {
+    const serverB: LibraryEntry = {
       entry: {
         ...itemB.entry,
         references: [
@@ -913,7 +1419,7 @@ describe('Library sync engine & offline store', () => {
 
     setOnline(true);
     await reloaded.sync();
-    await vi.waitFor(() => expect(reloaded.collection).toHaveLength(3));
+    await vi.waitFor(() => expect(reloaded.items).toHaveLength(3));
 
     expect(capturedIfNoneMatch.get('/api/tracking')).toBe('"etag-1"');
     expect(capturedIfNoneMatch.get('/api/catalog')).toBe('"catalog-1"');
@@ -921,12 +1427,10 @@ describe('Library sync engine & offline store', () => {
     const rowA = reloaded.rows.find((r) => r.entryId === itemA.entry.id) as Row;
     expect(rowA.pending).toBeTruthy();
     expect(rowA.tracking.notes).toBe('local pending edit');
-    expect(reloaded.collection.find((m) => m.entry.id === itemB.entry.id)?.tracking.notes).toBe(
+    expect(reloaded.items.find((m) => m.entry.id === itemB.entry.id)?.tracking.notes).toBe(
       'remote v2'
     );
-    expect(reloaded.collection.find((m) => m.entry.id === itemC.entry.id)?.entry.title).toBe(
-      'Movie C'
-    );
+    expect(reloaded.items.find((m) => m.entry.id === itemC.entry.id)?.entry.title).toBe('Movie C');
 
     // Even when entry count and tracking version do not change, a new attached reference refreshes cache.
     const enrichedCatalogOnly: CatalogEntry = {
@@ -959,9 +1463,9 @@ describe('Library sync engine & offline store', () => {
       expect(reloaded.catalog.find((e) => e.id === catalogOnly.id)?.references).toEqual(
         enrichedCatalogOnly.references
       );
-      expect(
-        reloaded.collection.find((m) => m.entry.id === itemB.entry.id)?.entry.references
-      ).toEqual(enrichedEntryB.references);
+      expect(reloaded.items.find((m) => m.entry.id === itemB.entry.id)?.entry.references).toEqual(
+        enrichedEntryB.references
+      );
     });
 
     const jsonSpy = vi.fn();
@@ -1015,6 +1519,79 @@ describe('Library sync engine & offline store', () => {
     fetchSpy.mockResolvedValueOnce(new Response('Down again', { status: 503 }));
     await reloaded.sync();
     expect(scheduledDelays).toEqual([1500, 3000, 1500]);
+  });
+
+  it('retains pending Catalog and Tracking changes from a v4 database', async () => {
+    setOnline(false);
+    const owner = `upgrade-v4-${crypto.randomUUID()}`;
+    const legacyDb = new Dexie('mml-' + owner);
+    legacyDb.version(4).stores({
+      tracking: 'entryId',
+      catalog: 'id',
+      catalogOps: 'key,after',
+      meta: 'key'
+    });
+    const saved = makeLibraryEntry({}, { version: 2, notes: 'before the update' });
+    const draft = { ...saved.tracking, notes: 'saved in v4 while offline' };
+    const catalogOnly = makeEntry({ references: [], title: 'Pending manual movie' });
+    const savedKey = crypto.randomUUID();
+    const catalogKey = crypto.randomUUID();
+    try {
+      await legacyDb.table('catalog').put(saved.entry);
+      await legacyDb.table('tracking').put({
+        entryId: draft.entryId,
+        tracking: draft,
+        base: saved.tracking,
+        pending: savedKey
+      } satisfies Row);
+      await legacyDb
+        .table('catalogOps')
+        .put({ key: catalogKey, entry: catalogOnly, collect: false });
+    } finally {
+      legacyDb.close();
+    }
+
+    const { lib } = createLibrary(owner);
+    await vi.waitFor(() => expect(lib.pending).toHaveLength(2));
+    expect(lib.groups).toEqual([
+      { root: saved.entry, items: [{ entry: saved.entry, tracking: draft }] }
+    ]);
+    expect(lib.catalog).toContainEqual(catalogOnly);
+    expect(lib.ownedEditionIds).toEqual(new Set());
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    let serverItem = saved;
+    const extraCatalog: CatalogEntry[] = [];
+    const writes: Array<[string, string, string | null, unknown]> = [];
+    fetchSpy.mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (!init?.method) return snapshot(input, [serverItem], extraCatalog);
+      const key = new Headers(init.headers).get('Idempotency-Key');
+      const body = JSON.parse(String(init.body));
+      writes.push([path, init.method, key, body]);
+      if (path === '/api/tracking' && init.method === 'PUT') {
+        serverItem = { ...saved, tracking: { ...body, version: 3 } };
+        return Response.json(serverItem);
+      }
+      if (path === '/api/catalog' && init.method === 'POST') {
+        extraCatalog.push(catalogOnly);
+        return Response.json({ entry: catalogOnly, library: null });
+      }
+      throw new Error(`Unexpected request: ${init.method} ${path}`);
+    });
+
+    setOnline(true);
+    await lib.sync();
+    await vi.waitFor(() => expect(lib.pending).toEqual([]));
+    expect(writes).toHaveLength(2);
+    expect(writes).toEqual(
+      expect.arrayContaining([
+        ['/api/tracking', 'PUT', savedKey, draft],
+        ['/api/catalog', 'POST', catalogKey, { entry: catalogOnly, track: false }]
+      ])
+    );
+    expect(lib.items).toEqual([{ entry: saved.entry, tracking: { ...draft, version: 3 } }]);
+    expect(lib.catalog).toContainEqual(catalogOnly);
   });
 
   it('upgrades #37 Dexie v2 in place and replays lost PUT A before rebasing newer edit B', async () => {
@@ -1071,10 +1648,10 @@ describe('Library sync engine & offline store', () => {
     });
     legacyDb.close();
 
-    // Open upgraded client offline first to verify in-place Dexie v2 -> v4 conversion without network.
+    // Open the upgraded client offline to verify the in-place conversion without network.
     setOnline(false);
     const { lib, stop } = createLibrary(owner);
-    await vi.waitFor(() => expect(lib.collection).toHaveLength(1));
+    await vi.waitFor(() => expect(lib.items).toHaveLength(1));
 
     // Legacy `movies` store is gone, `sending` preserved snapshot A (not reconstructed from B),
     // and `watching` converted to `in-progress` without adding a new viewing or changing timestamps.
@@ -1096,7 +1673,7 @@ describe('Library sync engine & offline store', () => {
     // Reload offline once more to prove upgraded state persists cleanly.
     stop();
     const { lib: reloaded } = createLibrary(owner);
-    await vi.waitFor(() => expect(reloaded.collection).toHaveLength(1));
+    await vi.waitFor(() => expect(reloaded.items).toHaveLength(1));
     expect(reloaded.rows[0].sending?.key).toBe(keyA);
     expect(reloaded.rows[0].pending).toBe(keyB);
 
@@ -1167,8 +1744,8 @@ describe('Library sync engine & offline store', () => {
 
     // Fresh device observes version 4 with both A and B applied exactly once.
     const { lib: freshDevice } = createLibrary();
-    await vi.waitFor(() => expect(freshDevice.collection).toHaveLength(1));
-    expect(freshDevice.collection[0]).toEqual({
+    await vi.waitFor(() => expect(freshDevice.items).toHaveLength(1));
+    expect(freshDevice.items[0]).toEqual({
       entry: canonicalEntry,
       tracking: expect.objectContaining({
         entryId: canonicalEntry.id,
@@ -1375,29 +1952,29 @@ describe('Library sync engine & offline store', () => {
         return Response.json({ entry: serverEntries.get(saved.entryId)!, tracking: saved });
       }
       if (path === '/api/catalog' && init?.method === 'POST') {
-        const body = JSON.parse(String(init.body)) as { entry: CatalogEntry; collect: boolean };
+        const body = JSON.parse(String(init.body)) as { entry: CatalogEntry; track: boolean };
         const key = new Headers(init.headers).get('Idempotency-Key');
-        order.push(`POST:${key}:${body.collect}`);
+        order.push(`POST:${key}:${body.track}`);
         if (key === addOnlyKey) {
           serverEntries.set(canonicalAddOnly.id, canonicalAddOnly);
-          return Response.json({ entry: canonicalAddOnly, collection: null });
+          return Response.json({ entry: canonicalAddOnly, library: null });
         }
         if (key === addCollectKey) {
           serverEntries.set(canonicalAddCollect.id, canonicalAddCollect);
-          const initial = { ...collectEntry(canonicalAddCollect, 100).tracking, version: 1 };
+          const initial = { ...trackEntry(canonicalAddCollect, 100).tracking, version: 1 };
           serverTracking.set(canonicalAddCollect.id, initial);
           return Response.json({
             entry: canonicalAddCollect,
-            collection: { entry: canonicalAddCollect, tracking: initial }
+            library: { entry: canonicalAddCollect, tracking: initial }
           });
         }
         if (key === reCollectKey) {
           expect(serverTracking.get(tombstoneMovie.id)?.deleted).toBe(true);
-          const restored = { ...collectEntry(canonicalRecollect, 200).tracking, version: 4 };
+          const restored = { ...trackEntry(canonicalRecollect, 200).tracking, version: 4 };
           serverTracking.set(canonicalRecollect.id, restored);
           return Response.json({
             entry: canonicalRecollect,
-            collection: { entry: canonicalRecollect, tracking: restored }
+            library: { entry: canonicalRecollect, tracking: restored }
           });
         }
       }
@@ -1422,7 +1999,7 @@ describe('Library sync engine & offline store', () => {
       expect(reloaded.rows.find((r) => r.entryId === addCollectEntry.id)).toBeUndefined();
       expect(reloaded.rows.find((r) => r.entryId === reCollectLocalId)).toBeUndefined();
       expect(
-        reloaded.collection.find((c) => c.entry.id === canonicalAddCollectId)?.tracking
+        reloaded.items.find((c) => c.entry.id === canonicalAddCollectId)?.tracking
       ).toMatchObject({
         version: 2,
         status: 'in-progress',
@@ -1431,9 +2008,9 @@ describe('Library sync engine & offline store', () => {
       });
     });
     // Recollected item exists once at canonical UUID; add-only item is in catalog but not collection.
-    expect(reloaded.collection.filter((c) => c.entry.id === tombstoneMovie.id)).toHaveLength(1);
+    expect(reloaded.items.filter((c) => c.entry.id === tombstoneMovie.id)).toHaveLength(1);
     expect(reloaded.catalog.some((e) => e.id === addOnlyEntry.id)).toBe(true);
-    expect(reloaded.collection.some((c) => c.entry.id === addOnlyEntry.id)).toBe(false);
+    expect(reloaded.items.some((c) => c.entry.id === addOnlyEntry.id)).toBe(false);
     // Unresolved conflict and errored draft remain intact.
     expect(reloaded.rows.find((r) => r.entryId === conflictBase.id)?.conflict).toEqual(
       fromMovieTracking(conflictServer)

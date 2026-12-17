@@ -1,15 +1,16 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  partId,
   providerReferenceKey,
   type CatalogCandidate,
   type CatalogEntry
 } from '../../src/lib/catalog';
 import Editor from '../../src/lib/Editor.svelte';
 import type { Library } from '../../src/lib/library.svelte';
-import { collectEntry, today, type CollectionEntry, type Tracking } from '../../src/lib/tracking';
+import { trackEntry, today, type LibraryEntry, type Tracking } from '../../src/lib/tracking';
 
-const arrival: CatalogCandidate = {
+const arrival = {
   format: 'movie',
   title: 'Arrival',
   year: 2016,
@@ -18,18 +19,20 @@ const arrival: CatalogCandidate = {
   metadata: { runtime: 116 },
   classifications: [],
   references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '329865' }]
-};
+} satisfies CatalogCandidate;
 
-function makeEntry(overrides: Partial<CatalogEntry> = {}): CatalogEntry {
+type MovieEntry = Extract<CatalogEntry, { format: 'movie' }>;
+
+function makeEntry(overrides: Partial<MovieEntry> = {}): MovieEntry {
   return { ...structuredClone(arrival), id: crypto.randomUUID(), ...overrides };
 }
 
-function makeCollection(
-  entryOverrides: Partial<CatalogEntry> = {},
+function makeLibraryEntry(
+  entryOverrides: Partial<MovieEntry> = {},
   trackingOverrides: Partial<Tracking> = {}
-): CollectionEntry {
+): LibraryEntry {
   const entry = makeEntry(entryOverrides);
-  const base = collectEntry(entry, 1024);
+  const base = trackEntry(entry, 1024);
   return {
     entry,
     tracking: { ...base.tracking, ...trackingOverrides }
@@ -39,32 +42,30 @@ function makeCollection(
 function makeLibrary(
   overrides: Partial<{
     offline: boolean;
-    collection: CollectionEntry[];
+    items: LibraryEntry[];
     catalog: CatalogEntry[];
   }> = {}
 ) {
   const request = vi.fn<Library['request']>();
   const save = vi.fn<Library['save']>().mockResolvedValue(undefined);
   const add = vi.fn<Library['add']>().mockResolvedValue(undefined);
-  const collection = overrides.collection ?? [];
-  const isCollected = (candidate: Pick<CatalogEntry, 'id' | 'references'>) => {
+  const items = overrides.items ?? [];
+  const isInLibrary = (candidate: Pick<CatalogEntry, 'id' | 'references'>) => {
     const keys = new Set(candidate.references.map(providerReferenceKey));
-    return collection.some(
+    return items.some(
       (item) =>
         item.entry.id === candidate.id ||
         item.entry.references.some((ref) => keys.has(providerReferenceKey(ref)))
     );
   };
   const library = {
-    offline: false,
-    collection,
-    catalog: [] as CatalogEntry[],
-    isCollected,
+    offline: overrides.offline ?? false,
+    catalog: overrides.catalog ?? [],
+    isInLibrary,
     request,
     save,
-    add,
-    ...overrides
-  } as unknown as Library;
+    add
+  };
   return { library, request, save, add };
 }
 
@@ -74,7 +75,7 @@ describe('Editor.svelte', () => {
   });
 
   it('reversibly switches statuses without clobbering manual progress edits', async () => {
-    const initial = makeCollection(
+    const initial = makeLibraryEntry(
       { metadata: { runtime: 120 } },
       {
         status: 'in-progress',
@@ -119,7 +120,7 @@ describe('Editor.svelte', () => {
   });
 
   it('undoes automatic history & progress changes when switching from backlog -> completed -> backlog', async () => {
-    const initial = makeCollection(
+    const initial = makeLibraryEntry(
       { metadata: { runtime: 116 } },
       { status: 'backlog', progress: { format: 'movie', minutes: 10 }, history: [] }
     );
@@ -144,7 +145,7 @@ describe('Editor.svelte', () => {
   });
 
   it('parses comma-separated tags with trimming and deduplication', async () => {
-    const initial = makeCollection({}, { tags: ['old'] });
+    const initial = makeLibraryEntry({}, { tags: ['old'] });
     const { library, save } = makeLibrary();
     const close = vi.fn();
 
@@ -162,7 +163,7 @@ describe('Editor.svelte', () => {
   });
 
   it('shows validation errors for progress exceeding runtime and inverted history dates', async () => {
-    const initial = makeCollection(
+    const initial = makeLibraryEntry(
       { metadata: { runtime: 90 } },
       {
         status: 'in-progress',
@@ -200,7 +201,7 @@ describe('Editor.svelte', () => {
 
   it('shows Rewatch button only when status and originalStatus are both completed', async () => {
     // 1. Opened as backlog -> switched to completed -> Rewatch must NOT appear.
-    const backlogMovie = makeCollection({ metadata: { runtime: 100 } }, { status: 'backlog' });
+    const backlogMovie = makeLibraryEntry({ metadata: { runtime: 100 } }, { status: 'backlog' });
     const { library: lib1 } = makeLibrary();
     render(Editor, { library: lib1, initial: backlogMovie, close: vi.fn() });
 
@@ -210,7 +211,7 @@ describe('Editor.svelte', () => {
     cleanup();
 
     // 2. Opened as completed -> Rewatch IS shown; clicking it starts a rewatch and hides Rewatch.
-    const completedMovie = makeCollection(
+    const completedMovie = makeLibraryEntry(
       { metadata: { runtime: 100 } },
       {
         status: 'completed',
@@ -244,20 +245,20 @@ describe('Editor.svelte', () => {
     ]);
   });
 
-  it('collects matching cached entries offline without offering TMDB search or duplicate membership', async () => {
-    const collected = makeEntry();
+  it('adds matching cached entries to the library offline without offering TMDB search or duplicate membership', async () => {
+    const tracked = makeEntry();
     const available = makeEntry({ title: 'The First Arrival', year: 1996, references: [] });
     const { library, request, add, save } = makeLibrary({
       offline: true,
       catalog: [
-        collected,
+        tracked,
         available,
         makeEntry({
           title: 'Alien',
           references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '348' }]
         })
       ],
-      collection: [collectEntry(collected, 1024)]
+      items: [trackEntry(tracked, 1024)]
     });
     const close = vi.fn();
     render(Editor, { library, initial: null, close });
@@ -268,23 +269,67 @@ describe('Editor.svelte', () => {
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Search' }).disabled).toBe(true);
     expect(screen.getByText('TMDB search requires a connection.')).toBeTruthy();
     expect(
-      screen.getByRole<HTMLButtonElement>('button', { name: 'Arrival 2016 Collected' }).disabled
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Arrival 2016 In library' }).disabled
     ).toBe(true);
     expect(screen.queryByRole('button', { name: /Alien/ })).toBeNull();
 
-    await fireEvent.click(screen.getByRole('button', { name: 'The First Arrival 1996 Collect' }));
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'The First Arrival 1996 Add to library' })
+    );
     expect(add).toHaveBeenCalledExactlyOnceWith(available, true);
     expect(save).not.toHaveBeenCalled();
     expect(request).not.toHaveBeenCalled();
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  it('does not open the movie editor for an episode with minute progress', async () => {
+    const seasonId = crypto.randomUUID();
+    const episode: CatalogEntry = {
+      ...makeEntry(),
+      id: await partId(seasonId, 'episode', 1),
+      format: 'episode',
+      metadata: { parentId: seasonId, number: 1, runtime: 45 }
+    };
+    const { library, save } = makeLibrary();
+    const close = vi.fn();
+    render(Editor, { library, initial: trackEntry(episode, 1024), close });
+
+    expect(close).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('excludes series from movie search and manual title matching', async () => {
+    const movie = makeEntry({ title: 'Arrival Again', references: [] });
+    const series: CatalogEntry = {
+      ...makeEntry({ year: null, references: [] }),
+      format: 'series',
+      metadata: {}
+    };
+    const { library, add } = makeLibrary({ catalog: [series, movie] });
+    render(Editor, { library, initial: null, close: vi.fn() });
+
+    await fireEvent.input(screen.getByLabelText('Search movies'), {
+      target: { value: 'Arrival' }
+    });
+    expect(screen.getByRole('button', { name: 'Arrival Again 2016 Add to library' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Arrival Add to library' })).toBeNull();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Add manually' }));
+    expect(screen.queryByText(/Matches Arrival/)).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Add to library' }));
+    expect(add).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ format: 'movie', title: 'Arrival' }),
+      true
+    );
+  });
+
   it.each([
-    { label: 'Add to catalog', collect: false },
-    { label: 'Add & collect', collect: true }
+    { label: 'Add to catalog', track: false },
+    { label: 'Add to library', track: true }
   ])(
     'imports TMDB metadata with $label after deduping search and retrying details',
-    async ({ label, collect }) => {
+    async ({ label, track }) => {
       const knownTitle: CatalogCandidate = {
         format: 'movie',
         title: 'Alien',
@@ -316,9 +361,18 @@ describe('Editor.svelte', () => {
         ...detailCandidate,
         metadata: { runtime: null }
       };
+      const series: CatalogCandidate = {
+        ...searchCandidate,
+        format: 'series',
+        title: 'Alien Series',
+        metadata: {},
+        references: [{ provider: 'tmdb', mediaType: 'tv', externalId: '679' }]
+      };
       const details = Promise.withResolvers<Response>();
       request
-        .mockResolvedValueOnce(Response.json([knownTitle, searchCandidate, searchCandidate]))
+        .mockResolvedValueOnce(
+          Response.json([knownTitle, series, searchCandidate, searchCandidate])
+        )
         .mockReturnValueOnce(details.promise)
         .mockResolvedValueOnce(Response.json(detailCandidate));
 
@@ -329,12 +383,13 @@ describe('Editor.svelte', () => {
       await fireEvent.click(screen.getByRole('button', { name: 'Search' }));
 
       const newBtn = await screen.findByRole<HTMLButtonElement>('button', { name: 'Aliens 1986' });
-      expect(screen.getByRole('button', { name: 'Aliens 1986 Collect' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Aliens 1986 Add to library' })).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Alien 1979' })).toBeNull();
+      expect(screen.queryByRole('button', { name: /Alien Series/ })).toBeNull();
       expect(add).not.toHaveBeenCalled();
       expect(save).not.toHaveBeenCalled();
       const existing = screen.getByRole<HTMLButtonElement>('button', {
-        name: 'Xenomorph 1979 Collect'
+        name: 'Xenomorph 1979 Add to library'
       });
       expect(existing.disabled).toBe(false);
 
@@ -366,7 +421,7 @@ describe('Editor.svelte', () => {
       await fireEvent.click(screen.getByRole('button', { name: label }));
       expect(add).toHaveBeenCalledExactlyOnceWith(
         { ...detailCandidate, id: expect.any(String) },
-        collect
+        track
       );
       expect(save).not.toHaveBeenCalled();
       expect(close).toHaveBeenCalledTimes(1);
@@ -374,7 +429,7 @@ describe('Editor.svelte', () => {
   );
 
   it('preserves existing TMDB metadata without a runtime and retries a failed save', async () => {
-    const initial = makeCollection({
+    const initial = makeLibraryEntry({
       title: 'Arrival',
       year: 2016,
       poster: 'https://image.tmdb.org/t/p/w500/arrival.jpg',
@@ -416,11 +471,11 @@ describe('Editor.svelte', () => {
   });
 
   it.each([
-    { label: 'Add to catalog', collect: false },
-    { label: 'Add & collect', collect: true }
+    { label: 'Add to catalog', track: false },
+    { label: 'Add to library', track: true }
   ])(
     'lets $label create a distinct manual entry despite a title and year match',
-    async ({ label, collect }) => {
+    async ({ label, track }) => {
       const match = makeEntry({ title: 'Solaris', year: 1972, references: [] });
       const { library, add, save } = makeLibrary({ catalog: [match], offline: true });
       const attempt = Promise.withResolvers<void>();
@@ -460,12 +515,12 @@ describe('Editor.svelte', () => {
         references: []
       });
       expect(firstAttempt.id).not.toBe(match.id);
-      expect(add).toHaveBeenCalledWith(firstAttempt, collect);
+      expect(add).toHaveBeenCalledWith(firstAttempt, track);
       expect(
         screen.getByRole<HTMLButtonElement>('button', { name: 'Add to catalog' }).disabled
       ).toBe(true);
       expect(
-        screen.getByRole<HTMLButtonElement>('button', { name: 'Add & collect' }).disabled
+        screen.getByRole<HTMLButtonElement>('button', { name: 'Add to library' }).disabled
       ).toBe(true);
       expect(close).not.toHaveBeenCalled();
 
@@ -477,14 +532,14 @@ describe('Editor.svelte', () => {
       expect(title.value).toBe('  SOLARIS ');
       expect(year.value).toBe('1972');
       await fireEvent.click(submit);
-      expect(add).toHaveBeenNthCalledWith(2, firstAttempt, collect);
+      expect(add).toHaveBeenNthCalledWith(2, firstAttempt, track);
       expect(save).not.toHaveBeenCalled();
       expect(close).toHaveBeenCalledTimes(1);
     }
   );
 
   it('keeps existing manual metadata read-only while saving personal edits', async () => {
-    const initial = makeCollection({
+    const initial = makeLibraryEntry({
       title: 'Solaris',
       year: 1972,
       metadata: { runtime: 167 },
@@ -506,7 +561,7 @@ describe('Editor.svelte', () => {
   });
 
   it('soft-deletes movie through the delete confirmation flow', async () => {
-    const initial = makeCollection({ title: 'Solaris' }, { version: 3 });
+    const initial = makeLibraryEntry({ title: 'Solaris' }, { version: 3 });
     const { library, save } = makeLibrary();
     const close = vi.fn();
 

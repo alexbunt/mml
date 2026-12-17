@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RequestEvent } from '@sveltejs/kit';
+import type { CatalogEntry } from '../../src/lib/catalog';
 import { movieSchema } from '../../src/lib/movie';
-import { changeStatus, newMovie } from '../../src/lib/tracking';
+import { changeStatus, groupLibrary, newMovie, trackEntry } from '../../src/lib/tracking';
 
 const envState: { TMDB_TOKEN?: string } = { TMDB_TOKEN: undefined };
 
@@ -85,6 +86,67 @@ describe('changeStatus edge cases', () => {
     const watchingSnapshot = structuredClone(watching);
     changeStatus(watching, 'watching', '2026-05-01');
     expect(watching).toEqual(watchingSnapshot);
+  });
+});
+
+describe('Library grouping', () => {
+  it('keeps first-seen root order and only includes supplied Tracking, once per part', () => {
+    const series = {
+      id: crypto.randomUUID(),
+      format: 'series',
+      title: 'Comics',
+      year: null,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: {}
+    } satisfies CatalogEntry;
+    const otherSeries = { ...series, id: crypto.randomUUID(), title: 'TV' };
+    const season = {
+      ...otherSeries,
+      id: crypto.randomUUID(),
+      format: 'season',
+      metadata: { parentId: otherSeries.id, number: 1 }
+    } satisfies CatalogEntry;
+    const episode = {
+      ...season,
+      id: crypto.randomUUID(),
+      format: 'episode',
+      metadata: { parentId: season.id, number: 4 }
+    } satisfies CatalogEntry;
+    const volume = {
+      ...series,
+      id: crypto.randomUUID(),
+      format: 'volume',
+      metadata: { parentId: series.id, number: 2 }
+    } satisfies CatalogEntry;
+    const chapter = {
+      ...series,
+      id: crypto.randomUUID(),
+      format: 'chapter',
+      metadata: { parentId: series.id, volumeId: volume.id, number: 3 }
+    } satisfies CatalogEntry;
+    const episodeItem = trackEntry(episode, 1);
+    const chapterItem = trackEntry(chapter, 2);
+    const seriesItem = trackEntry(series, 3);
+    const volumeItem = trackEntry(volume, 4);
+
+    seriesItem.tracking.progress = { format: 'series', percentage: 37 };
+    chapterItem.tracking.status = 'completed';
+    const deletedSeason = trackEntry(season, 5);
+    deletedSeason.tracking.deleted = true;
+    const expected = structuredClone([
+      { root: otherSeries, items: [episodeItem] },
+      { root: series, items: [chapterItem, seriesItem, volumeItem] }
+    ]);
+
+    expect(
+      groupLibrary(
+        [deletedSeason, episodeItem, chapterItem, seriesItem, volumeItem, chapterItem],
+        [series, otherSeries, season, episode, volume, chapter]
+      )
+    ).toEqual(expected);
   });
 });
 

@@ -36,15 +36,15 @@
 - **Offline-first PWA & sync**: Local per-user IndexedDB storage (`Dexie`) and an app-shell Service Worker let you browse, add, edit, reorder, and delete movies offline. Changes sync automatically on reconnect with idempotent retries, ETag conditional fetches, soft-deletes, cross-tab locking (`navigator.locks`), and interactive conflict resolution (_Keep local_ vs. _Use server_).
 - **Complete movie tracking**: Track movies across `Backlog`, `Queued`, `Watching` (with runtime progress bars and a _Continue watching_ shelf), `On hold`, `Dropped`, and `Watched`. Record half-step ratings (`1.0`–`10.0`), favourites, custom tags, private notes, and multi-viewing rewatch history with start/finish dates.
 - **Ordered watch queue**: Reorder queued movies up and down with midpoint queue ordering that syncs cleanly across devices.
-- **Shared movie catalog**: Find and collect movies already on your instance, import titles and metadata using optional TMDB search, or add movies manually. Each account tracks its own library.
+- **Shared movie catalog**: Find and add movies already on your instance to your library, import titles and metadata using optional TMDB search, or add movies manually. Each account tracks its own library.
 - **Flexible self-hosted auth**: Powered by Better Auth with email/password login, GitHub OAuth, and generic OpenID Connect (OIDC), registration controls, explicit account linking, encrypted OAuth tokens, and strict `X-MML-User` tenant isolation.
 - **Data portability**: Export your full library to JSON (`mml-library.json`) in one click.
 
 ## Using the catalog
 
-Open **Add movie** to search the shared catalog. **Collect** adds an existing entry to **My library**; it starts in Backlog. For a new movie, use TMDB search or **Add manually**. **Add to catalog** shares the entry without collecting it; **Add & collect** does both. Your status, ratings, tags, notes, and viewing history stay private.
+Open **Add movie** to search the shared catalog. **Add to library** adds an existing entry to **My library**; it starts in Backlog. For a new movie, use TMDB search or **Add manually**. **Add to catalog** shares the entry without tracking it; **Add to library** does both. Your status, ratings, tags, notes, and viewing history stay private.
 
-Offline, you can search and collect from the catalog already synced to your device, add movies manually, and edit your library. Pending changes sync on reconnect. TMDB search and administrator management require a connection.
+Offline, you can search and add entries to your library from the catalog already synced to your device, add movies manually, and edit your library. Pending changes sync on reconnect. TMDB search and administrator management require a connection.
 
 ## Quick Start
 

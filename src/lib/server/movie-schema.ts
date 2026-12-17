@@ -1,33 +1,103 @@
 import { sql } from 'drizzle-orm';
 import {
   boolean,
+  check,
   doublePrecision,
+  foreignKey,
   index,
   integer,
   jsonb,
   pgTable,
   primaryKey,
   text,
+  uniqueIndex,
   uuid
 } from 'drizzle-orm/pg-core';
 import type { CatalogEntry } from '../catalog';
 import type { Priority, Progress, Tracking, TrackingStatus } from '../tracking';
 import { user } from './auth-schema';
 
-export const catalog = pgTable('catalog', {
-  id: uuid().primaryKey(),
-  format: text().$type<CatalogEntry['format']>().notNull(),
-  title: text().notNull(),
-  year: integer(),
-  poster: text(),
-  overview: text().notNull(),
-  classifications: text()
-    .array()
-    .notNull()
-    .default(sql`'{}'::text[]`),
-  metadata: jsonb().$type<CatalogEntry['metadata']>().notNull(),
-  revision: integer().notNull().default(1)
-});
+export const catalog = pgTable(
+  'catalog',
+  {
+    id: uuid().primaryKey(),
+    format: text().$type<CatalogEntry['format']>().notNull(),
+    title: text().notNull(),
+    year: integer(),
+    poster: text(),
+    overview: text().notNull(),
+    classifications: text()
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    metadata: jsonb().$type<CatalogEntry['metadata']>().notNull(),
+    revision: integer().notNull().default(1),
+    parentId: uuid('parent_id').generatedAlwaysAs(sql`(metadata ->> 'parentId')::uuid`),
+    volumeId: uuid('volume_id').generatedAlwaysAs(sql`(metadata ->> 'volumeId')::uuid`)
+  },
+  (table) => [
+    foreignKey({ columns: [table.parentId], foreignColumns: [table.id] }),
+    foreignKey({ columns: [table.volumeId], foreignColumns: [table.id] }),
+    uniqueIndex('catalog_part_address_idx')
+      .on(table.parentId, table.format, sql`(metadata -> 'number')`)
+      .where(sql`${table.parentId} is not null`),
+    check(
+      'catalog_part_address_check',
+      sql`case
+        when ${table.format} in ('season', 'episode', 'volume', 'chapter', 'issue') then
+          ${table.parentId} is not null
+          and case when jsonb_typeof(${table.metadata} -> 'number') = 'number' then
+            (${table.metadata} -> 'number')::numeric >= 0
+            and mod((${table.metadata} -> 'number')::numeric, 1) = 0
+          else false end
+        else ${table.parentId} is null
+      end`
+    ),
+    check(
+      'catalog_volume_link_check',
+      sql`${table.volumeId} is null or ${table.format} in ('chapter', 'issue')`
+    )
+  ]
+);
+
+export const editions = pgTable(
+  'editions',
+  {
+    id: uuid().primaryKey(),
+    entryId: uuid('entry_id')
+      .notNull()
+      .references(() => catalog.id),
+    title: text().notNull(),
+    runtime: integer(),
+    pages: integer(),
+    identifiers: text().array()
+  },
+  (table) => [index('editions_entry_id_idx').on(table.entryId)]
+);
+
+export const ownership = pgTable(
+  'ownership',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    editionId: uuid('edition_id')
+      .notNull()
+      .references(() => editions.id)
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.editionId] })]
+);
+
+export const ownershipMutations = pgTable(
+  'ownership_mutations',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    id: uuid().notNull()
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.id] })]
+);
 
 export const catalogReferences = pgTable(
   'catalog_references',

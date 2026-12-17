@@ -36,6 +36,13 @@
       "when": 1797525714798,
       "tag": "0004_cross_media_catalog_and_tracking",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797530189933,
+      "tag": "0005_parts_and_editions",
+      "breakpoints": true
     }
   ]
 }

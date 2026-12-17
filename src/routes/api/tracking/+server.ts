@@ -2,7 +2,7 @@ import type { RequestHandler } from '@sveltejs/kit';
 import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { CatalogEntry } from '#lib/catalog.ts';
-import { trackingSchema, validateProgress, type CollectionEntry } from '#lib/tracking.ts';
+import { trackingSchema, validateProgress, type LibraryEntry } from '#lib/tracking.ts';
 import { catalogEntryColumns, trackingColumns, trackingValues } from '#lib/server/catalog.ts';
 import { db } from '#lib/server/db.ts';
 import { catalog, tracking } from '#lib/server/movie-schema.ts';
@@ -31,7 +31,7 @@ export const GET: RequestHandler = async ({ locals, request }) => {
   const revisionSum = rows.reduce((sum, row) => sum + row.revision, 0);
   const etag = `W/"tracking-${rows.length}-${versionSum}-${revisionSum}"`;
   return Response.json(
-    rows.map(({ entry, tracking: item }) => ({ entry, tracking: item }) as CollectionEntry),
+    rows.map(({ entry, tracking: item }) => ({ entry, tracking: item }) as LibraryEntry),
     { headers: { etag } }
   );
 };
@@ -65,10 +65,10 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
     const entry = current.entry as CatalogEntry;
     const version = next.version + 1;
     if (current.lastMutationId === mutationId && current.tracking.version === version) {
-      return Response.json({ entry, tracking: current.tracking } satisfies CollectionEntry);
+      return Response.json({ entry, tracking: current.tracking } satisfies LibraryEntry);
     }
     if (current.tracking.deleted || current.tracking.version !== next.version) {
-      return Response.json({ entry, tracking: current.tracking } satisfies CollectionEntry, {
+      return Response.json({ entry, tracking: current.tracking } satisfies LibraryEntry, {
         status: 409
       });
     }
@@ -83,6 +83,6 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
     return Response.json({
       entry,
       tracking: { entryId, ...values }
-    } satisfies CollectionEntry);
+    } satisfies LibraryEntry);
   });
 };

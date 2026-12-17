@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { catalogEntrySchema, fromMovieEntry, type CatalogEntry } from './catalog';
+import { catalogEntrySchema, fromMovieEntry, isPart, type CatalogEntry } from './catalog';
 import { movieInputSchema, type Candidate, type Movie, type Status as LegacyStatus } from './movie';
 
 const day = z.iso.date().nullable();
@@ -25,10 +25,21 @@ export const movieProgressSchema = z.strictObject({
   format: z.literal('movie'),
   minutes: z.int32().nonnegative()
 });
-export const progressSchema = z.discriminatedUnion('format', [movieProgressSchema]);
+export const progressSchema = z.discriminatedUnion('format', [
+  movieProgressSchema,
+  movieProgressSchema.extend({ format: z.literal('episode') }),
+  z.strictObject({
+    format: z.literal(['volume', 'chapter', 'issue']),
+    pages: z.int32().nonnegative()
+  }),
+  z.strictObject({
+    format: z.literal(['series', 'season']),
+    percentage: z.number().min(0).max(100)
+  })
+]);
 
 export const trackingSchema = z.strictObject({
-  entryId: z.uuid(),
+  entryId: z.uuid().toLowerCase(),
   version: z.int32().nonnegative(),
   deleted: z.boolean(),
   status: trackingStatusSchema,
@@ -50,16 +61,28 @@ export type MovieProgress = z.infer<typeof movieProgressSchema>;
 export type Progress = z.infer<typeof progressSchema>;
 export type Tracking = z.infer<typeof trackingSchema>;
 
-type FormatEntry = { format: string; metadata?: unknown };
-
-function movieRuntime(entry: FormatEntry): number | null {
-  if (entry.format !== 'movie' || !entry.metadata || typeof entry.metadata !== 'object')
-    return null;
-  const runtime = (entry.metadata as { runtime?: unknown }).runtime;
-  return typeof runtime === 'number' ? runtime : null;
+function progressBound(entry: CatalogEntry): number | null {
+  switch (entry.format) {
+    case 'series':
+    case 'season':
+      return 100;
+    case 'movie':
+    case 'episode':
+      return entry.metadata.runtime ?? null;
+    case 'volume':
+    case 'chapter':
+    case 'issue':
+      return entry.metadata.pages ?? null;
+  }
 }
 
-export function validateProgress(progress: unknown, entry: FormatEntry): string | null {
+function progressValue(progress: Progress): number {
+  if ('minutes' in progress) return progress.minutes;
+  if ('pages' in progress) return progress.pages;
+  return progress.percentage;
+}
+
+export function validateProgress(progress: unknown, entry: CatalogEntry): string | null {
   if (
     !progress ||
     typeof progress !== 'object' ||
@@ -73,14 +96,14 @@ export function validateProgress(progress: unknown, entry: FormatEntry): string 
   }
   const parsed = progressSchema.safeParse(progress);
   if (!parsed.success) return parsed.error.issues[0].message;
-  const runtime = movieRuntime(entry);
-  if (runtime !== null && parsed.data.minutes > runtime) {
-    return 'Progress exceeds runtime.';
+  const bound = progressBound(entry);
+  if (!('percentage' in parsed.data) && bound !== null && progressValue(parsed.data) > bound) {
+    return 'minutes' in parsed.data ? 'Progress exceeds runtime.' : 'Progress exceeds page count.';
   }
   return null;
 }
 
-export const collectionEntrySchema = z
+export const libraryEntrySchema = z
   .strictObject({
     entry: catalogEntrySchema,
     tracking: trackingSchema
@@ -103,7 +126,47 @@ export const collectionEntrySchema = z
     }
   });
 
-export type CollectionEntry = z.infer<typeof collectionEntrySchema>;
+export type LibraryEntry = z.infer<typeof libraryEntrySchema>;
+
+function libraryRoot(
+  entry: CatalogEntry,
+  catalog: ReadonlyMap<string, CatalogEntry>,
+  aliases?: ReadonlyMap<string, string>
+): CatalogEntry {
+  const canonical = aliases?.get(entry.id);
+  if (canonical) entry = catalog.get(canonical) ?? entry;
+  if (!isPart(entry)) return entry;
+  const parent = catalog.get(entry.metadata.parentId);
+  if (entry.format === 'episode') {
+    if (parent?.format !== 'season') return entry;
+    const series = catalog.get(parent.metadata.parentId);
+    return series?.format === 'series' ? series : parent;
+  }
+  return parent?.format === 'series' ? parent : entry;
+}
+
+export function groupLibrary(
+  items: readonly LibraryEntry[],
+  catalog: readonly CatalogEntry[],
+  aliases?: ReadonlyMap<string, string>
+): { root: CatalogEntry; items: LibraryEntry[] }[] {
+  if (!items.length) return [];
+  const entries = new Map<string, CatalogEntry>();
+  for (const item of items) entries.set(item.entry.id, item.entry);
+  for (const entry of catalog) entries.set(entry.id, entry);
+
+  const seen = new Set<string>();
+  const groups = new Map<string, { root: CatalogEntry; items: LibraryEntry[] }>();
+  for (const item of items) {
+    if (item.tracking.deleted || seen.has(item.entry.id)) continue;
+    seen.add(item.entry.id);
+    const root = libraryRoot(item.entry, entries, aliases);
+    const group = groups.get(root.id);
+    if (group) group.items.push(item);
+    else groups.set(root.id, { root, items: [item] });
+  }
+  return [...groups.values()];
+}
 
 export const statuses = {
   backlog: 'Backlog',
@@ -123,11 +186,14 @@ export const movieStatusLabels: Record<TrackingStatus, string> = {
   completed: 'Watched'
 };
 
+export const genericStatusLabels: Record<TrackingStatus, string> = {
+  ...movieStatusLabels,
+  'in-progress': 'In progress',
+  completed: 'Completed'
+};
+
 export function statusLabels(format: CatalogEntry['format']): Record<TrackingStatus, string> {
-  switch (format) {
-    case 'movie':
-      return movieStatusLabels;
-  }
+  return format === 'movie' ? movieStatusLabels : genericStatusLabels;
 }
 
 export const priorities: Record<Priority, string> = {
@@ -137,15 +203,28 @@ export const priorities: Record<Priority, string> = {
   low: 'Low'
 };
 
-export function initialProgress(format: CatalogEntry['format']): Progress {
+function progressAt(format: CatalogEntry['format'], value: number): Progress {
   switch (format) {
     case 'movie':
-      return { format: 'movie', minutes: 0 };
+      return { format, minutes: value };
+    case 'episode':
+      return { format, minutes: value };
+    case 'volume':
+    case 'chapter':
+    case 'issue':
+      return { format, pages: value };
+    case 'series':
+    case 'season':
+      return { format, percentage: value };
   }
 }
 
+export function initialProgress(format: CatalogEntry['format']): Progress {
+  return progressAt(format, 0);
+}
+
 export function progressEquals(a: Progress, b: Progress): boolean {
-  return a.format === b.format && a.minutes === b.minutes;
+  return a.format === b.format && progressValue(a) === progressValue(b);
 }
 
 export function mapLegacyStatus(status: LegacyStatus): TrackingStatus {
@@ -174,11 +253,11 @@ export function newTracking(
   };
 }
 
-export function collectEntry(
+export function trackEntry(
   entry: CatalogEntry,
   order: number,
   updatedAt = new Date().toISOString()
-): CollectionEntry {
+): LibraryEntry {
   const valid = catalogEntrySchema.parse(entry);
   return {
     entry: valid,
@@ -205,7 +284,7 @@ export function fromMovieTracking(movie: Movie): Tracking {
   });
 }
 
-export function fromMovie(movie: Movie): CollectionEntry {
+export function fromMovie(movie: Movie): LibraryEntry {
   const parsed = movieInputSchema.parse(movie);
   const entry = fromMovieEntry({
     id: parsed.id,
@@ -216,7 +295,7 @@ export function fromMovie(movie: Movie): CollectionEntry {
     overview: parsed.overview,
     runtime: parsed.runtime
   });
-  return collectionEntrySchema.parse({
+  return libraryEntrySchema.parse({
     entry,
     tracking: fromMovieTracking(parsed)
   });
@@ -247,8 +326,8 @@ type StatusTransitionTarget = {
 };
 
 type TrackableEntry = {
-  entry: FormatEntry;
-  tracking: { status: TrackingStatus; history: HistoryEntry[]; progress: unknown };
+  entry: CatalogEntry;
+  tracking: Pick<Tracking, 'status' | 'history' | 'progress'>;
 };
 
 function applyStatusTransition(
@@ -282,11 +361,11 @@ export function changeStatus(
     const { entry, tracking } = target;
     applyStatusTransition(tracking, status as TrackingStatus, today, {
       reset() {
-        if (entry.format === 'movie') tracking.progress = initialProgress('movie');
+        tracking.progress = initialProgress(entry.format);
       },
       complete() {
-        const runtime = movieRuntime(entry);
-        if (runtime !== null) tracking.progress = { format: 'movie', minutes: runtime };
+        const bound = progressBound(entry);
+        if (bound !== null) tracking.progress = progressAt(entry.format, bound);
       }
     });
     return;
@@ -387,7 +466,7 @@ export function reorderQueue<T extends OrderedQueueItem | QueueEntry>(
   });
 }
 
-export function reorderCollectionQueue<T extends QueueEntry>(
+export function reorderLibraryQueue<T extends QueueEntry>(
   entries: Iterable<T>,
   entryId: string,
   step: -1 | 1

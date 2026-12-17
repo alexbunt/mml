@@ -127,7 +127,7 @@ export async function waitForServiceWorkerReady(page: Page) {
     .toBe(true);
 }
 
-export async function addManualMovie(page: Page, input: ManualMovieInput, collect = true) {
+export async function addManualMovie(page: Page, input: ManualMovieInput, track = true) {
   await page.getByRole('button', { name: 'Add movie', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Add movie' });
   await expect(dialog).toBeVisible();
@@ -140,12 +140,12 @@ export async function addManualMovie(page: Page, input: ManualMovieInput, collec
   if (input.runtime !== undefined) {
     await dialog.getByLabel('Runtime (min)').fill(String(input.runtime));
   }
-  await dialog.getByRole('button', { name: collect ? 'Add & collect' : 'Add to catalog' }).click();
+  await dialog.getByRole('button', { name: track ? 'Add to library' : 'Add to catalog' }).click();
   await expect(dialog).toBeHidden();
 
   const { status, priority, progress, rating, favourite, tags, notes } = input;
   if (
-    !collect ||
+    !track ||
     (status === undefined &&
       priority === undefined &&
       progress === undefined &&

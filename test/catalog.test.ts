@@ -1,9 +1,15 @@
 import { expect, test } from 'bun:test';
 import {
+  catalogCandidateSchema,
   catalogEntrySchema,
   combineCatalogResults,
+  extendEntry,
   fromMovieEntry,
+  isPart,
+  partId,
   reconcileCatalogIdentity,
+  validateCollectionPin,
+  validateParents,
   type CatalogEntry
 } from '../src/lib/catalog';
 import { attachVerifiedReference } from '../src/lib/server/catalog';
@@ -184,4 +190,289 @@ test('a movie classified as Anime appears once by UUID and candidates add nothin
   expect(result.local[0]).toMatchObject({ id: legacy.id, format: 'movie' });
   expect(result.remote).toEqual([tmdbTv]);
   expect(movies).toEqual([anime, manual]);
+});
+
+const seriesId = 'f186335d-80c2-418e-b920-8b308ed8dc46';
+const seasonId = '7b8ad78a-419d-472e-b7e3-0be1ba1e9e3f';
+const volumeId = 'ac30f106-19b1-4fa9-8e21-4f81d9cae62b';
+const edition = {
+  id: '91712a93-837f-4358-a905-41b7418cb5b9',
+  title: 'Paperback',
+  pages: 260,
+  identifiers: ['isbn:9780000000002']
+};
+const secondEdition = { id: '63414c26-f1b7-49a4-95dc-176428d708df', title: 'Digital' };
+const common = {
+  title: 'A story',
+  year: null,
+  poster: null,
+  overview: '',
+  classifications: [],
+  references: []
+};
+const series = { id: seriesId, ...common, format: 'series', metadata: {} } as const;
+const manualSeries = (): CatalogEntry => catalogEntrySchema.parse(series);
+const chapter = {
+  id: manualId,
+  ...common,
+  format: 'chapter',
+  metadata: { parentId: seriesId, number: 0, pages: 30 }
+} as const;
+
+test('validates both hierarchy shapes and normalizes entry, parent, volume and edition UUIDs', () => {
+  const address = { parentId: seriesId.toUpperCase(), number: 0 };
+  for (const [format, metadata] of [
+    ['series', {}],
+    ['season', address],
+    ['episode', { ...address, parentId: seasonId.toUpperCase(), runtime: null }],
+    ['volume', { ...address, pages: null }],
+    ['chapter', { ...address, volumeId: volumeId.toUpperCase() }],
+    ['issue', { ...address, volumeId: volumeId.toUpperCase(), pages: 12 }]
+  ] as const) {
+    const candidate = {
+      ...common,
+      format,
+      metadata,
+      editions: [{ ...edition, id: edition.id.toUpperCase() }]
+    };
+    const expected = catalogCandidateSchema.parse(candidate);
+    expect(expected.editions).toEqual([edition]);
+    if ('parentId' in metadata) {
+      expect(expected.metadata).toMatchObject({ parentId: metadata.parentId.toLowerCase() });
+    }
+    if ('volumeId' in metadata) {
+      expect(expected.metadata).toMatchObject({ volumeId });
+    }
+    const entry = catalogEntrySchema.parse({ ...candidate, id: newId.toUpperCase() });
+    expect(entry).toEqual({ ...expected, id: newId });
+    expect(isPart(entry)).toBe(format !== 'series');
+  }
+});
+
+test('catalog entries and candidates reject unknown fields and invalid part or edition attributes', () => {
+  const address = { parentId: seriesId, number: 1 };
+  const valid = { ...common, format: 'chapter', metadata: address };
+  for (const input of [
+    { ...valid, editionId: edition.id },
+    { ...valid, format: 'series' },
+    { ...valid, metadata: { ...address, parentId: 'not-a-uuid' } },
+    { ...valid, metadata: { ...address, number: -1 } },
+    { ...valid, metadata: { ...address, number: 0.5 } },
+    { ...valid, metadata: { ...address, volumeId: null } },
+    { ...valid, metadata: { ...address, pages: 0 } },
+    { ...valid, metadata: { ...address, runtime: 90 } },
+    { ...valid, format: 'episode', metadata: { ...address, runtime: 0 } },
+    { ...valid, format: 'episode', metadata: { ...address, pages: 12 } },
+    { ...valid, format: 'volume', metadata: { ...address, volumeId } },
+    { ...valid, format: 'season', metadata: { ...address, runtime: 10 } },
+    { ...valid, editions: [edition, { ...edition, id: edition.id.toUpperCase() }] },
+    { ...valid, editions: [{ ...edition, id: 'invalid-edition' }] },
+    { ...valid, editions: [{ ...edition, title: ' ' }] },
+    { ...valid, editions: [{ ...edition, runtime: null }] },
+    { ...valid, editions: [{ ...edition, pages: 2.5 }] },
+    { ...valid, editions: [{ ...edition, pages: -1 }] },
+    { ...valid, editions: [{ ...edition, identifiers: [' '] }] },
+    { ...valid, editions: [{ ...edition, identifiers: [1] }] },
+    { ...valid, editions: [{ ...edition, owned: true }] }
+  ]) {
+    expect(catalogCandidateSchema.safeParse(input).success).toBe(false);
+    expect(catalogEntrySchema.safeParse({ ...input, id: newId }).success).toBe(false);
+  }
+  expect(catalogCandidateSchema.safeParse({ ...valid, id: newId }).success).toBe(false);
+  expect(catalogEntrySchema.safeParse(valid).success).toBe(false);
+});
+
+test('requires a direct parent of the correct format and a supplemental volume of the same series', () => {
+  const root = manualSeries();
+  const season = catalogEntrySchema.parse({
+    id: seasonId,
+    ...common,
+    format: 'season',
+    metadata: { parentId: root.id, number: 1 }
+  });
+  const episode = (parentId: string) =>
+    catalogEntrySchema.parse({
+      id: newId,
+      ...common,
+      format: 'episode',
+      metadata: { parentId, number: 1 }
+    });
+  const volume = (id: string, parentId: string) =>
+    catalogEntrySchema.parse({
+      id,
+      ...common,
+      format: 'volume',
+      metadata: { parentId, number: 1 }
+    });
+  const otherSeries = { ...root, id: legacy.id };
+  const parents = new Map(
+    [root, season, volume(volumeId, root.id), otherSeries, volume(newId, otherSeries.id)].map(
+      (entry) => [entry.id, entry]
+    )
+  );
+  expect(validateParents(root, parents)).toBeNull();
+  expect(validateParents(season, parents)).toBeNull();
+  expect(validateParents(episode(season.id), parents)).toBeNull();
+  expect(validateParents(episode(root.id), parents)).not.toBeNull();
+  expect(validateParents(episode(manualId), parents)).not.toBeNull();
+
+  for (const format of ['chapter', 'issue'] as const) {
+    const member = (parentId: string, grouping?: string) =>
+      catalogEntrySchema.parse({
+        ...chapter,
+        format,
+        metadata: { ...chapter.metadata, parentId, volumeId: grouping }
+      });
+    expect(validateParents(member(root.id), parents)).toBeNull();
+    expect(validateParents(member(root.id, volumeId), parents)).toBeNull();
+    expect(validateParents(member(volumeId), parents)).not.toBeNull();
+    expect(validateParents(member(root.id, season.id), parents)).not.toBeNull();
+    expect(validateParents(member(root.id, newId), parents)).not.toBeNull();
+    expect(validateParents(member(root.id, manualId), parents)).not.toBeNull();
+  }
+});
+
+test('strict parent ranks reject self-links and two-entry cycles', () => {
+  const root = manualSeries();
+  const malformedSeason = catalogEntrySchema.parse({
+    id: seasonId,
+    ...common,
+    format: 'season',
+    metadata: { parentId: newId, number: 1 }
+  });
+  const episode = catalogEntrySchema.parse({
+    id: newId,
+    ...common,
+    format: 'episode',
+    metadata: { parentId: malformedSeason.id, number: 1 }
+  });
+  const self = catalogEntrySchema.parse({
+    ...chapter,
+    id: root.id,
+    metadata: { ...chapter.metadata, parentId: root.id }
+  });
+  expect(validateParents(self, new Map([[root.id, root]]))).not.toBeNull();
+  expect(
+    validateParents(
+      malformedSeason,
+      new Map([
+        [malformedSeason.id, malformedSeason],
+        [episode.id, episode]
+      ])
+    )
+  ).not.toBeNull();
+});
+
+test('independent on-demand proposals converge by part address without merging manual series', async () => {
+  const root = manualSeries();
+  const otherRoot = { ...root, id: newId };
+  expect(reconcileCatalogIdentity(otherRoot, [root], (entry) => entry)).toEqual({ kind: 'new' });
+  const canonicalize = async (proposalId: string, parentId: string) => {
+    const entry = catalogEntrySchema.parse({
+      ...chapter,
+      id: proposalId,
+      metadata: { ...chapter.metadata, parentId }
+    });
+    if (!isPart(entry)) throw new Error('Expected a part');
+    return {
+      ...entry,
+      id: await partId(entry.metadata.parentId, entry.format, entry.metadata.number)
+    };
+  };
+  const [first, second, other] = await Promise.all([
+    canonicalize(manualId, root.id),
+    canonicalize(newId, root.id.toUpperCase()),
+    canonicalize(manualId, otherRoot.id)
+  ]);
+  expect(catalogEntrySchema.parse(first).id).toBe(first.id);
+  expect(second.id).toBe(first.id);
+  expect(await partId(root.id.toUpperCase(), 'chapter', 0)).toBe(first.id);
+  expect(other.id).not.toBe(first.id);
+  expect(await partId(root.id, 'issue', 0)).not.toBe(first.id);
+  expect(await partId(root.id, 'chapter', 1)).not.toBe(first.id);
+  expect(reconcileCatalogIdentity(second, [first], (entry) => entry)).toEqual({
+    kind: 'reuse',
+    entry: first
+  });
+});
+
+test('extends a part with a volume and editions without changing its identity or original metadata', () => {
+  const current = catalogEntrySchema.parse({ ...chapter, editions: [edition] });
+  if (current.format !== 'chapter') throw new Error('Expected a chapter');
+  const proposed = catalogEntrySchema.parse({
+    ...chapter,
+    id: newId,
+    title: 'A renamed chapter',
+    references: [tmdbTv],
+    metadata: { ...chapter.metadata, volumeId, pages: 500 },
+    editions: [secondEdition]
+  });
+  const grouped = extendEntry(current, proposed);
+  expect(grouped).toEqual({
+    ...current,
+    metadata: { ...chapter.metadata, volumeId },
+    editions: [edition, secondEdition]
+  });
+  if (!grouped) throw new Error('Expected an extended entry');
+  expect(extendEntry(grouped, current)).toBe(grouped);
+  expect(extendEntry(grouped, proposed)).toBe(grouped);
+  for (const incompatible of [
+    { format: 'issue' },
+    { metadata: { ...chapter.metadata, number: 1 } },
+    { metadata: { ...chapter.metadata, parentId: newId } },
+    { metadata: { ...chapter.metadata, volumeId: newId } }
+  ]) {
+    expect(
+      extendEntry(grouped, catalogEntrySchema.parse({ ...proposed, ...incompatible }))
+    ).toBeNull();
+  }
+  expect(current.metadata).toEqual(chapter.metadata);
+  expect(current.editions).toEqual([edition]);
+});
+
+test('repeating an edition ignores object key order and omitted optional fields but rejects changes', () => {
+  const current = catalogEntrySchema.parse({ ...chapter, editions: [edition, secondEdition] });
+  const proposed = {
+    ...current,
+    editions: [
+      {
+        pages: edition.pages,
+        identifiers: [...edition.identifiers],
+        title: edition.title,
+        id: edition.id
+      },
+      { ...secondEdition, identifiers: [], pages: undefined }
+    ]
+  };
+  expect(extendEntry(current, proposed)).toBe(current);
+  for (const changed of [
+    { title: 'Revised printing' },
+    { runtime: 35 },
+    { pages: 300 },
+    { identifiers: ['isbn:9780000000003'] }
+  ]) {
+    expect(extendEntry(current, { ...current, editions: [{ ...edition, ...changed }] })).toBeNull();
+  }
+});
+
+test('collection pins reference an entry and optionally only one of its own editions', () => {
+  const entry = catalogEntrySchema.parse({ ...chapter, editions: [edition] });
+  const other = catalogEntrySchema.parse({ ...chapter, id: newId, editions: [secondEdition] });
+  expect(validateCollectionPin({ entryId: entry.id }, entry)).toBeNull();
+  expect(
+    validateCollectionPin(
+      { entryId: entry.id.toUpperCase(), editionId: edition.id.toUpperCase() },
+      entry
+    )
+  ).toBeNull();
+  for (const invalid of [
+    { entryId: other.id, editionId: edition.id },
+    { entryId: entry.id, editionId: other.editions?.[0]?.id },
+    { entryId: entry.id, editionId: 'invalid-edition' },
+    { entryId: entry.id, editionId: null },
+    { entryId: entry.id, editionId: edition.id, owned: true },
+    { editionId: edition.id }
+  ]) {
+    expect(validateCollectionPin(invalid, entry)).not.toBeNull();
+  }
 });

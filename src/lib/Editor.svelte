@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { Heart, Search, X, Plus, Trash2, RotateCcw, Film, LoaderCircle } from '@lucide/svelte';
   import {
+    catalogCandidateSchema,
     catalogEntrySchema,
     combineCatalogResults,
     providerReferenceKey,
@@ -11,26 +12,46 @@
   import type { Library } from './library.svelte';
   import {
     changeStatus,
-    collectionEntrySchema,
+    libraryEntrySchema,
+    movieStatusLabels,
     priorities,
-    statusLabels,
     today,
-    type CollectionEntry,
+    trackingStatusSchema,
+    type LibraryEntry,
     type HistoryEntry,
+    type MovieProgress,
+    type Tracking,
     type TrackingStatus
   } from './tracking';
+
+  type MovieEntry = Extract<CatalogEntry, { format: 'movie' }>;
+  type MovieCandidate = Extract<CatalogCandidate, { format: 'movie' }>;
+  type MovieItem = {
+    entry: MovieEntry;
+    tracking: Tracking & { progress: MovieProgress };
+  };
+
+  const searchResultsSchema = catalogCandidateSchema.array();
+
+  function isMovieItem(data: LibraryEntry): data is MovieItem {
+    return data.entry.format === 'movie' && data.tracking.progress.format === 'movie';
+  }
 
   let {
     library,
     initial,
     close
-  }: { library: Library; initial: CollectionEntry | null; close: () => void } = $props();
+  }: {
+    library: Pick<Library, 'catalog' | 'offline' | 'request' | 'isInLibrary' | 'add' | 'save'>;
+    initial: LibraryEntry | null;
+    close: () => void;
+  } = $props();
   let dialog: HTMLDialogElement;
-  let item = $state<CollectionEntry>();
-  let entry = $state<CatalogEntry>();
+  let item = $state<MovieItem>();
+  let entry = $state<MovieEntry>();
   let query = $state('');
   let tags = $state('');
-  let results = $state.raw<CatalogCandidate[]>([]);
+  let results = $state.raw<MovieCandidate[]>([]);
   let searchedQuery = $state('');
   let pending = $state<string>();
   let busy = $derived(pending !== undefined);
@@ -40,12 +61,12 @@
   let history = $state<HistoryEntry[]>([]);
   let originalProgress = $state(0);
   let autoProgress = $state(false);
-  let labels = $derived(statusLabels(item?.entry.format ?? 'movie'));
+  let movies = $derived(library.catalog.filter((entry) => entry.format === 'movie'));
   let matches = $derived.by(() => {
     const term = normalize(query);
     if (!term) return { local: [], remote: [] };
     return combineCatalogResults(
-      library.catalog,
+      movies,
       query.trim() === searchedQuery ? results : [],
       (catalogEntry) => catalogEntry.references,
       (candidate) => candidate.references[0] ?? null,
@@ -57,13 +78,17 @@
     const title = normalize(entry.title);
     const year = entry.year ?? null;
     if (!title) return;
-    return library.catalog.find(
+    return movies.find(
       (candidate) => candidate.year === year && normalize(candidate.title) === title
     );
   });
 
   onMount(() => {
     if (initial) {
+      if (!isMovieItem(initial)) {
+        close();
+        return;
+      }
       item = structuredClone(initial);
       tags = initial.tracking.tags.join(', ');
       originalStatus = initial.tracking.status;
@@ -77,7 +102,7 @@
     return text.trim().toLowerCase();
   }
 
-  function startEntry(data: CatalogCandidate) {
+  function startEntry(data: MovieCandidate) {
     entry = { ...structuredClone(data), id: crypto.randomUUID() };
     message = '';
   }
@@ -128,9 +153,15 @@
       );
       const data = await res.json().catch(() => null);
       if (!res.ok) throw new Error(data?.message || 'Search failed.');
-      if (externalId !== undefined) startEntry(data);
-      else {
-        results = data;
+      if (externalId !== undefined) {
+        const candidate = catalogCandidateSchema.safeParse(data);
+        if (!candidate.success || candidate.data.format !== 'movie')
+          throw new Error('Search failed.');
+        startEntry(candidate.data);
+      } else {
+        const candidates = searchResultsSchema.safeParse(data);
+        if (!candidates.success) throw new Error('Search failed.');
+        results = candidates.data.filter((candidate) => candidate.format === 'movie');
         searchedQuery = title;
       }
     } catch (e) {
@@ -140,7 +171,7 @@
     }
   }
 
-  async function add(data: CatalogEntry, collect: boolean, action: string) {
+  async function add(data: MovieEntry, track: boolean, action: string) {
     if (busy) return;
     message = '';
     try {
@@ -154,7 +185,7 @@
       });
       if (!parsed.success) throw new Error(parsed.error.issues[0].message);
       pending = action;
-      await library.add(parsed.data, collect);
+      await library.add(parsed.data, track);
       close();
     } catch (e) {
       message = (e as Error).message;
@@ -164,10 +195,10 @@
   }
 
   async function save(deleted = false) {
-    if (!item || !initial || busy) return;
+    if (!item || !initial || !isMovieItem(initial) || busy) return;
     message = '';
     try {
-      const draft: CollectionEntry = deleted
+      const draft = deleted
         ? { entry: initial.entry, tracking: { ...initial.tracking, deleted: true } }
         : $state.snapshot(item);
       if (!deleted) {
@@ -187,7 +218,7 @@
         if (draft.tracking.status === 'queued' && originalStatus !== 'queued')
           draft.tracking.queueOrder = Date.now();
       }
-      const parsed = collectionEntrySchema.safeParse(draft);
+      const parsed = libraryEntrySchema.safeParse(draft);
       if (!parsed.success) throw new Error(parsed.error.issues[0].message);
       pending = deleted ? 'remove' : 'save';
       await library.save(parsed.data.tracking);
@@ -200,7 +231,7 @@
   }
 </script>
 
-{#snippet preview(data: CatalogCandidate, focusHeading = false)}
+{#snippet preview(data: MovieCandidate, focusHeading = false)}
   <div class="line">
     {#if data.poster}<img src={data.poster} alt="" width="92" />{/if}
     <div>
@@ -214,7 +245,7 @@
   </div>
 {/snippet}
 
-{#snippet resultLabel(data: CatalogCandidate)}
+{#snippet resultLabel(data: MovieCandidate)}
   {#if data.poster}<img width="44" src={data.poster} alt="" />{:else}<Film size={22} />{/if}
   <span class="grow">{data.title} <small>{data.year ?? ''}</small></span>
 {/snippet}
@@ -279,7 +310,7 @@
     {#if matches.local.length}
       <h3 class="my-2">Catalog</h3>
       {#each matches.local as candidate (candidate.id)}
-        {@const inLibrary = library.isCollected(candidate)}
+        {@const inLibrary = library.isInLibrary(candidate)}
         <button
           type="button"
           class="result"
@@ -292,7 +323,7 @@
               size={16}
               class="motion-safe:animate-spin"
             />{/if}
-          <small>{inLibrary ? 'Collected' : 'Collect'}</small>
+          <small>{inLibrary ? 'In library' : 'Add to library'}</small>
         </button>
       {/each}
     {/if}
@@ -324,8 +355,8 @@
       class="grid gap-5"
       onsubmit={(event) => {
         event.preventDefault();
-        const collect = event.submitter?.getAttribute('value') === 'collect';
-        if (entry) void add(entry, collect, collect ? 'collect' : 'catalog');
+        const track = event.submitter?.getAttribute('value') === 'library';
+        if (entry) void add(entry, track, track ? 'library' : 'catalog');
       }}
     >
       {#if entry.references.length === 0}
@@ -378,16 +409,16 @@
           </button>
           <button
             type="submit"
-            value="collect"
+            value="library"
             class="primary"
             disabled={busy}
-            aria-busy={pending === 'collect'}
+            aria-busy={pending === 'library'}
           >
-            {#if pending === 'collect'}<LoaderCircle
+            {#if pending === 'library'}<LoaderCircle
                 size={18}
                 class="motion-safe:animate-spin"
               />{/if}
-            Add &amp; collect
+            Add to library
           </button>
         </div>
       </div>
@@ -434,9 +465,9 @@
             {@attach focus}
             disabled={busy}
             value={item.tracking.status}
-            onchange={(e) => setStatus(e.currentTarget.value as TrackingStatus)}
+            onchange={(e) => setStatus(trackingStatusSchema.parse(e.currentTarget.value))}
           >
-            {#each Object.entries(labels) as [key, label] (key)}<option value={key}>
+            {#each Object.entries(movieStatusLabels) as [key, label] (key)}<option value={key}>
                 {label}
               </option>{/each}
           </select>

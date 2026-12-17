@@ -1,23 +1,24 @@
 import { test, expect } from 'bun:test';
-import { catalogCandidateSchema, fromMovieEntry } from '../src/lib/catalog';
+import { catalogCandidateSchema, fromMovieEntry, type CatalogEntry } from '../src/lib/catalog';
 import {
   newMovie,
   changeStatus,
   queuePosition,
   reorderQueue,
-  reorderCollectionQueue,
+  reorderLibraryQueue,
   selectQueue,
   sortQueue,
   comparePending,
-  collectEntry,
+  trackEntry,
   fromMovie,
   trackingSchema,
-  collectionEntrySchema,
+  libraryEntrySchema,
   validateProgress,
   statusLabels,
   progressEquals,
-  type CollectionEntry,
-  type QueueEntry,
+  groupLibrary,
+  type LibraryEntry,
+  type Progress,
   type TrackingStatus
 } from '../src/lib/tracking';
 import { movieSchema } from '../src/lib/movie';
@@ -40,6 +41,55 @@ const catalogMovie = (overrides: Partial<Parameters<typeof fromMovieEntry>[0]> =
     runtime: 81,
     ...overrides
   });
+
+function catalogFields(id: number, title: string) {
+  return {
+    id: `a0000000-0000-4000-8000-${String(id).padStart(12, '0')}`,
+    title,
+    year: null,
+    poster: null,
+    overview: '',
+    classifications: [],
+    references: []
+  };
+}
+
+const anime = {
+  ...catalogFields(1, 'Anime'),
+  format: 'series',
+  metadata: {},
+  classifications: ['anime']
+} satisfies CatalogEntry;
+const season = {
+  ...catalogFields(2, 'Season'),
+  format: 'season',
+  metadata: { parentId: anime.id, number: 1 }
+} satisfies CatalogEntry;
+const episode = {
+  ...catalogFields(3, 'Episode'),
+  format: 'episode',
+  metadata: { parentId: season.id, number: 1, runtime: 24 }
+} satisfies CatalogEntry;
+const comics = {
+  ...catalogFields(4, 'Comics'),
+  format: 'series',
+  metadata: {}
+} satisfies CatalogEntry;
+const volume = {
+  ...catalogFields(5, 'Volume'),
+  format: 'volume',
+  metadata: { parentId: comics.id, number: 1, pages: 80 }
+} satisfies CatalogEntry;
+const chapter = {
+  ...catalogFields(6, 'Chapter'),
+  format: 'chapter',
+  metadata: { parentId: comics.id, number: 1, volumeId: volume.id, pages: 25 }
+} satisfies CatalogEntry;
+const issue = {
+  ...catalogFields(7, 'Issue'),
+  format: 'issue',
+  metadata: { parentId: comics.id, number: 1, volumeId: volume.id, pages: null }
+} satisfies CatalogEntry;
 
 test('resuming preserves progress, rewatching preserves completed history', () => {
   const movie = create();
@@ -135,8 +185,7 @@ test('TMDB film schema sanitizes malformed metadata into a valid catalog candida
   });
   expect(catalogCandidateSchema.safeParse(candidate).success).toBe(true);
   expect(
-    collectionEntrySchema.safeParse(collectEntry({ ...candidate, id: crypto.randomUUID() }, 1))
-      .success
+    libraryEntrySchema.safeParse(trackEntry({ ...candidate, id: crypto.randomUUID() }, 1)).success
   ).toBe(true);
 });
 
@@ -146,8 +195,8 @@ test('adding to the Catalog creates no Tracking and users track the same UUID in
   expect('progress' in shared).toBe(false);
   expect('queueOrder' in shared).toBe(false);
 
-  const first = collectEntry(shared, 100, '2026-01-01T00:00:00.000Z');
-  const second = collectEntry(shared, 200, '2026-01-02T00:00:00.000Z');
+  const first = trackEntry(shared, 100, '2026-01-01T00:00:00.000Z');
+  const second = trackEntry(shared, 200, '2026-01-02T00:00:00.000Z');
   expect(first.tracking).toEqual({
     entryId: shared.id,
     version: 0,
@@ -180,8 +229,8 @@ test('adding to the Catalog creates no Tracking and users track the same UUID in
   second.tracking.tags.push('anime');
   second.tracking.queueOrder = 500;
 
-  expect(collectionEntrySchema.safeParse(first).success).toBe(true);
-  expect(collectionEntrySchema.safeParse(second).success).toBe(true);
+  expect(libraryEntrySchema.safeParse(first).success).toBe(true);
+  expect(libraryEntrySchema.safeParse(second).success).toBe(true);
   expect(first.entry.id).toBe(shared.id);
   expect(second.entry.id).toBe(shared.id);
   expect(second.tracking).toMatchObject({
@@ -208,7 +257,7 @@ test('generalized statuses map #37 watching to in-progress without changing hist
     'dropped',
     'completed'
   ];
-  const base = collectEntry(catalogMovie(), 10, '2026-01-01T00:00:00.000Z').tracking;
+  const base = trackEntry(catalogMovie(), 10, '2026-01-01T00:00:00.000Z').tracking;
   for (const status of legacyStatuses) {
     expect(trackingSchema.safeParse({ ...base, status }).success).toBe(true);
   }
@@ -276,8 +325,8 @@ test('generalized statuses map #37 watching to in-progress without changing hist
   expect(deleted.tracking.updatedAt).toBe(legacy.updatedAt);
 });
 
-test('CollectionEntry status transitions preserve movie completion, rewatch resets and history', () => {
-  const item = collectEntry(catalogMovie({ runtime: 117 }), 1, '2026-01-01T00:00:00.000Z');
+test('LibraryEntry status transitions preserve movie completion, rewatch resets and history', () => {
+  const item = trackEntry(catalogMovie({ runtime: 117 }), 1, '2026-01-01T00:00:00.000Z');
   item.tracking.progress = { format: 'movie', minutes: 22 };
 
   changeStatus(item, 'in-progress', '2026-01-01');
@@ -299,7 +348,7 @@ test('CollectionEntry status transitions preserve movie completion, rewatch rese
     { started: '2026-01-05', finished: null }
   ]);
 
-  const unknownRuntime = collectEntry(
+  const unknownRuntime = trackEntry(
     catalogMovie({ id: '916102e9-21f4-4a49-a026-6a61bf6d0402', runtime: null }),
     2,
     '2026-01-01T00:00:00.000Z'
@@ -311,27 +360,27 @@ test('CollectionEntry status transitions preserve movie completion, rewatch rese
 });
 
 test('validates movie progress against authoritative runtime and rejects invalid or wrong-format payloads', () => {
-  const item = collectEntry(catalogMovie({ runtime: 81 }), 1, '2026-01-01T00:00:00.000Z');
-  const unknownRuntime = collectEntry(
+  const item = trackEntry(catalogMovie({ runtime: 81 }), 1, '2026-01-01T00:00:00.000Z');
+  const unknownRuntime = trackEntry(
     catalogMovie({ id: '916102e9-21f4-4a49-a026-6a61bf6d0402', runtime: null }),
     2,
     '2026-01-01T00:00:00.000Z'
   );
 
   expect(
-    collectionEntrySchema.safeParse({
+    libraryEntrySchema.safeParse({
       ...item,
       tracking: { ...item.tracking, progress: { format: 'movie', minutes: 81 } }
     }).success
   ).toBe(true);
   expect(
-    collectionEntrySchema.safeParse({
+    libraryEntrySchema.safeParse({
       ...item,
       tracking: { ...item.tracking, progress: { format: 'movie', minutes: 82 } }
     }).success
   ).toBe(false);
   expect(
-    collectionEntrySchema.safeParse({
+    libraryEntrySchema.safeParse({
       ...unknownRuntime,
       tracking: { ...unknownRuntime.tracking, progress: { format: 'movie', minutes: 500 } }
     }).success
@@ -339,7 +388,7 @@ test('validates movie progress against authoritative runtime and rejects invalid
 
   for (const rating of [null, 1, 5.5, 10]) {
     expect(
-      collectionEntrySchema.safeParse({
+      libraryEntrySchema.safeParse({
         ...item,
         tracking: { ...item.tracking, rating }
       }).success
@@ -368,25 +417,31 @@ test('validates movie progress against authoritative runtime and rejects invalid
     { extra: true }
   ]) {
     expect(
-      collectionEntrySchema.safeParse({
+      libraryEntrySchema.safeParse({
         ...item,
         tracking: { ...item.tracking, ...trackingOverrides }
       }).success
     ).toBe(false);
   }
 
-  const tvFixture = { format: 'tv', metadata: { episodes: 12 } };
-  expect(validateProgress({ format: 'movie', minutes: 10 }, tvFixture)).toBe(
+  expect(validateProgress({ format: 'movie', minutes: 10 }, anime)).toBe(
     'Progress format does not match Catalog entry format.'
   );
   expect(validateProgress({ format: 'tv', episodes: 3 }, item.entry)).toBe(
     'Progress format does not match Catalog entry format.'
   );
-  expect(validateProgress({ format: 'tv', episodes: 3 }, tvFixture)).not.toBeNull();
+  expect(validateProgress({ format: 'series', episodes: 3 }, anime)).not.toBeNull();
   expect(validateProgress({ format: 'movie', minutes: 82 }, item.entry)).toBe(
     'Progress exceeds runtime.'
   );
   expect(validateProgress({ format: 'movie', minutes: 81 }, item.entry)).toBeNull();
+  const upperId = item.entry.id.toUpperCase();
+  expect(
+    libraryEntrySchema.parse({
+      entry: { ...item.entry, id: upperId },
+      tracking: { ...item.tracking, entryId: upperId }
+    })
+  ).toEqual(item);
 
   expect(progressEquals({ format: 'movie', minutes: 20 }, { format: 'movie', minutes: 20 })).toBe(
     true
@@ -396,26 +451,167 @@ test('validates movie progress against authoritative runtime and rejects invalid
   );
 });
 
-test('one manual Queue handles mixed formats, active-only participation, filtering and overlapping classifications', () => {
-  type MixedEntry = QueueEntry & {
-    entry: { id: string; format: string; classifications: string[]; metadata?: unknown };
-    tracking: {
-      entryId: string;
-      deleted: boolean;
-      status: TrackingStatus;
-      queueOrder: number;
-      history: { started: string | null; finished: string | null }[];
-      progress: unknown;
-    };
-  };
+test('part progress uses strict per-format units and Catalog bounds only', () => {
+  const unknownRuntime = { ...episode, metadata: { parentId: season.id, number: 2 } };
+  const cases: [CatalogEntry, unknown, boolean][] = [
+    [episode, { format: 'episode', minutes: 24 }, true],
+    [episode, { format: 'episode', minutes: 25 }, false],
+    [episode, { format: 'episode', minutes: 3.5 }, false],
+    [episode, { format: 'movie', minutes: 12 }, false],
+    [unknownRuntime, { format: 'episode', minutes: 50 }, true],
+    [volume, { format: 'volume', pages: 80 }, true],
+    [volume, { format: 'volume', pages: 81 }, false],
+    [chapter, { format: 'chapter', pages: 26 }, false],
+    [chapter, { format: 'chapter', pages: -1 }, false],
+    [chapter, { format: 'chapter', pages: 4, minutes: 4 }, false],
+    [issue, { format: 'issue', pages: 100 }, true],
+    [issue, { format: 'issue', pages: 0.5 }, false],
+    [anime, { format: 'series', percentage: 0.5 }, true],
+    [anime, { format: 'series', percentage: -0.5 }, false],
+    [season, { format: 'season', percentage: 100 }, true],
+    [season, { format: 'season', percentage: 100.5 }, false],
+    [season, { format: 'season', pages: 4 }, false]
+  ];
 
-  const animeMovie: CollectionEntry = {
+  for (const [entry, progress, valid] of cases) {
+    expect(validateProgress(progress, entry) === null).toBe(valid);
+    const item = trackEntry(entry, 1);
+    expect(
+      libraryEntrySchema.safeParse({ ...item, tracking: { ...item.tracking, progress } }).success
+    ).toBe(valid);
+  }
+
+  expect(progressEquals({ format: 'episode', minutes: 24 }, { format: 'movie', minutes: 24 })).toBe(
+    false
+  );
+  expect(progressEquals({ format: 'chapter', pages: 4 }, { format: 'chapter', pages: 4 })).toBe(
+    true
+  );
+  expect(progressEquals({ format: 'chapter', pages: 4 }, { format: 'chapter', pages: 5 })).toBe(
+    false
+  );
+  expect(
+    progressEquals({ format: 'series', percentage: 30 }, { format: 'series', percentage: 31 })
+  ).toBe(false);
+});
+
+test('each part completes at its own known bound and restarting resets its progress', () => {
+  const cases: [CatalogEntry, Progress, Progress, Progress][] = [
+    [
+      anime,
+      { format: 'series', percentage: 0 },
+      { format: 'series', percentage: 10 },
+      { format: 'series', percentage: 100 }
+    ],
+    [
+      season,
+      { format: 'season', percentage: 0 },
+      { format: 'season', percentage: 25 },
+      { format: 'season', percentage: 100 }
+    ],
+    [
+      episode,
+      { format: 'episode', minutes: 0 },
+      { format: 'episode', minutes: 10 },
+      { format: 'episode', minutes: 24 }
+    ],
+    [
+      volume,
+      { format: 'volume', pages: 0 },
+      { format: 'volume', pages: 10 },
+      { format: 'volume', pages: 80 }
+    ],
+    [
+      chapter,
+      { format: 'chapter', pages: 0 },
+      { format: 'chapter', pages: 10 },
+      { format: 'chapter', pages: 25 }
+    ],
+    [
+      issue,
+      { format: 'issue', pages: 0 },
+      { format: 'issue', pages: 10 },
+      { format: 'issue', pages: 10 }
+    ]
+  ];
+
+  for (const [entry, initial, current, completed] of cases) {
+    const item = trackEntry(entry, 1);
+    expect(item.tracking.progress).toEqual(initial);
+    changeStatus(item, 'in-progress', '2026-02-01');
+    item.tracking.progress = current;
+    changeStatus(item, 'on-hold', '2026-02-02');
+    changeStatus(item, 'in-progress', '2026-02-03');
+    expect(item.tracking.progress).toEqual(current);
+    changeStatus(item, 'completed', '2026-02-04');
+    expect(item.tracking.status).toBe('completed');
+    expect(item.tracking.progress).toEqual(completed);
+    changeStatus(item, 'in-progress', '2026-02-05');
+    expect(item.tracking.progress).toEqual(initial);
+    expect(item.tracking.history).toEqual([
+      { started: '2026-02-01', finished: '2026-02-04' },
+      { started: '2026-02-05', finished: null }
+    ]);
+  }
+});
+
+test('Library groups an episode under its untracked series even when its season is untracked', () => {
+  const watched = trackEntry(episode, 1);
+  expect(groupLibrary([watched], [season, anime])).toEqual([{ root: anime, items: [watched] }]);
+  expect(groupLibrary([watched], [season])).toEqual([{ root: season, items: [watched] }]);
+});
+
+test('Library groups both hierarchies in input order without changing or duplicating Tracking', () => {
+  const watched = trackEntry(episode, 1);
+  const collected = trackEntry(chapter, 2);
+  const movie = trackEntry(catalogMovie(), 3);
+  const trackedSeason = trackEntry(season, 4);
+  const trackedVolume = trackEntry(volume, 5);
+  const trackedSeries = trackEntry(anime, 6);
+  const removed = trackEntry(issue, 7);
+
+  trackedSeason.tracking.status = 'on-hold';
+  trackedSeason.tracking.progress = { format: 'season', percentage: 42.5 };
+  trackedVolume.tracking.status = 'in-progress';
+  trackedVolume.tracking.progress = { format: 'volume', pages: 50 };
+  trackedSeries.tracking.rating = 9;
+  removed.tracking.deleted = true;
+
+  const parents = [trackedSeason, trackedVolume, trackedSeries];
+  const original = structuredClone(parents);
+  changeStatus(watched, 'completed', '2026-02-04');
+  changeStatus(collected, 'completed', '2026-02-04');
+  const groups = groupLibrary(
+    [watched, collected, movie, trackedSeason, collected, trackedVolume, trackedSeries, removed],
+    [comics, volume, chapter, anime, season, episode]
+  );
+  expect(groups).toEqual([
+    { root: anime, items: [watched, trackedSeason, trackedSeries] },
+    { root: comics, items: [collected, trackedVolume] },
+    { root: movie.entry, items: [movie] }
+  ]);
+  expect(groups[0].items[1]).toBe(trackedSeason);
+  expect(groups[1].items[1]).toBe(trackedVolume);
+  expect(parents).toEqual(original);
+});
+
+test('Library keeps standalone parts without inventing parents or following supplemental volumes', () => {
+  const watched = trackEntry(episode, 1);
+  const collected = trackEntry(chapter, 2);
+  expect(groupLibrary([watched, collected], [anime, volume])).toEqual([
+    { root: watched.entry, items: [watched] },
+    { root: collected.entry, items: [collected] }
+  ]);
+});
+
+test('one manual Queue handles mixed formats, active-only participation, filtering and overlapping classifications', () => {
+  const animeMovie: LibraryEntry = {
     entry: {
       ...catalogMovie({ id: '11111111-1111-4111-8111-111111111111' }),
       classifications: ['anime', 'award-winner']
     },
     tracking: {
-      ...collectEntry(
+      ...trackEntry(
         catalogMovie({ id: '11111111-1111-4111-8111-111111111111' }),
         10,
         '2026-01-01T00:00:00.000Z'
@@ -423,41 +619,14 @@ test('one manual Queue handles mixed formats, active-only participation, filteri
       status: 'queued'
     }
   };
-  const tvFixture: MixedEntry = {
-    entry: {
-      id: '22222222-2222-4222-8222-222222222222',
-      format: 'tv',
-      classifications: ['anime'],
-      metadata: { episodes: 26 }
-    },
-    tracking: {
-      entryId: '22222222-2222-4222-8222-222222222222',
-      deleted: false,
-      status: 'queued',
-      queueOrder: 20,
-      history: [],
-      progress: { format: 'tv', episodes: 0 }
-    }
-  };
-  const gameFixture: MixedEntry = {
-    entry: {
-      id: '33333333-3333-4333-8333-333333333333',
-      format: 'game',
-      classifications: []
-    },
-    tracking: {
-      entryId: '33333333-3333-4333-8333-333333333333',
-      deleted: false,
-      status: 'queued',
-      queueOrder: 30,
-      history: [],
-      progress: { format: 'game', hours: 0 }
-    }
-  };
-  const deletedQueued: CollectionEntry = {
+  const animeSeries = trackEntry(anime, 20, '2026-01-01T00:00:00.000Z');
+  animeSeries.tracking.status = 'queued';
+  const comicIssue = trackEntry(issue, 30, '2026-01-01T00:00:00.000Z');
+  comicIssue.tracking.status = 'queued';
+  const deletedQueued: LibraryEntry = {
     entry: catalogMovie({ id: '44444444-4444-4444-8444-444444444444' }),
     tracking: {
-      ...collectEntry(
+      ...trackEntry(
         catalogMovie({ id: '44444444-4444-4444-8444-444444444444' }),
         1,
         '2026-01-01T00:00:00.000Z'
@@ -466,36 +635,29 @@ test('one manual Queue handles mixed formats, active-only participation, filteri
       deleted: true
     }
   };
-  const backlogMovie: CollectionEntry = collectEntry(
+  const backlogMovie: LibraryEntry = trackEntry(
     catalogMovie({ id: '55555555-5555-4555-8555-555555555555' }),
     2,
     '2026-01-01T00:00:00.000Z'
   );
 
-  const combined: MixedEntry[] = [
-    gameFixture,
-    deletedQueued,
-    animeMovie,
-    backlogMovie,
-    tvFixture,
-    animeMovie
-  ];
+  const combined = [comicIssue, deletedQueued, animeMovie, backlogMovie, animeSeries, animeMovie];
 
   // Active, queued, deduplicated, single manual order across formats.
   const queue = selectQueue(combined);
   expect(queue.map((item) => item.entry.id)).toEqual([
     animeMovie.entry.id,
-    tvFixture.entry.id,
-    gameFixture.entry.id
+    animeSeries.entry.id,
+    comicIssue.entry.id
   ]);
 
   // Filtering by overlapping classifications neither duplicates entries nor resets positions.
-  const animeSlice = selectQueue([...queue, animeMovie, tvFixture], (item) =>
+  const animeSlice = selectQueue([...queue, animeMovie, animeSeries], (item) =>
     item.entry.classifications.includes('anime')
   );
   expect(animeSlice.map((item) => [item.entry.id, item.tracking.queueOrder])).toEqual([
     [animeMovie.entry.id, 10],
-    [tvFixture.entry.id, 20]
+    [animeSeries.entry.id, 20]
   ]);
   const moviesSlice = selectQueue(combined, (item) => item.entry.format === 'movie');
   expect(moviesSlice.map((item) => [item.entry.id, item.tracking.queueOrder])).toEqual([
@@ -503,7 +665,7 @@ test('one manual Queue handles mixed formats, active-only participation, filteri
   ]);
 
   // Reorder across formats using the shared Queue helpers.
-  const movedDown = reorderCollectionQueue(combined, animeMovie.entry.id, 1);
+  const movedDown = reorderLibraryQueue(combined, animeMovie.entry.id, 1);
   expect(movedDown).toHaveLength(1);
   expect(movedDown[0].entry.id).toBe(animeMovie.entry.id);
   expect(movedDown[0].tracking.queueOrder).toBe(25);
@@ -513,9 +675,9 @@ test('one manual Queue handles mixed formats, active-only participation, filteri
     item.entry.id === movedDown[0].entry.id ? movedDown[0] : item
   );
   expect(selectQueue(updated).map((item) => item.entry.id)).toEqual([
-    tvFixture.entry.id,
+    animeSeries.entry.id,
     animeMovie.entry.id,
-    gameFixture.entry.id
+    comicIssue.entry.id
   ]);
   expect(
     selectQueue(updated, (item) => item.entry.classifications.includes('anime')).map((item) => [
@@ -523,35 +685,27 @@ test('one manual Queue handles mixed formats, active-only participation, filteri
       item.tracking.queueOrder
     ])
   ).toEqual([
-    [tvFixture.entry.id, 20],
+    [animeSeries.entry.id, 20],
     [animeMovie.entry.id, 25]
   ]);
 
   // Non-queued and soft-deleted entries cannot be reordered and are untouched.
-  expect(reorderCollectionQueue(combined, deletedQueued.entry.id, 1)).toEqual([]);
-  expect(reorderCollectionQueue(combined, backlogMovie.entry.id, 1)).toEqual([]);
+  expect(reorderLibraryQueue(combined, deletedQueued.entry.id, 1)).toEqual([]);
+  expect(reorderLibraryQueue(combined, backlogMovie.entry.id, 1)).toEqual([]);
 
   // Tied queue orders rebalance across formats without touching non-queued or deleted entries.
-  const tied: MixedEntry[] = [
+  const tied = [
     { ...animeMovie, tracking: { ...animeMovie.tracking, queueOrder: 1 } },
-    { ...tvFixture, tracking: { ...tvFixture.tracking, queueOrder: 1 } },
-    { ...gameFixture, tracking: { ...gameFixture.tracking, queueOrder: 1 } },
+    { ...animeSeries, tracking: { ...animeSeries.tracking, queueOrder: 1 } },
+    { ...comicIssue, tracking: { ...comicIssue.tracking, queueOrder: 1 } },
     deletedQueued,
     backlogMovie
   ];
-  const rebalanced = reorderCollectionQueue(tied, animeMovie.entry.id, 1);
+  const rebalanced = reorderLibraryQueue(tied, animeMovie.entry.id, 1);
   expect(rebalanced.map((item) => item.entry.id)).toEqual([
-    tvFixture.entry.id,
+    animeSeries.entry.id,
     animeMovie.entry.id,
-    gameFixture.entry.id
+    comicIssue.entry.id
   ]);
   expect(rebalanced.map((item) => item.tracking.queueOrder)).toEqual([1024, 2048, 3072]);
-
-  // Non-movie fixtures share status/history transitions without movie progress assumptions.
-  const tvProgress = structuredClone(tvFixture.tracking.progress);
-  changeStatus(tvFixture, 'in-progress', '2026-02-01');
-  changeStatus(tvFixture, 'completed', '2026-02-02');
-  expect(tvFixture.tracking.status).toBe('completed');
-  expect(tvFixture.tracking.history).toEqual([{ started: '2026-02-01', finished: '2026-02-02' }]);
-  expect(tvFixture.tracking.progress).toEqual(tvProgress);
 });
