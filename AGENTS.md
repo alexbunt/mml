@@ -66,7 +66,9 @@ Do not break these invariants when modifying code:
 
 ## Agent skills
 
-`.agents/skills/` vendors the engineering and productivity skills from [mattpocock/skills at `0cf239c`](https://github.com/mattpocock/skills/tree/0cf239c83ccd814b53e8d526dd7bef0e9a49aca3). In omp, invoke them with `/skill:<name>` or read their instructions at `skill://<name>`.
+`.agents/skills/` includes the engineering and productivity skills from [mattpocock/skills at `0cf239c`](https://github.com/mattpocock/skills/tree/0cf239c83ccd814b53e8d526dd7bef0e9a49aca3). Users invoke them with `/skill:<name>`. When a vendored skill says “call the Skill tool,” use `read` on `skill://<name>` and follow the instructions in the current task.
+
+[Agent tooling guide](docs/agents/tooling.md): choosing a Matt Pocock workflow, using local Svelte MCP, or verifying auth and offline sync with the mml skills.
 
 ### Issue tracker
 

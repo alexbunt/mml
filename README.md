@@ -137,6 +137,10 @@ bun run start
 | `bun run db:generate`  | Generate Drizzle SQL migrations into `drizzle/`                              |
 | `bun run db:migrate`   | Apply `drizzle/` migrations to PostgreSQL                                    |
 
+## Agent tooling
+
+See the [agent tooling guide](docs/agents/tooling.md) for Matt Pocock workflows, Svelte and Better Auth guidance, offline-sync verification, and the local Svelte MCP setup.
+
 ## Tech Stack
 
 - **Frontend**: SvelteKit 3 (SPA), Svelte 5 runes, Tailwind CSS 4, Dexie (IndexedDB), Lucide icons
