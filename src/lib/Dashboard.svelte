@@ -1,7 +1,26 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { LibraryBig, ListOrdered, Heart, History, Plus, Search, Star, X, ChevronUp, ChevronDown,
-    LayoutGrid, List, CloudOff, RefreshCw, Download, LogOut, Film, Play, SlidersHorizontal } from '@lucide/svelte';
+  import {
+    LibraryBig,
+    ListOrdered,
+    Heart,
+    History,
+    Plus,
+    Search,
+    Star,
+    X,
+    ChevronUp,
+    ChevronDown,
+    LayoutGrid,
+    List,
+    CloudOff,
+    RefreshCw,
+    Download,
+    LogOut,
+    Film,
+    Play,
+    SlidersHorizontal
+  } from '@lucide/svelte';
   import { authClient, loginProvider, type Session } from './auth-client';
   import { Library } from './library.svelte';
   import Editor from './Editor.svelte';
@@ -11,7 +30,12 @@
   let { session, user }: { session: Session; user: NonNullable<Session['user']> } = $props();
   const library = new Library(untrack(() => user.id));
   onMount(() => library.start());
-  const tabs = [ ['Library', LibraryBig], ['Queue', ListOrdered], ['Favourites', Heart], ['History', History] ] as const;
+  const tabs = [
+    ['Library', LibraryBig],
+    ['Queue', ListOrdered],
+    ['Favourites', Heart],
+    ['History', History]
+  ] as const;
   let tab = $state('Library');
   let query = $state('');
   let priority = $state('');
@@ -26,26 +50,46 @@
   let accountError = $state('');
   let confirmSignOut = $state(false);
   let signingOut = $state(false);
-  const watching = $derived(library.movies.filter(m => m.status === 'watching'));
-  const queue = $derived(sortQueue(library.movies.filter(m => m.status === 'queued')));
-  const favourites = $derived(library.movies.filter(m => m.favourite));
-  const views = $derived(library.movies.flatMap(m => m.history.map(h => ({ m, day: h.finished || h.started, finished: !!h.finished })))
-    .sort((a,b) => (b.day ?? '').localeCompare(a.day ?? '')));
-  const allTags = $derived([...new Set(library.movies.flatMap(m => m.tags))].sort());
+  const watching = $derived(library.movies.filter((m) => m.status === 'watching'));
+  const queue = $derived(sortQueue(library.movies.filter((m) => m.status === 'queued')));
+  const favourites = $derived(library.movies.filter((m) => m.favourite));
+  const views = $derived(
+    library.movies
+      .flatMap((m) =>
+        m.history.map((h) => ({ m, day: h.finished || h.started, finished: !!h.finished }))
+      )
+      .sort((a, b) => (b.day ?? '').localeCompare(a.day ?? ''))
+  );
+  const allTags = $derived([...new Set(library.movies.flatMap((m) => m.tags))].sort());
   const filtered = $derived.by(() => {
-    const rows = (tab === 'Favourites' ? favourites : library.movies).filter(m =>
-      (!status || m.status === status) && (!priority || m.priority === priority) && (!tag || m.tags.includes(tag)) &&
-      m.title.toLowerCase().includes(query.trim().toLowerCase()));
-    if (sort === 'Title') rows.sort((a,b) => a.title.localeCompare(b.title));
-    if (sort === 'Rating') rows.sort((a,b) => (b.rating ?? 0) - (a.rating ?? 0));
-    if (sort === 'Priority') rows.sort((a,b) => Object.keys(priorities).indexOf(a.priority) - Object.keys(priorities).indexOf(b.priority));
+    const rows = (tab === 'Favourites' ? favourites : library.movies).filter(
+      (m) =>
+        (!status || m.status === status) &&
+        (!priority || m.priority === priority) &&
+        (!tag || m.tags.includes(tag)) &&
+        m.title.toLowerCase().includes(query.trim().toLowerCase())
+    );
+    if (sort === 'Title') rows.sort((a, b) => a.title.localeCompare(b.title));
+    if (sort === 'Rating') rows.sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
+    if (sort === 'Priority')
+      rows.sort(
+        (a, b) =>
+          Object.keys(priorities).indexOf(a.priority) - Object.keys(priorities).indexOf(b.priority)
+      );
     return rows;
   });
 
-  function reset() { query = priority = status = tag = ''; filters = false; }
+  function reset() {
+    query = priority = status = tag = '';
+    filters = false;
+  }
   async function act(action: Promise<unknown>) {
     message = '';
-    try { await action; } catch (e) { message = (e as Error).message; }
+    try {
+      await action;
+    } catch (e) {
+      message = (e as Error).message;
+    }
   }
   function move(movie: Movie, step: -1 | 1) {
     void act(library.moveQueue(movie.id, step));
@@ -68,11 +112,16 @@
       await library.destroy().catch(() => {});
       localStorage.removeItem('mml-session');
       location.replace('/');
-    } catch { accountError = 'Connect to the server to sign out.'; }
-    finally { signingOut = false; }
+    } catch {
+      accountError = 'Connect to the server to sign out.';
+    } finally {
+      signingOut = false;
+    }
   }
   function download() {
-    const url = URL.createObjectURL(new Blob([JSON.stringify(library.movies, null, 2)], {type:'application/json'}));
+    const url = URL.createObjectURL(
+      new Blob([JSON.stringify(library.movies, null, 2)], { type: 'application/json' })
+    );
     const link = document.createElement('a');
     link.href = url;
     link.download = 'mml-library.json';
@@ -83,60 +132,116 @@
 
 {#snippet poster(m: Movie)}
   <div class="poster">
-    {#if m.poster}<img src={m.poster} loading="lazy" alt=""/>
-    {:else}<Film size={26}/><strong>{m.title}</strong>{/if}
+    {#if m.poster}<img src={m.poster} loading="lazy" alt="" />
+    {:else}<Film size={26} /><strong>{m.title}</strong>{/if}
   </div>
 {/snippet}
 
-<header><div class="wrap between">
-  <div class="brand"><img src="/mark.svg" width="34" alt=""/>mml</div>
-  <nav aria-label="Library views">
-    {#each tabs as [name,Icon]}
-      <button class:active={tab === name} onclick={() => { tab = name; reset(); }}><Icon size={18}/>{name}</button>
-    {/each}
-  </nav>
-  <div class="line">
-    {#if library.offline}<span class="line"><CloudOff size={16}/>Offline</span>{/if}
-    {#if library.pending.length}<small>{library.pending.length} pending</small>{/if}
-    <button class="icon" aria-label="Sync library" onclick={() => library.sync()}><RefreshCw class={library.syncing ? 'animate-spin' : ''} size={17}/></button>
-    <button class="avatar" aria-label="Account settings" onclick={openAccount}>{user.name.slice(0,1).toUpperCase()}</button>
+<header>
+  <div class="wrap between">
+    <div class="brand"><img src="/mark.svg" width="34" alt="" />mml</div>
+    <nav aria-label="Library views">
+      {#each tabs as [name, Icon] (name)}
+        <button
+          class:active={tab === name}
+          onclick={() => {
+            tab = name;
+            reset();
+          }}
+        >
+          <Icon size={18} />{name}
+        </button>
+      {/each}
+    </nav>
+    <div class="line">
+      {#if library.offline}<span class="line"><CloudOff size={16} />Offline</span>{/if}
+      {#if library.pending.length}<small>{library.pending.length} pending</small>{/if}
+      <button class="icon" aria-label="Sync library" onclick={() => library.sync()}>
+        <RefreshCw class={library.syncing ? 'animate-spin' : ''} size={17} />
+      </button>
+      <button class="avatar" aria-label="Account settings" onclick={openAccount}>
+        {user.name.slice(0, 1).toUpperCase()}
+      </button>
+    </div>
   </div>
-</div></header>
+</header>
 <main class="wrap">
-  {#if message}<p role="alert" class="mb-4">{message} <button class="link" onclick={() => message = ''}>Dismiss</button></p>{/if}
-  {#if library.warning}<p role="alert" class="mb-4">{library.warning} <button class="link" onclick={() => library.sync()}>Retry sync</button></p>{/if}
+  {#if message}<p role="alert" class="mb-4">
+      {message} <button class="link" onclick={() => (message = '')}>Dismiss</button>
+    </p>{/if}
+  {#if library.warning}<p role="alert" class="mb-4">
+      {library.warning} <button class="link" onclick={() => library.sync()}>Retry sync</button>
+    </p>{/if}
   {#each library.pending as row (row.movie.id)}
     {#if row.conflict || row.error}
       <section class="notice">
         <strong>{row.movie.title}</strong> · {row.error || 'Edited on another device.'}
         {#if row.conflict}
-          <details><summary>Compare edits</summary><div class="grid grid-cols-2 gap-4">{#each [row.movie,row.conflict] as version,i}<div>{i ? 'Server' : 'This device'}<pre>{JSON.stringify(version,null,2)}</pre></div>{/each}</div></details>
-          <button class="link" onclick={() => act(library.save(row.movie, true))}>Keep local</button>
+          <details>
+            <summary>Compare edits</summary>
+            <div class="grid grid-cols-2 gap-4">
+              {#each [row.movie, row.conflict] as version, i (i)}<div>
+                  {i ? 'Server' : 'This device'}
+                  <pre>{JSON.stringify(version, null, 2)}</pre>
+                </div>{/each}
+            </div>
+          </details>
+          <button class="link" onclick={() => act(library.save(row.movie, true))}>
+            Keep local
+          </button>
         {/if}
-        <button class="link" onclick={() => act(library.discard(row))}>{row.conflict ? 'Use server' : 'Discard local edit'}</button>
+        <button class="link" onclick={() => act(library.discard(row))}>
+          {row.conflict ? 'Use server' : 'Discard local edit'}
+        </button>
       </section>
     {/if}
   {/each}
   <div class="between mb-7">
     <h1>{tab === 'Library' ? 'My library' : tab}</h1>
-    <button class="primary" onclick={() => editing = null}><Plus size={19}/>Add movie</button>
+    <button class="primary" onclick={() => (editing = null)}><Plus size={19} />Add movie</button>
   </div>
   {#if tab === 'Library' && !library.movies.length}
     <section class="empty">
       <h2>Start your library</h2>
       <p>Save movies for later, pick what to watch next and keep a record of every viewing.</p>
-      <button class="primary" onclick={() => editing = null}><Plus size={18}/>Add your first movie</button>
+      <button class="primary" onclick={() => (editing = null)}>
+        <Plus size={18} />Add your first movie
+      </button>
     </section>
   {:else if tab === 'History'}
-    {#each views as view}
-      <button class="row" onclick={() => editing = view.m}>{@render poster(view.m)}<strong>{view.m.title}</strong><span>{view.finished ? 'Watched' : 'Started'}</span><span>{view.day ?? 'Undated'}</span></button>
+    {#each views as view, i (`${view.m.id}-${i}`)}
+      <button class="row" onclick={() => (editing = view.m)}>
+        {@render poster(view.m)}<strong>{view.m.title}</strong><span>
+          {view.finished ? 'Watched' : 'Started'}
+        </span><span>{view.day ?? 'Undated'}</span>
+      </button>
     {:else}<p>Start watching a movie to record your first viewing.</p>{/each}
   {:else if tab === 'Queue'}
     {#each queue as m, i (m.id)}
-      <div class="row"><span>{i+1}</span><button class="grow min-w-0 justify-start!" onclick={() => editing = m}>{@render poster(m)}<strong>{m.title}</strong></button>
+      <div class="row">
+        <span>{i + 1}</span><button
+          class="grow min-w-0 justify-start!"
+          onclick={() => (editing = m)}
+        >
+          {@render poster(m)}<strong>{m.title}</strong>
+        </button>
         <span>{priorities[m.priority]}</span>
-        <button class="icon" aria-label={'Move ' + m.title + ' up'} disabled={i===0} onclick={() => move(m,-1)}><ChevronUp size={18}/></button>
-        <button class="icon" aria-label={'Move ' + m.title + ' down'} disabled={i===queue.length-1} onclick={() => move(m,1)}><ChevronDown size={18}/></button>
+        <button
+          class="icon"
+          aria-label={'Move ' + m.title + ' up'}
+          disabled={i === 0}
+          onclick={() => move(m, -1)}
+        >
+          <ChevronUp size={18} />
+        </button>
+        <button
+          class="icon"
+          aria-label={'Move ' + m.title + ' down'}
+          disabled={i === queue.length - 1}
+          onclick={() => move(m, 1)}
+        >
+          <ChevronDown size={18} />
+        </button>
       </div>
     {:else}<p>Set a movie’s status to Queued to plan what to watch next.</p>{/each}
   {:else}
@@ -144,37 +249,80 @@
       <h2 class="mb-4">Continue watching</h2>
       <div class="watching">
         {#each watching as m (m.id)}
-          <button onclick={() => editing = m}>
-            {@render poster(m)}<div class="min-w-0 grow"><h3 class="truncate">{m.title}</h3><p>{m.progress}{m.runtime ? ' / ' + m.runtime : ''} min</p>
-            {#if m.runtime}<progress value={m.progress} max={m.runtime}></progress>{/if}</div><Play size={19}/>
+          <button onclick={() => (editing = m)}>
+            {@render poster(m)}
+            <div class="min-w-0 grow">
+              <h3 class="truncate">{m.title}</h3>
+              <p>{m.progress}{m.runtime ? ' / ' + m.runtime : ''} min</p>
+              {#if m.runtime}<progress value={m.progress} max={m.runtime}></progress>{/if}
+            </div>
+            <Play size={19} />
           </button>
         {/each}
       </div>
     {/if}
     <div class="toolbar">
-      <label class="search"><Search size={17}/><input type="search" placeholder="Search library" aria-label="Search library" bind:value={query}/></label>
-      <button class="secondary" class:selected={filters || status || priority || tag} onclick={() => filters = !filters}><SlidersHorizontal size={16}/>Filters</button>
-      <select aria-label="Sort by" bind:value={sort}>{#each ['Recent','Rating','Priority','Title'] as key}<option>{key}</option>{/each}</select>
-      <button class="icon" aria-label={grid ? 'Show list' : 'Show grid'} onclick={() => grid = !grid}>{#if grid}<List size={20}/>{:else}<LayoutGrid size={19}/>{/if}</button>
+      <label class="search">
+        <Search size={17} /><input
+          type="search"
+          placeholder="Search library"
+          aria-label="Search library"
+          bind:value={query}
+        />
+      </label>
+      <button
+        class="secondary"
+        class:selected={filters || status || priority || tag}
+        onclick={() => (filters = !filters)}
+      >
+        <SlidersHorizontal size={16} />Filters
+      </button>
+      <select aria-label="Sort by" bind:value={sort}>
+        {#each ['Recent', 'Rating', 'Priority', 'Title'] as key (key)}<option>{key}</option>{/each}
+      </select>
+      <button
+        class="icon"
+        aria-label={grid ? 'Show list' : 'Show grid'}
+        onclick={() => (grid = !grid)}
+      >
+        {#if grid}<List size={20} />{:else}<LayoutGrid size={19} />{/if}
+      </button>
     </div>
     {#if filters}
       <div class="toolbar">
-        <select bind:value={status} aria-label="Filter by status"><option value="">All statuses</option>{#each Object.entries(statuses) as [id,text]}<option value={id}>{text}</option>{/each}</select>
-        <select bind:value={priority} aria-label="Filter by priority"><option value="">All priorities</option>{#each Object.entries(priorities) as [id,text]}<option value={id}>{text}</option>{/each}</select>
-        <select bind:value={tag} aria-label="Filter by tag"><option value="">All tags</option>{#each allTags as t}<option>{t}</option>{/each}</select>
+        <select bind:value={status} aria-label="Filter by status">
+          <option value="">
+            All statuses
+          </option>{#each Object.entries(statuses) as [id, text] (id)}<option value={id}>
+              {text}
+            </option>{/each}
+        </select>
+        <select bind:value={priority} aria-label="Filter by priority">
+          <option value="">
+            All priorities
+          </option>{#each Object.entries(priorities) as [id, text] (id)}<option value={id}>
+              {text}
+            </option>{/each}
+        </select>
+        <select bind:value={tag} aria-label="Filter by tag">
+          <option value="">All tags</option>{#each allTags as t (t)}<option>{t}</option>{/each}
+        </select>
         <button class="link" onclick={reset}>Reset</button>
       </div>
     {/if}
     <p class="mb-4">{filtered.length} {filtered.length === 1 ? 'movie' : 'movies'}</p>
     <section class:cards={grid}>
       {#each filtered as m (m.id)}
-        <button class:row={!grid} class:card={grid} onclick={() => editing = m}>
+        <button class:row={!grid} class:card={grid} onclick={() => (editing = m)}>
           {@render poster(m)}
-          <div class="grow min-w-0"><h3 class="truncate">{m.title}</h3><p>{m.year ? m.year + ' · ' : ''}{statuses[m.status]}</p></div>
+          <div class="grow min-w-0">
+            <h3 class="truncate">{m.title}</h3>
+            <p>{m.year ? m.year + ' · ' : ''}{statuses[m.status]}</p>
+          </div>
           {#if m.favourite || m.rating}
             <div class="marks">
-              {#if m.favourite}<Heart size={15} fill="var(--red)" color="var(--red)"/>{/if}
-              {#if m.rating}<Star size={14} color="#f9e2af" fill="#f9e2af"/>{m.rating}{/if}
+              {#if m.favourite}<Heart size={15} fill="var(--red)" color="var(--red)" />{/if}
+              {#if m.rating}<Star size={14} color="#f9e2af" fill="#f9e2af" />{m.rating}{/if}
             </div>
           {/if}
         </button>
@@ -182,75 +330,313 @@
     </section>
   {/if}
 </main>
-{#if editing !== undefined}<Editor {library} initial={editing} close={() => editing = undefined}/>{/if}
-<dialog bind:this={account} onclose={() => { accountError = ''; confirmSignOut = false; }} aria-label="Account settings">
-  <div class="between mb-4"><h2>{user.name}</h2><button class="icon" onclick={() => account.close()} aria-label="Close"><X size={20}/></button></div>
+{#if editing !== undefined}<Editor
+    {library}
+    initial={editing}
+    close={() => (editing = undefined)}
+  />{/if}
+<dialog
+  bind:this={account}
+  onclose={() => {
+    accountError = '';
+    confirmSignOut = false;
+  }}
+  aria-label="Account settings"
+>
+  <div class="between mb-4">
+    <h2>{user.name}</h2>
+    <button class="icon" onclick={() => account.close()} aria-label="Close"><X size={20} /></button>
+  </div>
   <p>{user.email}</p>
   {#if confirmSignOut}
-    <p class="mt-4">You have {library.pending.length} unsynced local {library.pending.length === 1 ? 'edit' : 'edits'}. Signing out removes this device’s local copy.</p>
+    <p class="mt-4">
+      You have {library.pending.length} unsynced local {library.pending.length === 1
+        ? 'edit'
+        : 'edits'}. Signing out removes this device’s local copy.
+    </p>
     <div class="line my-6">
-      <button class="secondary" disabled={signingOut} onclick={() => confirmSignOut = false}>Cancel</button>
-      <button class="danger" disabled={signingOut} onclick={() => signOut(true)}>Sign out anyway</button>
+      <button class="secondary" disabled={signingOut} onclick={() => (confirmSignOut = false)}>
+        Cancel
+      </button>
+      <button class="danger" disabled={signingOut} onclick={() => signOut(true)}>
+        Sign out anyway
+      </button>
     </div>
   {:else}
-    {#each session.providers as provider}
-      <button class="secondary mt-4 w-full" disabled={session.linked.includes(provider.id)} onclick={() => loginProvider(provider.id,true).catch(e => accountError = e.message)}>{provider.name} · {session.linked.includes(provider.id) ? 'Linked' : 'Link account'}</button>
+    {#each session.providers as provider (provider.id)}
+      <button
+        class="secondary mt-4 w-full"
+        disabled={session.linked.includes(provider.id)}
+        onclick={() => loginProvider(provider.id, true).catch((e) => (accountError = e.message))}
+      >
+        {provider.name} · {session.linked.includes(provider.id) ? 'Linked' : 'Link account'}
+      </button>
     {/each}
-    <div class="between my-6"><button class="secondary" onclick={download}><Download size={16}/>Export JSON</button><button class="link" disabled={signingOut} onclick={() => signOut()}><LogOut size={16}/>Sign out</button></div>
+    <div class="between my-6">
+      <button class="secondary" onclick={download}><Download size={16} />Export JSON</button><button
+        class="link"
+        disabled={signingOut}
+        onclick={() => signOut()}
+      >
+        <LogOut size={16} />Sign out
+      </button>
+    </div>
   {/if}
   {#if accountError}<p role="alert">{accountError}</p>{/if}
   <small>This product uses the TMDB API but is not endorsed or certified by TMDB.</small>
 </dialog>
 
 <style>
-  .wrap { width:min(1160px,92%); margin:auto; }
-  header { border-bottom:1px solid var(--line); background:var(--base); }
-  header .wrap { min-height:76px; }
-  nav { display:flex; gap:5px; }
-  nav button { padding:11px 16px; color:var(--muted); }
-  nav button:hover,.active,.selected { color:var(--accent); background:#b4befe16; }
-  .avatar { width:36px; height:36px; border-radius:50%; color:var(--panel); background:#cba6f7; }
-  main.wrap { padding:44px 0 100px; }
-  .empty { border-radius:18px; padding:clamp(28px,6vw,90px); background:linear-gradient(90deg,#21213ef7 0%,#21213ecc 35%,transparent 85%),url('/night.svg') right 49% / 81% auto no-repeat,#21213e; }
-  .empty p { margin:12px 0 28px; max-width:320px; color:var(--text); font-size:16px; }
-  .empty h2 { font-size:30px; }
-  .toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:20px; }
-  .toolbar select { width:auto; }
-  .search { position:relative; margin-right:auto; width:min(380px,100%); }
-  .search :global(svg) { position:absolute; top:13px; left:14px; color:var(--muted); }
-  .search input { padding-left:42px; }
-  .cards { display:grid; gap:30px 20px; grid-template-columns:repeat(auto-fill,minmax(165px,1fr)); }
-  .card { display:block; text-align:left; min-width:0; position:relative; }
-  .poster { width:100%; aspect-ratio:2/3; flex-shrink:0; display:flex; flex-direction:column; gap:12px; align-items:center; justify-content:center; color:#e3e6ff; background:linear-gradient(#18182577,#18182599),url('/night.svg') center/cover; overflow:hidden; border-radius:10px; }
-  .poster img { width:100%; height:100%; object-fit:cover; }
-  .poster strong { text-align:center; font:800 19px/1.2 var(--display); padding:0 10%; overflow-wrap:anywhere; }
-  .card:hover .poster { outline:2px solid var(--accent); }
-  .card h3 { margin:12px 0 4px; }
-  button p,.row span { font-weight:400; font-size:13px; color:var(--muted); }
-  .marks { display:flex; gap:6px; align-items:center; }
-  .card .marks { position:absolute; top:8px; right:8px; background:#11111be8; border-radius:6px; padding:4px 7px; font-size:12px; }
-  .row,.watching button { display:flex; align-items:center; gap:16px; text-align:left; width:100%; padding:12px; border-bottom:1px solid var(--line); }
-  .row .poster,.watching .poster { width:46px; border-radius:5px; }
-  .row .poster strong,.watching .poster strong { display:none; }
-  .row strong { flex:1; text-align:left; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .watching { display:flex; overflow:auto; gap:16px; margin-bottom:36px; }
-  .watching button { flex:0 0 min(340px,92%); min-width:0; padding:16px; background:var(--base); }
-  .watching p { margin-top:5px; }
-  progress { appearance:none; display:block; width:100%; height:5px; margin-top:8px; border:0; border-radius:4px; overflow:hidden; background:#45475a; }
-  progress::-webkit-progress-bar { background:#45475a; }
-  progress::-webkit-progress-value { background:var(--accent); }
-  progress::-moz-progress-bar { background:var(--accent); }
-  button.row:hover,.watching button:hover { background:var(--surface); }
-  .notice { border:1px solid #fab387; padding:16px; margin-bottom:20px; border-radius:10px; }
-  pre { font-size:12px; overflow:auto; }
-  @media(max-width:820px) {
-    nav { position:fixed; z-index:2; inset:auto 0 0; padding:10px 4px calc(10px + env(safe-area-inset-bottom)); background:var(--base); border-top:1px solid var(--line); }
-    nav button { flex:1; flex-direction:column; padding:6px 0; font-size:12px; gap:4px; }
-    .search { width:100%; }
-    .cards { grid-template-columns:repeat(auto-fill,minmax(140px,1fr)); gap:22px 14px; }
-    .row { gap:8px; padding:10px 2px; }
-    .empty { background-size:cover; }
-    h1 { font-size:26px; }
-    main.wrap { padding-top:26px; }
+  .wrap {
+    width: min(1160px, 92%);
+    margin: auto;
+  }
+  header {
+    border-bottom: 1px solid var(--line);
+    background: var(--base);
+  }
+  header .wrap {
+    min-height: 76px;
+  }
+  nav {
+    display: flex;
+    gap: 5px;
+  }
+  nav button {
+    padding: 11px 16px;
+    color: var(--muted);
+  }
+  nav button:hover,
+  .active,
+  .selected {
+    color: var(--accent);
+    background: #b4befe16;
+  }
+  .avatar {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    color: var(--panel);
+    background: #cba6f7;
+  }
+  main.wrap {
+    padding: 44px 0 100px;
+  }
+  .empty {
+    border-radius: 18px;
+    padding: clamp(28px, 6vw, 90px);
+    background:
+      linear-gradient(90deg, #21213ef7 0%, #21213ecc 35%, transparent 85%),
+      url('/night.svg') right 49% / 81% auto no-repeat,
+      #21213e;
+  }
+  .empty p {
+    margin: 12px 0 28px;
+    max-width: 320px;
+    color: var(--text);
+    font-size: 16px;
+  }
+  .empty h2 {
+    font-size: 30px;
+  }
+  .toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 20px;
+  }
+  .toolbar select {
+    width: auto;
+  }
+  .search {
+    position: relative;
+    margin-right: auto;
+    width: min(380px, 100%);
+  }
+  .search :global(svg) {
+    position: absolute;
+    top: 13px;
+    left: 14px;
+    color: var(--muted);
+  }
+  .search input {
+    padding-left: 42px;
+  }
+  .cards {
+    display: grid;
+    gap: 30px 20px;
+    grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
+  }
+  .card {
+    display: block;
+    text-align: left;
+    min-width: 0;
+    position: relative;
+  }
+  .poster {
+    width: 100%;
+    aspect-ratio: 2/3;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    align-items: center;
+    justify-content: center;
+    color: #e3e6ff;
+    background:
+      linear-gradient(#18182577, #18182599),
+      url('/night.svg') center/cover;
+    overflow: hidden;
+    border-radius: 10px;
+  }
+  .poster img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .poster strong {
+    text-align: center;
+    font: 800 19px/1.2 var(--display);
+    padding: 0 10%;
+    overflow-wrap: anywhere;
+  }
+  .card:hover .poster {
+    outline: 2px solid var(--accent);
+  }
+  .card h3 {
+    margin: 12px 0 4px;
+  }
+  button p,
+  .row span {
+    font-weight: 400;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .marks {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .card .marks {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    background: #11111be8;
+    border-radius: 6px;
+    padding: 4px 7px;
+    font-size: 12px;
+  }
+  .row,
+  .watching button {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    text-align: left;
+    width: 100%;
+    padding: 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .row .poster,
+  .watching .poster {
+    width: 46px;
+    border-radius: 5px;
+  }
+  .row .poster strong,
+  .watching .poster strong {
+    display: none;
+  }
+  .row strong {
+    flex: 1;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .watching {
+    display: flex;
+    overflow: auto;
+    gap: 16px;
+    margin-bottom: 36px;
+  }
+  .watching button {
+    flex: 0 0 min(340px, 92%);
+    min-width: 0;
+    padding: 16px;
+    background: var(--base);
+  }
+  .watching p {
+    margin-top: 5px;
+  }
+  progress {
+    appearance: none;
+    display: block;
+    width: 100%;
+    height: 5px;
+    margin-top: 8px;
+    border: 0;
+    border-radius: 4px;
+    overflow: hidden;
+    background: #45475a;
+  }
+  progress::-webkit-progress-bar {
+    background: #45475a;
+  }
+  progress::-webkit-progress-value {
+    background: var(--accent);
+  }
+  progress::-moz-progress-bar {
+    background: var(--accent);
+  }
+  button.row:hover,
+  .watching button:hover {
+    background: var(--surface);
+  }
+  .notice {
+    border: 1px solid #fab387;
+    padding: 16px;
+    margin-bottom: 20px;
+    border-radius: 10px;
+  }
+  pre {
+    font-size: 12px;
+    overflow: auto;
+  }
+  @media (max-width: 820px) {
+    nav {
+      position: fixed;
+      z-index: 2;
+      inset: auto 0 0;
+      padding: 10px 4px calc(10px + env(safe-area-inset-bottom));
+      background: var(--base);
+      border-top: 1px solid var(--line);
+    }
+    nav button {
+      flex: 1;
+      flex-direction: column;
+      padding: 6px 0;
+      font-size: 12px;
+      gap: 4px;
+    }
+    .search {
+      width: 100%;
+    }
+    .cards {
+      grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+      gap: 22px 14px;
+    }
+    .row {
+      gap: 8px;
+      padding: 10px 2px;
+    }
+    .empty {
+      background-size: cover;
+    }
+    h1 {
+      font-size: 26px;
+    }
+    main.wrap {
+      padding-top: 26px;
+    }
   }
 </style>

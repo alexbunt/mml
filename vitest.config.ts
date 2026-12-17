@@ -8,7 +8,8 @@ const virtualEnvPrivate: Plugin = {
     if (id === '$app/env/private') return '\0$app/env/private';
   },
   load(id) {
-    if (id === '\0$app/env/private') return 'export const TMDB_TOKEN = process.env.TMDB_TOKEN ?? "";';
+    if (id === '\0$app/env/private')
+      return 'export const TMDB_TOKEN = process.env.TMDB_TOKEN ?? "";';
   }
 };
 

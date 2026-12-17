@@ -1,0 +1,156 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  quality:
+    name: Lint, format, typecheck, unit tests & build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Check formatting
+        run: bun run format:check
+
+      - name: Run ESLint
+        run: bun run lint
+
+      - name: Typecheck app and service worker
+        run: bun run check
+
+      - name: Run unit tests
+        run: bun test
+
+      - name: Build production bundle
+        run: bun run build
+
+  migrations:
+    name: Drizzle schema & migration drift check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Validate Drizzle migration journal
+        run: bunx drizzle-kit check
+
+      - name: Verify no ungenerated schema changes
+        run: |
+          bun run db:generate
+          if [ -n "$(git status --porcelain drizzle/)" ]; then
+            echo "Drizzle schema changed without a generated migration. Run 'bun run db:generate' and commit drizzle/."
+            git status --short drizzle/
+            exit 1
+          fi
+
+  integration:
+    name: API integration tests (PostgreSQL 17)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: mml
+          POSTGRES_USER: mml
+          POSTGRES_PASSWORD: mml
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U mml -d mml"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      DATABASE_URL: postgres://mml:mml@127.0.0.1:5432/mml
+      BETTER_AUTH_URL: http://localhost:5173
+      ORIGIN: http://localhost:5173
+      PORT: '5173'
+      MML_INTEGRATION: 'true'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Apply database migrations
+        run: bun run db:migrate
+
+      - name: Build production bundle
+        run: bun run build
+
+      - name: Run integration tests against live server
+        run: |
+          export BETTER_AUTH_SECRET="$(openssl rand -hex 32)"
+          bun ./build &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do
+            if curl -fsS http://localhost:5173/ >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://localhost:5173/ >/dev/null
+          bun test
+
+  docker:
+    name: Docker build & image scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build Docker image
+        run: docker build -t mml:ci .
+
+      - name: Scan image with Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: mml:ci
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH

@@ -17,16 +17,22 @@ function flag(name: string, fallback: boolean) {
 const password = flag('AUTH_PASSWORD_ENABLED', true);
 const registration = flag('AUTH_REGISTRATION_ENABLED', true);
 const github = { clientId: env.GITHUB_CLIENT_ID!, clientSecret: env.GITHUB_CLIENT_SECRET! };
-const oidc = { clientId: env.OIDC_CLIENT_ID!, clientSecret: env.OIDC_CLIENT_SECRET!, issuer: env.OIDC_ISSUER! };
+const oidc = {
+  clientId: env.OIDC_CLIENT_ID!,
+  clientSecret: env.OIDC_CLIENT_SECRET!,
+  issuer: env.OIDC_ISSUER!
+};
 function configured(name: string, config: Record<string, string>) {
   const values = Object.values(config);
-  if (!building && values.some(Boolean) && !values.every(Boolean)) throw new Error('Incomplete ' + name + ' configuration');
+  if (!building && values.some(Boolean) && !values.every(Boolean))
+    throw new Error('Incomplete ' + name + ' configuration');
   return values.every(Boolean);
 }
 const useGithub = configured('GitHub', github);
 const useOidc = configured('OIDC', oidc);
 export const options = {
-  password, registration,
+  password,
+  registration,
   providers: [
     ...(useGithub ? [{ id: 'github', name: 'GitHub' }] : []),
     ...(useOidc ? [{ id: 'oidc', name: 'OpenID Connect' }] : [])
@@ -34,8 +40,11 @@ export const options = {
 };
 if (!building) {
   if (!env.BETTER_AUTH_URL || (env.BETTER_AUTH_SECRET?.trim().length ?? 0) < 32)
-    throw new Error('Set BETTER_AUTH_URL and a random BETTER_AUTH_SECRET of at least 32 characters.');
-  if (!password && !options.providers.length) throw new Error('Enable at least one sign-in method.');
+    throw new Error(
+      'Set BETTER_AUTH_URL and a random BETTER_AUTH_SECRET of at least 32 characters.'
+    );
+  if (!password && !options.providers.length)
+    throw new Error('Enable at least one sign-in method.');
 }
 
 export const auth = betterAuth({
@@ -44,12 +53,26 @@ export const auth = betterAuth({
   secret: building ? crypto.randomUUID() : env.BETTER_AUTH_SECRET,
   database: drizzleAdapter(db, { provider: 'pg', schema }),
   emailAndPassword: { enabled: password, disableSignUp: !registration },
-  account: { accountLinking: { enabled: true, disableImplicitLinking: true }, encryptOAuthTokens: true },
+  account: {
+    accountLinking: { enabled: true, disableImplicitLinking: true },
+    encryptOAuthTokens: true
+  },
   socialProviders: useGithub ? { github: { ...github, disableSignUp: !registration } } : {},
-  plugins: useOidc ? [genericOAuth({ config: [{
-    providerId: 'oidc', ...oidc,
-    discoveryUrl: oidc.issuer.replace(/\/$/, '') + '/.well-known/openid-configuration',
-    requireIdTokenVerification: true, scopes: ['openid', 'email', 'profile'],
-    disableProviderLogout: true, disableSignUp: !registration
-  }] })] : []
+  plugins: useOidc
+    ? [
+        genericOAuth({
+          config: [
+            {
+              providerId: 'oidc',
+              ...oidc,
+              discoveryUrl: oidc.issuer.replace(/\/$/, '') + '/.well-known/openid-configuration',
+              requireIdTokenVerification: true,
+              scopes: ['openid', 'email', 'profile'],
+              disableProviderLogout: true,
+              disableSignUp: !registration
+            }
+          ]
+        })
+      ]
+    : []
 });

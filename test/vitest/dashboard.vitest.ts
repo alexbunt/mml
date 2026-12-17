@@ -54,7 +54,9 @@ function makeSession(userId: string, overrides: Partial<Session> = {}): Session 
 }
 
 function getCardTitles(container: HTMLElement): string[] {
-  return Array.from(container.querySelectorAll('main section h3')).map(el => el.textContent?.trim() ?? '');
+  return Array.from(container.querySelectorAll('main section h3')).map(
+    (el) => el.textContent?.trim() ?? ''
+  );
 }
 
 describe('Dashboard.svelte', () => {
@@ -76,7 +78,7 @@ describe('Dashboard.svelte', () => {
   afterEach(async () => {
     cleanup();
     // Allow any pending microtasks from unmount/sync to settle before deleting IndexedDBs.
-    await new Promise(r => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 20));
     while (dbNames.length) {
       await Dexie.delete(dbNames.pop()!).catch(() => undefined);
     }
@@ -165,11 +167,15 @@ describe('Dashboard.svelte', () => {
     expect(screen.getByText('2 movies')).toBeTruthy();
     expect(getCardTitles(container)).toEqual(['Alien', 'Blade Runner']);
 
-    await fireEvent.change(screen.getByLabelText('Filter by priority'), { target: { value: 'urgent' } });
+    await fireEvent.change(screen.getByLabelText('Filter by priority'), {
+      target: { value: 'urgent' }
+    });
     expect(screen.getByText('1 movie')).toBeTruthy();
     expect(getCardTitles(container)).toEqual(['Alien']);
 
-    await fireEvent.change(screen.getByLabelText('Filter by status'), { target: { value: 'completed' } });
+    await fireEvent.change(screen.getByLabelText('Filter by status'), {
+      target: { value: 'completed' }
+    });
     expect(screen.getByText('0 movies')).toBeTruthy();
     expect(screen.getByText('No matching movies.')).toBeTruthy();
 
@@ -226,9 +232,11 @@ describe('Dashboard.svelte', () => {
     const rows = Array.from(container.querySelectorAll('main button.row'));
     expect(rows).toHaveLength(4);
     expect(
-      rows.map(r => {
+      rows.map((r) => {
         const title = r.querySelector(':scope > strong')?.textContent?.trim();
-        const spans = Array.from(r.querySelectorAll(':scope > span')).map(s => s.textContent?.trim());
+        const spans = Array.from(r.querySelectorAll(':scope > span')).map((s) =>
+          s.textContent?.trim()
+        );
         return [title, ...spans];
       })
     ).toEqual([
@@ -240,11 +248,26 @@ describe('Dashboard.svelte', () => {
   });
 
   it('reorders movies in Queue tab and persists updated queueOrder', async () => {
-    const first = makeMovie({ title: 'Dune', status: 'queued', queueOrder: 1024, priority: 'high' });
-    const second = makeMovie({ title: 'Moon', status: 'queued', queueOrder: 2048, priority: 'normal' });
-    const third = makeMovie({ title: 'Solaris', status: 'queued', queueOrder: 3072, priority: 'low' });
+    const first = makeMovie({
+      title: 'Dune',
+      status: 'queued',
+      queueOrder: 1024,
+      priority: 'high'
+    });
+    const second = makeMovie({
+      title: 'Moon',
+      status: 'queued',
+      queueOrder: 2048,
+      priority: 'normal'
+    });
+    const third = makeMovie({
+      title: 'Solaris',
+      status: 'queued',
+      queueOrder: 3072,
+      priority: 'low'
+    });
 
-    const serverMovies = new Map([first, second, third].map(m => [m.id, m]));
+    const serverMovies = new Map([first, second, third].map((m) => [m.id, m]));
     const putBodies: Movie[] = [];
     const userId = `queue-${crypto.randomUUID()}`;
     dbNames.push('mml-' + userId);
@@ -266,11 +289,17 @@ describe('Dashboard.svelte', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Queue' }));
     const queueTitles = () =>
-      Array.from(container.querySelectorAll('main .row button > strong')).map(el => el.textContent?.trim());
+      Array.from(container.querySelectorAll('main .row button > strong')).map((el) =>
+        el.textContent?.trim()
+      );
 
     expect(queueTitles()).toEqual(['Dune', 'Moon', 'Solaris']);
-    expect((screen.getByRole('button', { name: 'Move Dune up' }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole('button', { name: 'Move Solaris down' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(
+      (screen.getByRole('button', { name: 'Move Dune up' }) as HTMLButtonElement).disabled
+    ).toBe(true);
+    expect(
+      (screen.getByRole('button', { name: 'Move Solaris down' }) as HTMLButtonElement).disabled
+    ).toBe(true);
 
     // Move Dune down -> should move between Moon (2048) and Solaris (3072) at queueOrder 2560.
     await fireEvent.click(screen.getByRole('button', { name: 'Move Dune down' }));
@@ -311,7 +340,9 @@ describe('Dashboard.svelte', () => {
     await fireEvent.click(within(dialog).getByRole('button', { name: /Sign out/i }));
 
     expect(
-      within(dialog).getByText(/You have 1 unsynced local edit\. Signing out removes this device’s local copy\./i)
+      within(dialog).getByText(
+        /You have 1 unsynced local edit\. Signing out removes this device’s local copy\./i
+      )
     ).toBeTruthy();
     expect(signOutMock).not.toHaveBeenCalled();
 
@@ -341,7 +372,7 @@ describe('+page.svelte offline session cache & recovery', () => {
 
   afterEach(async () => {
     cleanup();
-    await new Promise(r => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 20));
     while (dbNames.length) {
       await Dexie.delete(dbNames.pop()!).catch(() => undefined);
     }
@@ -355,7 +386,7 @@ describe('+page.svelte offline session cache & recovery', () => {
     const cached = makeSession(userId);
     localStorage.setItem('mml-session', JSON.stringify(cached));
 
-    fetchSpy.mockImplementation(async input => {
+    fetchSpy.mockImplementation(async (input) => {
       if (String(input) === '/api/session') throw new TypeError('Network unreachable');
       return Response.json([]);
     });
@@ -382,7 +413,7 @@ describe('+page.svelte offline session cache & recovery', () => {
     dbNames.push('mml-' + userId);
     const freshSession = makeSession(userId);
 
-    fetchSpy.mockImplementation(async input => {
+    fetchSpy.mockImplementation(async (input) => {
       if (String(input) === '/api/session') return Response.json(freshSession);
       return Response.json([]);
     });
@@ -395,17 +426,26 @@ describe('+page.svelte offline session cache & recovery', () => {
 
   it.each([
     ['missing user.id', JSON.stringify({ user: { name: 'Alice' }, providers: [], linked: [] })],
-    ['non-array providers', JSON.stringify({ user: { id: 'u1', name: 'Alice' }, providers: 'github', linked: [] })],
-    ['non-array linked', JSON.stringify({ user: { id: 'u1', name: 'Alice' }, providers: [], linked: null })],
+    [
+      'non-array providers',
+      JSON.stringify({ user: { id: 'u1', name: 'Alice' }, providers: 'github', linked: [] })
+    ],
+    [
+      'non-array linked',
+      JSON.stringify({ user: { id: 'u1', name: 'Alice' }, providers: [], linked: null })
+    ],
     ['primitive JSON', JSON.stringify('hello')]
-  ])('clears invalid cached session shape (%s) and shows offline sign-in message', async (_label, raw) => {
-    localStorage.setItem('mml-session', raw);
-    fetchSpy.mockResolvedValueOnce(new Response('Service Unavailable', { status: 503 }));
+  ])(
+    'clears invalid cached session shape (%s) and shows offline sign-in message',
+    async (_label, raw) => {
+      localStorage.setItem('mml-session', raw);
+      fetchSpy.mockResolvedValueOnce(new Response('Service Unavailable', { status: 503 }));
 
-    render(Page);
+      render(Page);
 
-    const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toBe('Connect to the server to sign in.');
-    expect(localStorage.getItem('mml-session')).toBeNull();
-  });
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toBe('Connect to the server to sign in.');
+      expect(localStorage.getItem('mml-session')).toBeNull();
+    }
+  );
 });

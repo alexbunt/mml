@@ -6,35 +6,46 @@ const day = z.iso.date().nullable();
 
 export const posterPattern = /^https:\/\/image\.tmdb\.org\/t\/p\/w500\/[\w-]+\.[\w-]+$/;
 
-export const movieSchema = z.strictObject({
-	id: z.uuid(),
-	version: z.int32().nonnegative(),
-	deleted: z.boolean(),
-	title: z.string().trim().min(1).max(500),
-	year: z.int().min(1800).max(9999).nullable(),
-	tmdbId: z.int32().positive().nullable(),
-	poster: z.string().regex(posterPattern).nullable(),
-	overview: z.string().max(20000),
-	runtime: z.int32().positive().nullable(),
-	status: statusSchema,
-	priority: prioritySchema,
-	rating: z.number().min(1).max(10).multipleOf(0.5).nullable(),
-	favourite: z.boolean(),
-	notes: z.string().max(20000),
-	tags: z.array(z.string().trim().min(1).max(80)).max(100),
-	progress: z.int32().nonnegative(),
-	queueOrder: z.number(),
-	history: z.array(z.strictObject({ started: day, finished: day }).refine(
-		({ started, finished }) => !started || !finished || started <= finished,
-		'Finish date must not precede start date.'
-	)).max(1000),
-	updatedAt: z.iso.datetime()
-}).refine(
-	({ runtime, progress }) => runtime === null || progress <= runtime,
-	{ path: ['progress'], message: 'Progress exceeds runtime.' }
-);
+export const movieSchema = z
+  .strictObject({
+    id: z.uuid(),
+    version: z.int32().nonnegative(),
+    deleted: z.boolean(),
+    title: z.string().trim().min(1).max(500),
+    year: z.int().min(1800).max(9999).nullable(),
+    tmdbId: z.int32().positive().nullable(),
+    poster: z.string().regex(posterPattern).nullable(),
+    overview: z.string().max(20000),
+    runtime: z.int32().positive().nullable(),
+    status: statusSchema,
+    priority: prioritySchema,
+    rating: z.number().min(1).max(10).multipleOf(0.5).nullable(),
+    favourite: z.boolean(),
+    notes: z.string().max(20000),
+    tags: z.array(z.string().trim().min(1).max(80)).max(100),
+    progress: z.int32().nonnegative(),
+    queueOrder: z.number(),
+    history: z
+      .array(
+        z
+          .strictObject({ started: day, finished: day })
+          .refine(
+            ({ started, finished }) => !started || !finished || started <= finished,
+            'Finish date must not precede start date.'
+          )
+      )
+      .max(1000),
+    updatedAt: z.iso.datetime()
+  })
+  .refine(({ runtime, progress }) => runtime === null || progress <= runtime, {
+    path: ['progress'],
+    message: 'Progress exceeds runtime.'
+  });
 
 export type Movie = z.infer<typeof movieSchema>;
-export type Candidate = Pick<Movie, 'title' | 'year' | 'tmdbId' | 'poster' | 'overview' | 'runtime'>;
+export type Candidate = Pick<
+  Movie,
+  'title' | 'year' | 'tmdbId' | 'poster' | 'overview' | 'runtime'
+>;
 export type Status = z.infer<typeof statusSchema>;
 export type Priority = z.infer<typeof prioritySchema>;

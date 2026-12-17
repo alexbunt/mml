@@ -3,7 +3,9 @@ import { expect, test } from '@playwright/test';
 import { addManualMovie, signUp, uniqueUser, waitForSynced } from './helpers';
 
 test.describe('Library CRUD, tracking, queue, filtering & export', () => {
-  test('tracks a movie from Backlog to Watching, Watched, History, and Rewatch', async ({ page }) => {
+  test('tracks a movie from Backlog to Watching, Watched, History, and Rewatch', async ({
+    page
+  }) => {
     const user = uniqueUser('lib-tracking');
     await signUp(page, user);
 
@@ -46,7 +48,10 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await expect(page.getByRole('heading', { name: 'Continue watching' })).toBeHidden();
 
     // Appears in History tab as Watched.
-    await page.getByRole('navigation', { name: 'Library views' }).getByRole('button', { name: 'History' }).click();
+    await page
+      .getByRole('navigation', { name: 'Library views' })
+      .getByRole('button', { name: 'History' })
+      .click();
     const historyRows = page.locator('main > button.row');
     await expect(historyRows).toHaveCount(1);
     await expect(historyRows.first()).toContainText('Inception');
@@ -70,11 +75,18 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await expect(page.locator('main')).toContainText('Started');
     await expect(page.locator('main')).toContainText('Watched');
 
-    await page.getByRole('navigation', { name: 'Library views' }).getByRole('button', { name: 'Library' }).click();
-    await expect(page.locator('.watching button', { hasText: 'Inception' })).toContainText('0 / 148 min');
+    await page
+      .getByRole('navigation', { name: 'Library views' })
+      .getByRole('button', { name: 'Library' })
+      .click();
+    await expect(page.locator('.watching button', { hasText: 'Inception' })).toContainText(
+      '0 / 148 min'
+    );
   });
 
-  test('supports search, filters, sorting, grid/list toggle, and Favourites tab', async ({ page }) => {
+  test('supports search, filters, sorting, grid/list toggle, and Favourites tab', async ({
+    page
+  }) => {
     const user = uniqueUser('lib-filters');
     await signUp(page, user);
 
@@ -163,7 +175,10 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await expect(page.locator('section.cards button.card')).toHaveCount(3);
 
     // Favourites tab.
-    await page.getByRole('navigation', { name: 'Library views' }).getByRole('button', { name: 'Favourites' }).click();
+    await page
+      .getByRole('navigation', { name: 'Library views' })
+      .getByRole('button', { name: 'Favourites' })
+      .click();
     await expect(page.getByText('1 movie')).toBeVisible();
     await expect.poll(cardTitles).toEqual(['Alpha Drift']);
   });
@@ -227,8 +242,8 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
       favourite: boolean;
     }>;
     expect(parsed).toHaveLength(2);
-    expect(parsed.map(m => m.title).sort()).toEqual(['Export One', 'Export Two']);
-    expect(parsed.find(m => m.title === 'Export Two')?.favourite).toBe(true);
+    expect(parsed.map((m) => m.title).sort()).toEqual(['Export One', 'Export Two']);
+    expect(parsed.find((m) => m.title === 'Export Two')?.favourite).toBe(true);
   });
 
   test('soft-deletes a movie via confirmation dialog and stays deleted after reload', async ({

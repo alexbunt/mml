@@ -16,9 +16,9 @@ test.describe('Auth & session lifecycle', () => {
 
     await expect
       .poll(() =>
-        page.evaluate(async id => {
+        page.evaluate(async (id) => {
           const dbs = await indexedDB.databases();
-          return dbs.some(db => db.name === 'mml-' + id);
+          return dbs.some((db) => db.name === 'mml-' + id);
         }, userId!)
       )
       .toBe(true);
@@ -42,9 +42,9 @@ test.describe('Auth & session lifecycle', () => {
     expect(await getSessionUserId(page)).toBeNull();
     await expect
       .poll(() =>
-        page.evaluate(async id => {
+        page.evaluate(async (id) => {
           const dbs = await indexedDB.databases();
-          return dbs.some(db => db.name === 'mml-' + id);
+          return dbs.some((db) => db.name === 'mml-' + id);
         }, userId!)
       )
       .toBe(false);
@@ -76,13 +76,17 @@ test.describe('Auth & session lifecycle', () => {
     await expect(accountDialog.getByRole('button', { name: 'Sign out anyway' })).toBeVisible();
 
     await accountDialog.getByRole('button', { name: 'Cancel' }).click();
-    await expect(accountDialog.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
+    await expect(
+      accountDialog.getByRole('button', { name: 'Sign out', exact: true })
+    ).toBeVisible();
     await accountDialog.getByRole('button', { name: 'Close' }).click();
     await expect(accountDialog).toBeHidden();
 
     // User remains signed in with the local movie intact.
     await expect(page.getByRole('heading', { name: 'My library' })).toBeVisible();
-    await expect(page.locator('main section button', { hasText: 'Unsynced Guard Movie' })).toBeVisible();
+    await expect(
+      page.locator('main section button', { hasText: 'Unsynced Guard Movie' })
+    ).toBeVisible();
 
     await context.setOffline(false);
   });

@@ -48,7 +48,12 @@ describe('changeStatus edge cases', () => {
   });
 
   it('completing when runtime is null preserves existing progress', () => {
-    const movie = makeMovie({ status: 'watching', runtime: null, progress: 42, history: [{ started: '2026-04-09', finished: null }] });
+    const movie = makeMovie({
+      status: 'watching',
+      runtime: null,
+      progress: 42,
+      history: [{ started: '2026-04-09', finished: null }]
+    });
     changeStatus(movie, 'completed', '2026-04-10');
 
     expect(movie.status).toBe('completed');
@@ -89,14 +94,23 @@ describe('movieSchema validation', () => {
     expect(movieSchema.safeParse(withExtra).success).toBe(false);
 
     const withHistoryExtra = makeMovie({
-      history: [{ started: '2026-01-01', finished: '2026-01-02', extra: true } as unknown as { started: string; finished: string }]
+      history: [
+        { started: '2026-01-01', finished: '2026-01-02', extra: true } as unknown as {
+          started: string;
+          finished: string;
+        }
+      ]
     });
     expect(movieSchema.safeParse(withHistoryExtra).success).toBe(false);
   });
 
   it('validates poster URLs strictly against TMDB w500 pattern', () => {
     expect(movieSchema.safeParse(makeMovie({ poster: null })).success).toBe(true);
-    expect(movieSchema.safeParse(makeMovie({ poster: 'https://image.tmdb.org/t/p/w500/abc_123-XYZ.png' })).success).toBe(true);
+    expect(
+      movieSchema.safeParse(
+        makeMovie({ poster: 'https://image.tmdb.org/t/p/w500/abc_123-XYZ.png' })
+      ).success
+    ).toBe(true);
 
     const invalidPosters = [
       'http://image.tmdb.org/t/p/w500/abc.jpg',
@@ -131,7 +145,10 @@ describe('movieSchema validation', () => {
     expect(movieSchema.safeParse(makeMovie({ tags: ['   '] })).success).toBe(false);
     expect(movieSchema.safeParse(makeMovie({ tags: ['a'.repeat(81)] })).success).toBe(false);
     expect(movieSchema.safeParse(makeMovie({ tags: ['a'.repeat(80)] })).success).toBe(true);
-    expect(movieSchema.safeParse(makeMovie({ tags: Array.from({ length: 101 }, (_, i) => `tag-${i}`) })).success).toBe(false);
+    expect(
+      movieSchema.safeParse(makeMovie({ tags: Array.from({ length: 101 }, (_, i) => `tag-${i}`) }))
+        .success
+    ).toBe(false);
   });
 
   it('rejects non-positive or non-integer tmdbId', () => {
@@ -186,7 +203,9 @@ describe('server search handlers & TMDB error handling', () => {
       })
     );
 
-    const res = await searchMovies({ url: new URL('http://localhost/api/search?q=Blade%20Runner') } as RequestEvent);
+    const res = await searchMovies({
+      url: new URL('http://localhost/api/search?q=Blade%20Runner')
+    } as RequestEvent);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual([
       {

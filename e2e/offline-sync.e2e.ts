@@ -55,8 +55,12 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     await expect(page.getByRole('heading', { name: 'My library' })).toBeVisible();
     await expect(page.locator('header').getByText('Offline')).toBeVisible();
     await expect(page.locator('header').getByText('3 pending')).toBeVisible();
-    await expect(page.locator('section.cards button.card', { hasText: 'Created Offline' })).toBeVisible();
-    await expect(page.locator('section.cards button.card', { hasText: 'Online Base' })).toBeVisible();
+    await expect(
+      page.locator('section.cards button.card', { hasText: 'Created Offline' })
+    ).toBeVisible();
+    await expect(
+      page.locator('section.cards button.card', { hasText: 'Online Base' })
+    ).toBeVisible();
     await expect(
       page.locator('section.cards button.card', { hasText: 'Delete While Offline' })
     ).toHaveCount(0);
@@ -79,7 +83,9 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
         secondPage.locator('section.cards button.card', { hasText: 'Delete While Offline' })
       ).toHaveCount(0);
 
-      const syncedBase = secondPage.locator('section.cards button.card', { hasText: 'Online Base' });
+      const syncedBase = secondPage.locator('section.cards button.card', {
+        hasText: 'Online Base'
+      });
       await expect(syncedBase).toBeVisible();
       await syncedBase.click();
       const secondDialog = secondPage.getByRole('dialog', { name: 'Edit movie' });
@@ -207,10 +213,10 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
       runtime: 138
     };
 
-    await page.route('https://image.tmdb.org/**', route =>
+    await page.route('https://image.tmdb.org/**', (route) =>
       route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG })
     );
-    await page.route(/\/api\/search(\/|\?|$)/, async route => {
+    await page.route(/\/api\/search(\/|\?|$)/, async (route) => {
       const url = new URL(route.request().url());
       if (url.pathname === '/api/search/603') {
         await route.fulfill({ json: matrix });
@@ -250,7 +256,7 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     await expect(addDialog).toBeHidden();
 
     // Simulate sync outage while deleting and re-adding the same TMDB movie.
-    await page.route('**/api/movies', route => route.abort('failed'));
+    await page.route('**/api/movies', (route) => route.abort('failed'));
 
     await page.locator('section.cards button.card', { hasText: 'The Matrix' }).click();
     const editDialog = page.getByRole('dialog', { name: 'Edit movie' });
@@ -270,7 +276,7 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
 
     // Restore /api/movies and capture PUT ordering and statuses to verify delete-before-insert.
     const putOutcomes: Array<{ deleted: boolean; status: number }> = [];
-    page.on('response', res => {
+    page.on('response', (res) => {
       if (new URL(res.url()).pathname === '/api/movies' && res.request().method() === 'PUT') {
         const body = res.request().postDataJSON() as { deleted: boolean };
         putOutcomes.push({ deleted: body.deleted, status: res.status() });
@@ -286,9 +292,13 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
       { deleted: false, status: 200 }
     ]);
     await expect(page.locator('section.notice')).toHaveCount(0);
-    await expect(page.locator('section.cards button.card', { hasText: 'The Matrix' })).toBeVisible();
+    await expect(
+      page.locator('section.cards button.card', { hasText: 'The Matrix' })
+    ).toBeVisible();
 
     await page.reload();
-    await expect(page.locator('section.cards button.card', { hasText: 'The Matrix' })).toBeVisible();
+    await expect(
+      page.locator('section.cards button.card', { hasText: 'The Matrix' })
+    ).toBeVisible();
   });
 });

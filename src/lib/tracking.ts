@@ -1,15 +1,32 @@
 import type { Movie, Candidate, Status } from './movie';
 
 export const statuses = {
-  backlog: 'Backlog', queued: 'Queued', watching: 'Watching', 'on-hold': 'On hold',
-  dropped: 'Dropped', completed: 'Watched'
+  backlog: 'Backlog',
+  queued: 'Queued',
+  watching: 'Watching',
+  'on-hold': 'On hold',
+  dropped: 'Dropped',
+  completed: 'Watched'
 };
 export const priorities = { urgent: 'Urgent', high: 'High', normal: 'Normal', low: 'Low' };
 
 export function newMovie(data: Candidate, order: number): Movie {
-  return { ...data, id: crypto.randomUUID(), version: 0, status: 'backlog', deleted: false,
-    priority: 'normal', progress: 0, favourite: false, rating: null, notes: '', tags: [],
-    queueOrder: order, history: [], updatedAt: new Date().toISOString() };
+  return {
+    ...data,
+    id: crypto.randomUUID(),
+    version: 0,
+    status: 'backlog',
+    deleted: false,
+    priority: 'normal',
+    progress: 0,
+    favourite: false,
+    rating: null,
+    notes: '',
+    tags: [],
+    queueOrder: order,
+    history: [],
+    updatedAt: new Date().toISOString()
+  };
 }
 
 export function changeStatus(movie: Movie, status: Status, today: string) {
@@ -48,9 +65,10 @@ export function reorderQueue(queue: Movie[], index: number, step: -1 | 1): Movie
   const adjacent = queue[target].queueOrder;
   const other = queue[index + 2 * step]?.queueOrder;
   const next = queuePosition(queue, index, step);
-  const fits = step > 0
-    ? next > adjacent && (other === undefined || next < other)
-    : next < adjacent && (other === undefined || next > other);
+  const fits =
+    step > 0
+      ? next > adjacent && (other === undefined || next < other)
+      : next < adjacent && (other === undefined || next > other);
   if (fits) return [{ ...queue[index], queueOrder: next }];
   const reordered = [...queue];
   [reordered[index], reordered[target]] = [reordered[target], reordered[index]];
@@ -60,6 +78,12 @@ export function reorderQueue(queue: Movie[], index: number, step: -1 | 1): Movie
   });
 }
 
-export function comparePending(a: Pick<Movie, 'deleted' | 'updatedAt'>, b: Pick<Movie, 'deleted' | 'updatedAt'>) {
-  return Number(b.deleted) - Number(a.deleted) || (a.updatedAt > b.updatedAt ? 1 : a.updatedAt < b.updatedAt ? -1 : 0);
+export function comparePending(
+  a: Pick<Movie, 'deleted' | 'updatedAt'>,
+  b: Pick<Movie, 'deleted' | 'updatedAt'>
+) {
+  return (
+    Number(b.deleted) - Number(a.deleted) ||
+    (a.updatedAt > b.updatedAt ? 1 : a.updatedAt < b.updatedAt ? -1 : 0)
+  );
 }

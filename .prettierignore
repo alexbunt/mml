@@ -1,0 +1,8 @@
+.devenv/
+.direnv/
+.svelte-kit/
+build/
+drizzle/
+node_modules/
+bun.lock
+devenv.lock

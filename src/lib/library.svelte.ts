@@ -2,16 +2,26 @@ import Dexie, { liveQuery, type Table } from 'dexie';
 import type { Movie } from './movie';
 import { comparePending, reorderQueue, sortQueue } from './tracking';
 
-export type Row = { movie: Movie; base?: Movie; pending?: string; conflict?: Movie; error?: string };
+export type Row = {
+  movie: Movie;
+  base?: Movie;
+  pending?: string;
+  conflict?: Movie;
+  error?: string;
+};
 
 export class Library {
   private db: Dexie;
   private table: Table<Row, string>;
   private owner: string;
   rows = $state.raw<Row[]>([]);
-  movies = $derived(this.rows.filter(r => !r.movie.deleted).map(r => r.movie)
-    .sort((a, b) => (b.updatedAt > a.updatedAt ? 1 : b.updatedAt < a.updatedAt ? -1 : 0)));
-  pending = $derived(this.rows.filter(r => r.pending));
+  movies = $derived(
+    this.rows
+      .filter((r) => !r.movie.deleted)
+      .map((r) => r.movie)
+      .sort((a, b) => (b.updatedAt > a.updatedAt ? 1 : b.updatedAt < a.updatedAt ? -1 : 0))
+  );
+  pending = $derived(this.rows.filter((r) => r.pending));
   syncing = $state(false);
   offline = $state(!navigator.onLine);
   warning = $state('');
@@ -29,8 +39,8 @@ export class Library {
 
   start() {
     const sub = liveQuery(() => this.table.toArray()).subscribe({
-      next: rows => this.rows = rows,
-      error: () => this.warning = 'Cannot open local library. Allow browser storage and reload.'
+      next: (rows) => (this.rows = rows),
+      error: () => (this.warning = 'Cannot open local library. Allow browser storage and reload.')
     });
     const refresh = () => void this.sync();
     window.addEventListener('online', refresh);
@@ -56,9 +66,15 @@ export class Library {
   }
 
   async request(path: string, init?: RequestInit) {
-    const res = await fetch('/api/' + path, { ...init, signal: AbortSignal.timeout(15000), headers: {
-      'X-MML-User': this.owner, Accept: 'application/json', ...init?.headers
-    } });
+    const res = await fetch('/api/' + path, {
+      ...init,
+      signal: AbortSignal.timeout(15000),
+      headers: {
+        'X-MML-User': this.owner,
+        Accept: 'application/json',
+        ...init?.headers
+      }
+    });
     if (res.status === 401) {
       localStorage.removeItem('mml-session');
       location.reload();
@@ -91,10 +107,12 @@ export class Library {
     const updatedAt = new Date().toISOString();
     let changed = false;
     await this.db.transaction('rw', this.table, async () => {
-      const rows = await this.table.filter(r => !r.movie.deleted && r.movie.status === 'queued').toArray();
-      const byId = new Map(rows.map(r => [r.movie.id, r]));
-      const queue = sortQueue(rows.map(r => r.movie));
-      const index = queue.findIndex(m => m.id === id);
+      const rows = await this.table
+        .filter((r) => !r.movie.deleted && r.movie.status === 'queued')
+        .toArray();
+      const byId = new Map(rows.map((r) => [r.movie.id, r]));
+      const queue = sortQueue(rows.map((r) => r.movie));
+      const index = queue.findIndex((m) => m.id === id);
       if (index === -1) return;
       const updates = reorderQueue(queue, index, step);
       for (const next of updates) {
@@ -129,9 +147,11 @@ export class Library {
   }
 
   private async push(row: Row) {
-    const res = await this.request('movies', { method: 'PUT',
+    const res = await this.request('movies', {
+      method: 'PUT',
       headers: { 'Content-Type': 'application/json', 'Idempotency-Key': row.pending! },
-      body: JSON.stringify(row.movie) });
+      body: JSON.stringify(row.movie)
+    });
     const result = await res.json().catch(() => null);
     await this.db.transaction('rw', this.table, async () => {
       const current = await this.table.get(row.movie.id);
@@ -139,7 +159,12 @@ export class Library {
       if (res.ok && result) {
         // A local edit made during the request still needs its own upload.
         if (row.pending === current.pending) await this.table.put({ movie: result });
-        else await this.table.put({ ...current, base: result, movie: { ...current.movie, version: result.version } });
+        else
+          await this.table.put({
+            ...current,
+            base: result,
+            movie: { ...current.movie, version: result.version }
+          });
       } else if (res.status === 409 && result) {
         await this.table.put({ ...current, conflict: result });
       } else if (res.status === 400 || res.status === 404 || res.status === 422) {
@@ -151,8 +176,14 @@ export class Library {
 
   async sync() {
     this.offline = !navigator.onLine;
-    if (this.offline) { clearTimeout(this.reconnect); return; }
-    if (this.syncing) { this.again = true; return; }
+    if (this.offline) {
+      clearTimeout(this.reconnect);
+      return;
+    }
+    if (this.syncing) {
+      this.again = true;
+      return;
+    }
     this.syncing = true;
     clearTimeout(this.reconnect);
     this.warning = '';
@@ -161,19 +192,26 @@ export class Library {
       await navigator.locks.request('mml-sync-' + this.owner, async () => {
         do {
           this.again = false;
-          const dirty = await this.table.filter(r => !!r.pending && !r.conflict && !r.error).toArray();
+          const dirty = await this.table
+            .filter((r) => !!r.pending && !r.conflict && !r.error)
+            .toArray();
           // Push soft-deletes first so offline delete + re-add of the same TMDB movie won't hit 422.
           dirty.sort((a, b) => comparePending(a.movie, b.movie));
           for (const row of dirty) await this.push(row);
         } while (this.again);
-        const res = await this.request('movies', this.etag ? { headers: { 'If-None-Match': this.etag } } : undefined);
+        const res = await this.request(
+          'movies',
+          this.etag ? { headers: { 'If-None-Match': this.etag } } : undefined
+        );
         if (res.status !== 304) {
           if (!res.ok) throw new Error('Could not load movies.');
           const remote: Movie[] = await res.json();
           await this.db.transaction('rw', this.table, async () => {
-            const local = await this.table.bulkGet(remote.map(m => m.id));
-            const changes = remote.filter((m, i) => !local[i]?.pending && m.version !== local[i]?.movie.version);
-            if (changes.length) await this.table.bulkPut(changes.map(movie => ({ movie })));
+            const local = await this.table.bulkGet(remote.map((m) => m.id));
+            const changes = remote.filter(
+              (m, i) => !local[i]?.pending && m.version !== local[i]?.movie.version
+            );
+            if (changes.length) await this.table.bulkPut(changes.map((movie) => ({ movie })));
           });
           this.etag = res.headers.get('etag') ?? '';
         }

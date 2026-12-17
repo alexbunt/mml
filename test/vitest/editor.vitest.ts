@@ -22,7 +22,14 @@ function makeMovie(overrides: Partial<Movie> = {}): Movie {
   };
 }
 
-function makeLibrary(overrides: Partial<{ offline: boolean; movies: Movie[]; request: Library['request']; save: Library['save'] }> = {}) {
+function makeLibrary(
+  overrides: Partial<{
+    offline: boolean;
+    movies: Movie[];
+    request: Library['request'];
+    save: Library['save'];
+  }> = {}
+) {
   const request = vi.fn<Library['request']>();
   const save = vi.fn<Library['save']>().mockResolvedValue(undefined);
   const library = {
@@ -32,7 +39,11 @@ function makeLibrary(overrides: Partial<{ offline: boolean; movies: Movie[]; req
     save,
     ...overrides
   } as unknown as Library;
-  return { library, request: library.request as ReturnType<typeof vi.fn>, save: library.save as ReturnType<typeof vi.fn> };
+  return {
+    library,
+    request: library.request as ReturnType<typeof vi.fn>,
+    save: library.save as ReturnType<typeof vi.fn>
+  };
 }
 
 describe('Editor.svelte', () => {
@@ -110,7 +121,9 @@ describe('Editor.svelte', () => {
     render(Editor, { library, initial, close });
 
     const tagsInput = screen.getByLabelText('Tags') as HTMLInputElement;
-    await fireEvent.input(tagsInput, { target: { value: '  sci-fi , noir, sci-fi , , classic  ' } });
+    await fireEvent.input(tagsInput, {
+      target: { value: '  sci-fi , noir, sci-fi , , classic  ' }
+    });
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
     await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
@@ -132,7 +145,10 @@ describe('Editor.svelte', () => {
     await fireEvent.input(progressInput, { target: { value: '95' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
-    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Progress exceeds runtime.');
+    expect(await screen.findByRole('alert')).toHaveProperty(
+      'textContent',
+      'Progress exceeds runtime.'
+    );
     expect(save).not.toHaveBeenCalled();
 
     // Fix progress, then set finish date before start date.
@@ -143,7 +159,10 @@ describe('Editor.svelte', () => {
     await fireEvent.change(finishedInput, { target: { value: '2026-05-01' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
-    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Finish date must not precede start date.');
+    expect(await screen.findByRole('alert')).toHaveProperty(
+      'textContent',
+      'Finish date must not precede start date.'
+    );
     expect(save).not.toHaveBeenCalled();
   });
 
@@ -203,8 +222,22 @@ describe('Editor.svelte', () => {
   it('marks duplicates as "In library" and loads editor form when selecting a new TMDB result', async () => {
     const existingMovie = makeMovie({ title: 'Alien', tmdbId: 348 });
     const searchResults: Candidate[] = [
-      { title: 'Alien', year: 1979, tmdbId: 348, poster: null, overview: 'Classic.', runtime: null },
-      { title: 'Aliens', year: 1986, tmdbId: 679, poster: null, overview: 'This time it is war.', runtime: null }
+      {
+        title: 'Alien',
+        year: 1979,
+        tmdbId: 348,
+        poster: null,
+        overview: 'Classic.',
+        runtime: null
+      },
+      {
+        title: 'Aliens',
+        year: 1986,
+        tmdbId: 679,
+        poster: null,
+        overview: 'This time it is war.',
+        runtime: null
+      }
     ];
     const detailCandidate: Candidate = {
       title: 'Aliens',
@@ -226,7 +259,9 @@ describe('Editor.svelte', () => {
     await fireEvent.input(screen.getByLabelText('Movie title'), { target: { value: 'Alien' } });
     await fireEvent.click(screen.getByRole('button', { name: /Search/i }));
 
-    const dupBtn = (await screen.findByRole('button', { name: /Alien 1979 In library/i })) as HTMLButtonElement;
+    const dupBtn = (await screen.findByRole('button', {
+      name: /Alien 1979 In library/i
+    })) as HTMLButtonElement;
     const newBtn = screen.getByRole('button', { name: /Aliens 1986/i }) as HTMLButtonElement;
     expect(dupBtn.disabled).toBe(true);
     expect(newBtn.disabled).toBe(false);
@@ -253,7 +288,9 @@ describe('Editor.svelte', () => {
     render(Editor, { library, initial, close });
 
     await fireEvent.click(screen.getByRole('button', { name: 'Remove movie' }));
-    expect(screen.getByText('Remove Solaris and its viewing history from your library?')).toBeTruthy();
+    expect(
+      screen.getByText('Remove Solaris and its viewing history from your library?')
+    ).toBeTruthy();
 
     // Cancel returns to the edit form without saving.
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));

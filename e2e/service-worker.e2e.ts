@@ -1,5 +1,11 @@
 import { expect, test } from '@playwright/test';
-import { addManualMovie, signUp, uniqueUser, waitForServiceWorkerReady, waitForSynced } from './helpers';
+import {
+  addManualMovie,
+  signUp,
+  uniqueUser,
+  waitForServiceWorkerReady,
+  waitForSynced
+} from './helpers';
 
 test.describe('Service Worker caching invariant', () => {
   test('caches app shell under mml-shell-*, serves / offline, and never caches /api/*', async ({
@@ -7,7 +13,7 @@ test.describe('Service Worker caching invariant', () => {
     context
   }) => {
     const apiCacheHeaders = new Map<string, string | null>();
-    page.on('response', response => {
+    page.on('response', (response) => {
       const path = new URL(response.url()).pathname;
       if (path === '/api/session' || path === '/api/movies') {
         apiCacheHeaders.set(path, response.headers()['cache-control'] ?? null);
@@ -32,21 +38,21 @@ test.describe('Service Worker caching invariant', () => {
       for (const key of keys) {
         const cache = await caches.open(key);
         const requests = await cache.keys();
-        entries[key] = requests.map(req => new URL(req.url).pathname);
+        entries[key] = requests.map((req) => new URL(req.url).pathname);
       }
       return { keys, entries };
     });
 
-    const shellKey = cacheAudit.keys.find(key => key.startsWith('mml-shell-'));
+    const shellKey = cacheAudit.keys.find((key) => key.startsWith('mml-shell-'));
     expect(shellKey).toBeTruthy();
 
     const shellPaths = cacheAudit.entries[shellKey!];
     expect(shellPaths).toContain('/');
-    expect(shellPaths.some(path => path.startsWith('/_app/immutable/'))).toBe(true);
+    expect(shellPaths.some((path) => path.startsWith('/_app/immutable/'))).toBe(true);
     expect(shellPaths).toContain('/mark.svg');
 
     const allCachedPaths = Object.values(cacheAudit.entries).flat();
-    expect(allCachedPaths.filter(path => path.startsWith('/api/'))).toEqual([]);
+    expect(allCachedPaths.filter((path) => path.startsWith('/api/'))).toEqual([]);
 
     // Offline reload must serve / from Service Worker cache while /api/* fails (not cached).
     await context.setOffline(true);

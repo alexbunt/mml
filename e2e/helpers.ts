@@ -71,7 +71,7 @@ export async function getPendingRowCount(page: Page): Promise<number> {
     if (!userId) return 0;
     const dbName = 'mml-' + userId;
     const dbs = await indexedDB.databases();
-    if (!dbs.some(db => db.name === dbName)) return 0;
+    if (!dbs.some((db) => db.name === dbName)) return 0;
     return await new Promise<number>((resolve, reject) => {
       const req = indexedDB.open(dbName);
       req.onerror = () => reject(req.error);
@@ -91,7 +91,7 @@ export async function getPendingRowCount(page: Page): Promise<number> {
         all.onsuccess = () => {
           const rows = all.result as Array<{ pending?: string }>;
           db.close();
-          resolve(rows.filter(r => Boolean(r.pending)).length);
+          resolve(rows.filter((r) => Boolean(r.pending)).length);
         };
       };
     });
@@ -100,9 +100,9 @@ export async function getPendingRowCount(page: Page): Promise<number> {
 
 export async function waitForSynced(page: Page) {
   await expect(page.locator('header small', { hasText: 'pending' })).toBeHidden();
-  await expect(
-    page.getByRole('button', { name: 'Sync library' }).locator('svg')
-  ).not.toHaveClass(/animate-spin/);
+  await expect(page.getByRole('button', { name: 'Sync library' }).locator('svg')).not.toHaveClass(
+    /animate-spin/
+  );
   await expect.poll(() => getPendingRowCount(page)).toBe(0);
 }
 

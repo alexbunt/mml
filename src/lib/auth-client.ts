@@ -11,6 +11,8 @@ export type Session = {
 
 export async function loginProvider(provider: string, link = false) {
   const params = { provider, callbackURL: '/', errorCallbackURL: '/?error=provider' };
-  const result = link ? await authClient.linkSocial(params) : await authClient.signIn.social(params);
+  const result = link
+    ? await authClient.linkSocial(params)
+    : await authClient.signIn.social(params);
   if (result.error) throw new Error(result.error.message ?? 'Could not connect to provider.');
 }

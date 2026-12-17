@@ -52,7 +52,9 @@ describe('Library sync engine & offline store', () => {
   beforeEach(() => {
     setOnline(true);
     localStorage.clear();
-    fetchSpy = vi.fn<typeof fetch>().mockResolvedValue(Response.json([], { headers: { etag: '"init"' } }));
+    fetchSpy = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(Response.json([], { headers: { etag: '"init"' } }));
     vi.stubGlobal('fetch', fetchSpy);
   });
 
@@ -68,7 +70,11 @@ describe('Library sync engine & offline store', () => {
   it('preserves concurrent local edits made while a PUT is in flight and rebases base & version', async () => {
     setOnline(false);
     const { lib } = createLibrary();
-    const initial = makeMovie({ title: 'Dune', notes: 'first edit', updatedAt: '2026-01-01T00:00:00.000Z' });
+    const initial = makeMovie({
+      title: 'Dune',
+      notes: 'first edit',
+      updatedAt: '2026-01-01T00:00:00.000Z'
+    });
     await lib.save(initial);
     await vi.waitFor(() => expect(lib.rows).toHaveLength(1));
 
@@ -121,8 +127,19 @@ describe('Library sync engine & offline store', () => {
   });
 
   it('handles 409 conflicts, blocks edits/reorders until resolved, and supports Keep local and Use server', async () => {
-    const baseMovie = makeMovie({ title: 'Arrival', version: 1, status: 'queued', queueOrder: 1024, notes: 'base' });
-    const otherQueued = makeMovie({ title: 'Contact', version: 1, status: 'queued', queueOrder: 2048 });
+    const baseMovie = makeMovie({
+      title: 'Arrival',
+      version: 1,
+      status: 'queued',
+      queueOrder: 1024,
+      notes: 'base'
+    });
+    const otherQueued = makeMovie({
+      title: 'Contact',
+      version: 1,
+      status: 'queued',
+      queueOrder: 2048
+    });
     const serverConflict: Movie = { ...baseMovie, version: 2, notes: 'edited on phone' };
 
     fetchSpy.mockResolvedValueOnce(Response.json([baseMovie, otherQueued]));
@@ -136,9 +153,11 @@ describe('Library sync engine & offline store', () => {
     });
 
     await lib.save({ ...baseMovie, notes: 'edited on laptop' });
-    await vi.waitFor(() => expect(lib.rows.find(r => r.movie.id === baseMovie.id)?.conflict).toEqual(serverConflict));
+    await vi.waitFor(() =>
+      expect(lib.rows.find((r) => r.movie.id === baseMovie.id)?.conflict).toEqual(serverConflict)
+    );
 
-    const conflictedRow = lib.rows.find(r => r.movie.id === baseMovie.id)!;
+    const conflictedRow = lib.rows.find((r) => r.movie.id === baseMovie.id)!;
     // Normal save() and moveQueue() are blocked while conflict exists.
     await expect(lib.save({ ...conflictedRow.movie, notes: 'another edit' })).rejects.toThrow(
       'Resolve the sync conflict before editing this movie.'
@@ -164,23 +183,29 @@ describe('Library sync engine & offline store', () => {
     expect(pushed).toHaveLength(1);
     expect(pushed[0].version).toBe(2);
     expect(pushed[0].notes).toBe('edited on laptop');
-    expect(lib.rows.find(r => r.movie.id === baseMovie.id)?.conflict).toBeUndefined();
-    expect(lib.movies.find(m => m.id === baseMovie.id)?.version).toBe(3);
+    expect(lib.rows.find((r) => r.movie.id === baseMovie.id)?.conflict).toBeUndefined();
+    expect(lib.movies.find((m) => m.id === baseMovie.id)?.version).toBe(3);
 
     // Trigger another 409 conflict, then test "Use server" via discard(row).
-    const serverV4: Movie = { ...lib.movies.find(m => m.id === baseMovie.id)!, version: 4, notes: 'server wins' };
+    const serverV4: Movie = {
+      ...lib.movies.find((m) => m.id === baseMovie.id)!,
+      version: 4,
+      notes: 'server wins'
+    };
     fetchSpy.mockImplementation(async (_input, init) => {
       if (init?.method === 'PUT') return Response.json(serverV4, { status: 409 });
       return Response.json([serverV4, otherQueued]);
     });
 
-    await lib.save({ ...lib.movies.find(m => m.id === baseMovie.id)!, notes: 'local loses' });
-    await vi.waitFor(() => expect(lib.rows.find(r => r.movie.id === baseMovie.id)?.conflict).toEqual(serverV4));
+    await lib.save({ ...lib.movies.find((m) => m.id === baseMovie.id)!, notes: 'local loses' });
+    await vi.waitFor(() =>
+      expect(lib.rows.find((r) => r.movie.id === baseMovie.id)?.conflict).toEqual(serverV4)
+    );
 
-    const rowToDiscard = lib.rows.find(r => r.movie.id === baseMovie.id)!;
+    const rowToDiscard = lib.rows.find((r) => r.movie.id === baseMovie.id)!;
     await lib.discard(rowToDiscard);
     await vi.waitFor(() => {
-      const restored = lib.rows.find(r => r.movie.id === baseMovie.id);
+      const restored = lib.rows.find((r) => r.movie.id === baseMovie.id);
       expect(restored?.conflict).toBeUndefined();
       expect(restored?.pending).toBeUndefined();
       expect(restored?.movie).toEqual(serverV4);
@@ -188,14 +213,24 @@ describe('Library sync engine & offline store', () => {
   });
 
   it('rejects stale saves when row.movie.updatedAt no longer matches', async () => {
-    const serverMovie = makeMovie({ title: 'Moon', version: 1, updatedAt: '2026-02-01T10:00:00.000Z' });
+    const serverMovie = makeMovie({
+      title: 'Moon',
+      version: 1,
+      updatedAt: '2026-02-01T10:00:00.000Z'
+    });
     fetchSpy.mockResolvedValue(Response.json([serverMovie]));
 
     const { lib } = createLibrary();
     await vi.waitFor(() => expect(lib.movies).toHaveLength(1));
 
-    const staleCopy: Movie = { ...serverMovie, updatedAt: '2026-01-01T00:00:00.000Z', notes: 'stale' };
-    await expect(lib.save(staleCopy)).rejects.toThrow('This movie changed. Reopen it to see the latest edits.');
+    const staleCopy: Movie = {
+      ...serverMovie,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      notes: 'stale'
+    };
+    await expect(lib.save(staleCopy)).rejects.toThrow(
+      'This movie changed. Reopen it to see the latest edits.'
+    );
     expect(lib.movies[0].notes).toBe('');
   });
 
@@ -203,40 +238,49 @@ describe('Library sync engine & offline store', () => {
     [400, { message: 'Invalid movie payload.' }, 'Invalid movie payload.'],
     [404, {}, 'Could not save movie.'],
     [422, { message: 'Movie already in library.' }, 'Movie already in library.']
-  ])('sets row.error on %i response and allows discard() to restore base or delete unsynced row', async (status, body, expectedMessage) => {
-    const syncedMovie = makeMovie({ title: 'Heat', version: 1, notes: 'original' });
-    fetchSpy.mockResolvedValueOnce(Response.json([syncedMovie]));
+  ])(
+    'sets row.error on %i response and allows discard() to restore base or delete unsynced row',
+    async (status, body, expectedMessage) => {
+      const syncedMovie = makeMovie({ title: 'Heat', version: 1, notes: 'original' });
+      fetchSpy.mockResolvedValueOnce(Response.json([syncedMovie]));
 
-    const { lib } = createLibrary();
-    await vi.waitFor(() => expect(lib.movies).toHaveLength(1));
+      const { lib } = createLibrary();
+      await vi.waitFor(() => expect(lib.movies).toHaveLength(1));
 
-    // Existing movie edit fails -> row.error set -> discard() restores base.
-    fetchSpy.mockImplementation(async (_input, init) => {
-      if (init?.method === 'PUT') return Response.json(body, { status });
-      return Response.json([syncedMovie]);
-    });
+      // Existing movie edit fails -> row.error set -> discard() restores base.
+      fetchSpy.mockImplementation(async (_input, init) => {
+        if (init?.method === 'PUT') return Response.json(body, { status });
+        return Response.json([syncedMovie]);
+      });
 
-    await lib.save({ ...syncedMovie, notes: 'bad update' });
-    await vi.waitFor(() => expect(lib.rows.find(r => r.movie.id === syncedMovie.id)?.error).toBe(expectedMessage));
+      await lib.save({ ...syncedMovie, notes: 'bad update' });
+      await vi.waitFor(() =>
+        expect(lib.rows.find((r) => r.movie.id === syncedMovie.id)?.error).toBe(expectedMessage)
+      );
 
-    const erroredExisting = lib.rows.find(r => r.movie.id === syncedMovie.id)!;
-    await lib.discard(erroredExisting);
-    await vi.waitFor(() => {
-      const restored = lib.rows.find(r => r.movie.id === syncedMovie.id);
-      expect(restored?.error).toBeUndefined();
-      expect(restored?.pending).toBeUndefined();
-      expect(restored?.movie.notes).toBe('original');
-    });
+      const erroredExisting = lib.rows.find((r) => r.movie.id === syncedMovie.id)!;
+      await lib.discard(erroredExisting);
+      await vi.waitFor(() => {
+        const restored = lib.rows.find((r) => r.movie.id === syncedMovie.id);
+        expect(restored?.error).toBeUndefined();
+        expect(restored?.pending).toBeUndefined();
+        expect(restored?.movie.notes).toBe('original');
+      });
 
-    // Unsynced new movie fails -> row.error set -> discard() deletes row completely.
-    const unsynced = makeMovie({ title: 'Unsynced Film', version: 0 });
-    await lib.save(unsynced);
-    await vi.waitFor(() => expect(lib.rows.find(r => r.movie.id === unsynced.id)?.error).toBe(expectedMessage));
+      // Unsynced new movie fails -> row.error set -> discard() deletes row completely.
+      const unsynced = makeMovie({ title: 'Unsynced Film', version: 0 });
+      await lib.save(unsynced);
+      await vi.waitFor(() =>
+        expect(lib.rows.find((r) => r.movie.id === unsynced.id)?.error).toBe(expectedMessage)
+      );
 
-    const erroredNew = lib.rows.find(r => r.movie.id === unsynced.id)!;
-    await lib.discard(erroredNew);
-    await vi.waitFor(() => expect(lib.rows.find(r => r.movie.id === unsynced.id)).toBeUndefined());
-  });
+      const erroredNew = lib.rows.find((r) => r.movie.id === unsynced.id)!;
+      await lib.discard(erroredNew);
+      await vi.waitFor(() =>
+        expect(lib.rows.find((r) => r.movie.id === unsynced.id)).toBeUndefined()
+      );
+    }
+  );
 
   it('does not attach stale 400/422 error if a newer local edit superseded the in-flight PUT', async () => {
     setOnline(false);
@@ -300,12 +344,17 @@ describe('Library sync engine & offline store', () => {
     const activeFirst = makeMovie({ title: 'Re-added Alien', tmdbId: 348, deleted: false });
     await lib.save(activeFirst);
     // Ensure a later timestamp for the soft-deleted row so ordering must come from `deleted` priority, not time.
-    await new Promise(r => setTimeout(r, 5));
+    await new Promise((r) => setTimeout(r, 5));
     const softDeleted = makeMovie({ title: 'Old Alien', tmdbId: 348, version: 1, deleted: true });
     await lib.save(softDeleted);
     await vi.waitFor(() => expect(lib.pending).toHaveLength(2));
 
-    const pushedOrder: Array<{ id: string; deleted: boolean; userHeader: string | null; idempotencyKey: string | null }> = [];
+    const pushedOrder: Array<{
+      id: string;
+      deleted: boolean;
+      userHeader: string | null;
+      idempotencyKey: string | null;
+    }> = [];
     fetchSpy.mockImplementation(async (_input, init) => {
       const headers = new Headers(init?.headers);
       if (init?.method === 'PUT') {
@@ -339,7 +388,9 @@ describe('Library sync engine & offline store', () => {
     const movieA = makeMovie({ title: 'Movie A', version: 1, notes: 'v1' });
     const movieB = makeMovie({ title: 'Movie B', version: 1, notes: 'v1' });
 
-    fetchSpy.mockResolvedValueOnce(Response.json([movieA, movieB], { headers: { etag: '"etag-1"' } }));
+    fetchSpy.mockResolvedValueOnce(
+      Response.json([movieA, movieB], { headers: { etag: '"etag-1"' } })
+    );
     const { lib } = createLibrary();
     await vi.waitFor(() => expect(lib.movies).toHaveLength(2));
 
@@ -356,7 +407,8 @@ describe('Library sync engine & offline store', () => {
 
     let capturedIfNoneMatch: string | null = null;
     fetchSpy.mockImplementation(async (_input, init) => {
-      if (init?.method === 'PUT') return Response.json({ message: 'Hold pending' }, { status: 422 });
+      if (init?.method === 'PUT')
+        return Response.json({ message: 'Hold pending' }, { status: 422 });
       capturedIfNoneMatch = new Headers(init?.headers).get('If-None-Match');
       return Response.json([serverA, serverB, movieC], { headers: { etag: '"etag-2"' } });
     });
@@ -366,17 +418,22 @@ describe('Library sync engine & offline store', () => {
     await vi.waitFor(() => expect(lib.movies).toHaveLength(3));
 
     expect(capturedIfNoneMatch).toBe('"etag-1"');
-    const rowA = lib.rows.find(r => r.movie.id === movieA.id) as Row;
+    const rowA = lib.rows.find((r) => r.movie.id === movieA.id) as Row;
     expect(rowA.pending).toBeTruthy();
     expect(rowA.movie.notes).toBe('local pending edit'); // Pending row was NOT overwritten by remote pull.
-    expect(lib.movies.find(m => m.id === movieB.id)?.notes).toBe('remote v2');
-    expect(lib.movies.find(m => m.id === movieC.id)?.title).toBe('Movie C');
+    expect(lib.movies.find((m) => m.id === movieB.id)?.notes).toBe('remote v2');
+    expect(lib.movies.find((m) => m.id === movieC.id)?.title).toBe('Movie C');
 
     // Subsequent sync sends If-None-Match: "etag-2" and handles 304 without reading body.
     const jsonSpy = vi.fn();
     fetchSpy.mockImplementationOnce(async (_input, init) => {
       expect(new Headers(init?.headers).get('If-None-Match')).toBe('"etag-2"');
-      return { status: 304, ok: false, headers: new Headers(), json: jsonSpy } as unknown as Response;
+      return {
+        status: 304,
+        ok: false,
+        headers: new Headers(),
+        json: jsonSpy
+      } as unknown as Response;
     });
     await lib.sync();
     expect(jsonSpy).not.toHaveBeenCalled();
@@ -384,7 +441,11 @@ describe('Library sync engine & offline store', () => {
     // Network / 5xx failures set warning and schedule exponential backoff retries.
     const scheduledDelays: number[] = [];
     const realSetTimeout = window.setTimeout.bind(window);
-    vi.spyOn(window, 'setTimeout').mockImplementation(((fn: TimerHandler, delay?: number, ...args: unknown[]) => {
+    vi.spyOn(window, 'setTimeout').mockImplementation(((
+      fn: TimerHandler,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
       if (typeof delay === 'number' && delay >= 1500) {
         scheduledDelays.push(delay);
         return 999999 as unknown as number;
@@ -403,7 +464,11 @@ describe('Library sync engine & offline store', () => {
     expect(scheduledDelays).toEqual([1500, 3000]);
 
     // Successful sync clears warning and resets reconnect backoff to 1500ms.
-    fetchSpy.mockResolvedValueOnce({ status: 304, ok: false, headers: new Headers() } as unknown as Response);
+    fetchSpy.mockResolvedValueOnce({
+      status: 304,
+      ok: false,
+      headers: new Headers()
+    } as unknown as Response);
     await lib.sync();
     expect(lib.warning).toBe('');
 
