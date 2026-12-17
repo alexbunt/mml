@@ -1,25 +1,54 @@
 import type { RequestHandler } from '@sveltejs/kit';
-import { and, eq, or, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { mergeConflictMessage, movieIdentity, reconcileCatalogIdentity } from '#lib/catalog.ts';
-import { catalogEntrySchema } from '#lib/movie.ts';
-import { newMovie } from '#lib/tracking.ts';
-import { trackingColumns, trackingValues } from '#lib/server/catalog.ts';
+import {
+  catalogEntrySchema,
+  mergeConflictMessage,
+  reconcileCatalogIdentity,
+  sortReferences,
+  type CatalogEntry
+} from '#lib/catalog.ts';
+import { newTracking, type CollectionEntry } from '#lib/tracking.ts';
+import {
+  catalogEntryColumns,
+  findCatalogClaims,
+  lockCatalogClaims,
+  trackingColumns,
+  trackingValues
+} from '#lib/server/catalog.ts';
 import { db } from '#lib/server/db.ts';
-import { catalog, catalogMutations, movies } from '#lib/server/movie-schema.ts';
+import {
+  catalog,
+  catalogMutations,
+  catalogReferences,
+  tracking
+} from '#lib/server/movie-schema.ts';
 
 const additionSchema = z.strictObject({ entry: catalogEntrySchema, collect: z.boolean() });
-const catalogEtag = (size: number) => `W/"catalog-${size}"`;
+
+async function readCatalogEtag() {
+  const [meta] = await db
+    .select({
+      etag: sql<string>`'W/"catalog-' || count(*) || '-' || coalesce(sum(${catalog.revision}), 0) || '"'`
+    })
+    .from(catalog);
+  return meta?.etag ?? 'W/"catalog-0-0"';
+}
 
 export const GET: RequestHandler = async ({ request }) => {
   const match = request.headers.get('If-None-Match');
-  // Catalog entries are immutable and never deleted; adding one always changes the count.
   if (match) {
-    const etag = catalogEtag(await db.$count(catalog));
+    const etag = await readCatalogEtag();
     if (match === etag) return new Response(null, { status: 304, headers: { etag } });
   }
-  const entries = await db.select().from(catalog);
-  return Response.json(entries, { headers: { etag: catalogEtag(entries.length) } });
+  const rows = await db
+    .select({ entry: catalogEntryColumns, revision: catalog.revision })
+    .from(catalog);
+  const etag = `W/"catalog-${rows.length}-${rows.reduce((sum, row) => sum + row.revision, 0)}"`;
+  return Response.json(
+    rows.map((row) => row.entry as CatalogEntry),
+    { headers: { etag } }
+  );
 };
 
 export const POST: RequestHandler = async ({ request, locals }) => {
@@ -37,59 +66,95 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       sql`select pg_advisory_xact_lock(hashtextextended(${`${userId}:${mutationId}`}, 0))`
     );
     const [previous] = await tx
-      .select({ entry: catalog, collect: catalogMutations.collect })
+      .select({ entry: catalogEntryColumns, collect: catalogMutations.collect })
       .from(catalogMutations)
       .innerJoin(catalog, eq(catalog.id, catalogMutations.entryId))
       .where(and(eq(catalogMutations.userId, userId), eq(catalogMutations.id, mutationId)));
 
     if (previous) {
-      const { entry, collect } = previous;
-      if (!collect) return { entry, movie: null };
-      const [movie] = await tx
+      const entry = previous.entry as CatalogEntry;
+      if (!previous.collect) return { entry, collection: null };
+      const [row] = await tx
         .select(trackingColumns)
-        .from(movies)
-        .where(and(eq(movies.userId, userId), eq(movies.id, entry.id), eq(movies.deleted, false)));
-      return { entry, movie: movie ? { ...entry, ...movie } : null };
+        .from(tracking)
+        .where(
+          and(
+            eq(tracking.userId, userId),
+            eq(tracking.entryId, entry.id),
+            eq(tracking.deleted, false)
+          )
+        );
+      return {
+        entry,
+        collection: row ? ({ entry, tracking: row } satisfies CollectionEntry) : null
+      };
     }
 
     const { entry: proposed, collect } = input.data;
     proposed.id = proposed.id.toLowerCase();
-    let [entry] = await tx.insert(catalog).values(proposed).onConflictDoNothing().returning();
-    if (!entry) {
-      const sameId = eq(catalog.id, proposed.id);
-      // Read in a fresh statement so a concurrent insert that won the conflict is visible.
-      const claims = await tx
-        .select()
-        .from(catalog)
-        .where(proposed.tmdbId === null ? sameId : or(sameId, eq(catalog.tmdbId, proposed.tmdbId)));
-      const match = reconcileCatalogIdentity(movieIdentity(proposed), claims, movieIdentity);
-      if (match.kind === 'conflict') return null;
-      if (match.kind === 'new') throw new Error('A conflicting Catalog entry was not found.');
+    const sortedRefs = sortReferences(proposed.references);
+    await lockCatalogClaims(tx, [proposed.id], sortedRefs);
+
+    const claims = await findCatalogClaims(tx, [proposed.id], sortedRefs);
+    const match = reconcileCatalogIdentity(
+      { id: proposed.id, references: sortedRefs },
+      claims,
+      (claim) => claim
+    );
+    if (match.kind === 'conflict') return null;
+
+    let entry: CatalogEntry;
+    if (match.kind === 'reuse') {
       entry = match.entry;
+    } else {
+      await tx.insert(catalog).values({
+        id: proposed.id,
+        format: proposed.format,
+        title: proposed.title,
+        year: proposed.year,
+        poster: proposed.poster,
+        overview: proposed.overview,
+        classifications: proposed.classifications,
+        metadata: proposed.metadata,
+        revision: 1
+      });
+      if (sortedRefs.length) {
+        await tx.insert(catalogReferences).values(
+          sortedRefs.map((ref) => ({
+            catalogId: proposed.id,
+            provider: ref.provider,
+            mediaType: ref.mediaType,
+            externalId: ref.externalId
+          }))
+        );
+      }
+      entry = { ...proposed, references: sortedRefs };
     }
+
     await tx
       .insert(catalogMutations)
       .values({ userId, id: mutationId, entryId: entry.id, collect });
-    if (!collect) return { entry, movie: null };
+    if (!collect) return { entry, collection: null };
 
-    const tracking = trackingValues(newMovie(entry, Date.now()));
+    const initial = trackingValues(newTracking(entry, Date.now()));
     const [collected] = await tx
-      .insert(movies)
-      .values({ ...tracking, userId, id: entry.id, version: 1 })
+      .insert(tracking)
+      .values({ ...initial, userId, entryId: entry.id, version: 1 })
       .onConflictDoUpdate({
-        target: [movies.userId, movies.id],
-        set: { ...tracking, version: sql`${movies.version} + 1`, lastMutationId: null },
-        setWhere: eq(movies.deleted, true)
+        target: [tracking.userId, tracking.entryId],
+        set: { ...initial, version: sql`${tracking.version} + 1`, lastMutationId: null },
+        setWhere: eq(tracking.deleted, true)
       })
       .returning(trackingColumns);
-    if (collected) return { entry, movie: { ...entry, ...collected } };
+    if (collected)
+      return { entry, collection: { entry, tracking: collected } satisfies CollectionEntry };
 
     // Conflict with an active membership: leave Tracking untouched.
-    const [movie] = await tx
+    const [existing] = await tx
       .select(trackingColumns)
-      .from(movies)
-      .where(and(eq(movies.userId, userId), eq(movies.id, entry.id)));
-    return { entry, movie: { ...entry, ...movie } };
+      .from(tracking)
+      .where(and(eq(tracking.userId, userId), eq(tracking.entryId, entry.id)));
+    return { entry, collection: { entry, tracking: existing } satisfies CollectionEntry };
   });
   return result === null
     ? Response.json({ message: mergeConflictMessage }, { status: 409 })

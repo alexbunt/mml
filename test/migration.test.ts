@@ -1,0 +1,303 @@
+import { readFile } from 'node:fs/promises';
+import { expect, test } from 'bun:test';
+import { eq } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/postgres-js';
+import { migrate } from 'drizzle-orm/postgres-js/migrator';
+import postgres from 'postgres';
+import type { CatalogEntry } from '../src/lib/catalog';
+import {
+  attachVerifiedReferenceInDb,
+  catalogEntryColumns,
+  trackingColumns
+} from '../src/lib/server/catalog';
+import * as authSchema from '../src/lib/server/auth-schema';
+import * as mediaSchema from '../src/lib/server/movie-schema';
+import {
+  catalog,
+  catalogMutations,
+  catalogReferences,
+  tracking
+} from '../src/lib/server/movie-schema';
+import type { CollectionEntry } from '../src/lib/tracking';
+
+const integration = process.env.MML_INTEGRATION === 'true';
+
+function connectTo(database: string) {
+  if (process.env.DATABASE_URL) {
+    const url = new URL(process.env.DATABASE_URL);
+    url.pathname = '/' + database;
+    return postgres(url.toString(), { max: 1, idle_timeout: 5 });
+  }
+  return postgres({ database, max: 1, idle_timeout: 5 });
+}
+
+function adminDatabase() {
+  if (process.env.DATABASE_URL) {
+    const url = new URL(process.env.DATABASE_URL);
+    return url.pathname.replace(/^\//, '') || 'postgres';
+  }
+  return process.env.PGDATABASE || 'postgres';
+}
+
+async function withDisposableDb<T>(run: (dbName: string) => Promise<T>): Promise<T> {
+  const dbName = `mml_mig_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+  const admin = connectTo(adminDatabase());
+  try {
+    await admin.unsafe(`CREATE DATABASE "${dbName}"`);
+    return await run(dbName);
+  } finally {
+    await admin.unsafe(
+      `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${dbName}' AND pid <> pg_backend_pid()`
+    );
+    await admin.unsafe(`DROP DATABASE IF EXISTS "${dbName}"`);
+    await admin.end();
+  }
+}
+
+async function execMigrationFile(sql: postgres.Sql, path: string) {
+  const content = await readFile(path, 'utf8');
+  const statements = content
+    .split('--> statement-breakpoint')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  await sql.begin(async (tx) => {
+    for (const statement of statements) {
+      await tx.unsafe(statement);
+    }
+  });
+}
+
+test.skipIf(!integration)(
+  'applies all migrations cleanly to an empty PostgreSQL database',
+  async () => {
+    await withDisposableDb(async (dbName) => {
+      const sql = connectTo(dbName);
+      try {
+        const db = drizzle(sql, { schema: { ...authSchema, ...mediaSchema } });
+        await migrate(db, { migrationsFolder: 'drizzle' });
+        expect(await db.select().from(catalog)).toEqual([]);
+        expect(await db.select().from(catalogReferences)).toEqual([]);
+        expect(await db.select().from(tracking)).toEqual([]);
+        expect(await db.select().from(catalogMutations)).toEqual([]);
+      } finally {
+        await sql.end();
+      }
+    });
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  'migrates populated #37 PostgreSQL data in place and preserves lost-ACK replay state',
+  async () => {
+    await withDisposableDb(async (dbName) => {
+      const sql = connectTo(dbName);
+      try {
+        // 1. Stand up the exact #37 schema (migrations 0000..0003).
+        for (const file of [
+          'drizzle/0000_foundation.sql',
+          'drizzle/0001_movie_mutations.sql',
+          'drizzle/0002_movie_progress_integer.sql',
+          'drizzle/0003_catalog_and_administrators.sql'
+        ]) {
+          await execMigrationFile(sql, file);
+        }
+
+        // 2. Populate #37 users, catalog, movies (including watching, tombstone, lost-ACK state),
+        //    and catalog_mutations receipts.
+        const aliceId = 'user-alice-37';
+        const bobId = 'user-bob-37';
+        const tmdbEntryId = '86f00a57-c672-4cf2-85b3-4b2f14651e6c';
+        const manualEntryId = '916102e9-21f4-4a49-a026-6a61bf6d0402';
+        const keyA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+        const receiptAlice = '11111111-1111-4111-8111-111111111111';
+        const receiptBob = '22222222-2222-4222-8222-222222222222';
+        const updatedAt = '2026-04-02T10:00:00.000Z';
+        const history = [{ started: '2026-04-02', finished: null }];
+
+        await sql`
+          INSERT INTO "user" ("id", "name", "email", "email_verified", "admin")
+          VALUES
+            (${aliceId}, 'Alice', 'alice@example.test', true, true),
+            (${bobId}, 'Bob', 'bob@example.test', true, false)
+        `;
+        await sql`
+          INSERT INTO "catalog" ("id", "title", "year", "tmdb_id", "poster", "overview", "runtime")
+          VALUES
+            (${tmdbEntryId}, 'Perfect Blue', 1997, 42, 'https://image.tmdb.org/t/p/w500/pb.jpg', 'A singer becomes an actor.', 81),
+            (${manualEntryId}, 'Manual Film', 2020, NULL, NULL, 'Handmade.', NULL)
+        `;
+        await sql`
+          INSERT INTO "movies" (
+            "user_id", "id", "version", "last_mutation_id", "deleted", "status", "priority",
+            "rating", "favourite", "notes", "tags", "progress", "queue_order", "history", "updated_at"
+          )
+          VALUES
+            (
+              ${aliceId}, ${tmdbEntryId}, 3, ${keyA}, false, 'watching', 'high',
+              8.5, true, 'edit A', ARRAY['anime', 'thriller'], 35, 1024.5, ${sql.json(history)}, ${updatedAt}
+            ),
+            (
+              ${aliceId}, ${manualEntryId}, 1, NULL, false, 'queued', 'normal',
+              NULL, false, '', ARRAY[]::text[], 0, 2048, ${sql.json([])}, '2026-04-01T00:00:00.000Z'
+            ),
+            (
+              ${bobId}, ${tmdbEntryId}, 2, NULL, true, 'completed', 'low',
+              7.5, false, 'bob removed', ARRAY['done'], 81, 512, ${sql.json([{ started: '2026-03-01', finished: '2026-03-02' }])}, '2026-03-02T00:00:00.000Z'
+            )
+        `;
+        await sql`
+          INSERT INTO "catalog_mutations" ("user_id", "id", "entry_id", "collect")
+          VALUES
+            (${aliceId}, ${receiptAlice}, ${tmdbEntryId}, true),
+            (${bobId}, ${receiptBob}, ${manualEntryId}, false)
+        `;
+
+        // 3. Apply the forward #53 migration (0004).
+        await execMigrationFile(sql, 'drizzle/0004_cross_media_catalog_and_tracking.sql');
+
+        // 4. Verify converted data through Drizzle against the new schema.
+        const db = drizzle(sql, { schema: { ...authSchema, ...mediaSchema } });
+
+        const catalogRows = (await db.select(catalogEntryColumns).from(catalog)) as CatalogEntry[];
+        expect(catalogRows).toHaveLength(2);
+        expect(catalogRows.find((e) => e.id === tmdbEntryId)).toEqual({
+          id: tmdbEntryId,
+          format: 'movie',
+          title: 'Perfect Blue',
+          year: 1997,
+          poster: 'https://image.tmdb.org/t/p/w500/pb.jpg',
+          overview: 'A singer becomes an actor.',
+          classifications: [],
+          metadata: { runtime: 81 },
+          references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '42' }]
+        });
+        expect(catalogRows.find((e) => e.id === manualEntryId)).toEqual({
+          id: manualEntryId,
+          format: 'movie',
+          title: 'Manual Film',
+          year: 2020,
+          poster: null,
+          overview: 'Handmade.',
+          classifications: [],
+          metadata: { runtime: null },
+          references: []
+        });
+
+        const aliceRows = (await db
+          .select({ entry: catalogEntryColumns, tracking: trackingColumns })
+          .from(tracking)
+          .innerJoin(catalog, eq(catalog.id, tracking.entryId))
+          .where(eq(tracking.userId, aliceId))) as CollectionEntry[];
+        expect(aliceRows).toHaveLength(2);
+        expect(aliceRows.find((r) => r.entry.id === tmdbEntryId)?.tracking).toEqual({
+          entryId: tmdbEntryId,
+          version: 3,
+          deleted: false,
+          status: 'in-progress',
+          priority: 'high',
+          rating: 8.5,
+          favourite: true,
+          notes: 'edit A',
+          tags: ['anime', 'thriller'],
+          progress: { format: 'movie', minutes: 35 },
+          queueOrder: 1024.5,
+          history,
+          updatedAt
+        });
+        expect(aliceRows.find((r) => r.entry.id === manualEntryId)?.tracking).toMatchObject({
+          entryId: manualEntryId,
+          version: 1,
+          status: 'queued',
+          progress: { format: 'movie', minutes: 0 },
+          queueOrder: 2048
+        });
+
+        // Preserved last_mutation_id for lost-ACK replay!
+        const allMutationIds = await sql`
+          SELECT "user_id", "entry_id", "version", "last_mutation_id", "deleted"
+          FROM "tracking"
+          ORDER BY "user_id", "entry_id"
+        `;
+        expect([...allMutationIds]).toEqual([
+          {
+            user_id: aliceId,
+            entry_id: tmdbEntryId,
+            version: 3,
+            last_mutation_id: keyA,
+            deleted: false
+          },
+          {
+            user_id: aliceId,
+            entry_id: manualEntryId,
+            version: 1,
+            last_mutation_id: null,
+            deleted: false
+          },
+          {
+            user_id: bobId,
+            entry_id: tmdbEntryId,
+            version: 2,
+            last_mutation_id: null,
+            deleted: true
+          }
+        ]);
+
+        // Preserved catalog_mutations receipts.
+        const receipts = await db.select().from(catalogMutations);
+        expect(receipts).toHaveLength(2);
+        expect(receipts).toContainEqual({
+          userId: aliceId,
+          id: receiptAlice,
+          entryId: tmdbEntryId,
+          collect: true
+        });
+        expect(receipts).toContainEqual({
+          userId: bobId,
+          id: receiptBob,
+          entryId: manualEntryId,
+          collect: false
+        });
+
+        // Reference uniqueness enforced on (provider, media_type, external_id):
+        // duplicate exact reference fails, while different media_type or provider succeeds.
+        let duplicateFailed = false;
+        try {
+          await db.insert(catalogReferences).values({
+            catalogId: manualEntryId,
+            provider: 'tmdb',
+            mediaType: 'movie',
+            externalId: '42'
+          });
+        } catch {
+          duplicateFailed = true;
+        }
+        expect(duplicateFailed).toBe(true);
+
+        const tvAttached = await attachVerifiedReferenceInDb(
+          manualEntryId,
+          { provider: 'tmdb', mediaType: 'tv', externalId: '42' },
+          db
+        );
+        expect(tvAttached.kind).toBe('attached');
+
+        const conflict = await attachVerifiedReferenceInDb(
+          manualEntryId,
+          { provider: 'tmdb', mediaType: 'movie', externalId: '42' },
+          db
+        );
+        expect(conflict).toEqual({ kind: 'conflict' });
+
+        // Attaching bumped catalog.revision even though catalog count remained 2.
+        const [rev] = await db
+          .select({ revision: catalog.revision })
+          .from(catalog)
+          .where(eq(catalog.id, manualEntryId));
+        expect(rev.revision).toBe(2);
+      } finally {
+        await sql.end();
+      }
+    });
+  },
+  20000
+);

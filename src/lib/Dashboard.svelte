@@ -24,11 +24,17 @@
     SlidersHorizontal
   } from '@lucide/svelte';
   import { authClient, loginProvider, type Session } from './auth-client';
-  import { Library, type Row } from './library.svelte';
+  import type { CatalogEntry } from './catalog';
+  import { Library, type PendingRow } from './library.svelte';
   import Administrators from './Administrators.svelte';
   import Editor from './Editor.svelte';
-  import type { Movie } from './movie';
-  import { statuses, priorities, sortQueue } from './tracking';
+  import {
+    movieStatusLabels,
+    priorities,
+    selectQueue,
+    statusLabels,
+    type CollectionEntry
+  } from './tracking';
 
   let { session, user }: { session: Session; user: NonNullable<Session['user']> } = $props();
   const library = new Library(untrack(() => user.id));
@@ -47,7 +53,7 @@
   let sort = $state('Recent');
   let filters = $state(false);
   let grid = $state(true);
-  let editing = $state.raw<Movie | null | undefined>();
+  let editing = $state.raw<CollectionEntry | null | undefined>();
   let account: HTMLDialogElement;
   let closeAccount: HTMLButtonElement;
   let message = $state('');
@@ -58,31 +64,40 @@
   let retryWarning = $state('');
   let moving = $state.raw<{ id: string; step: -1 | 1 }>();
   const resolving = new SvelteMap<string, 'keep' | 'discard'>();
-  const watching = $derived(library.movies.filter((m) => m.status === 'watching'));
-  const queue = $derived(sortQueue(library.movies.filter((m) => m.status === 'queued')));
-  const favourites = $derived(library.movies.filter((m) => m.favourite));
+  const watching = $derived(
+    library.collection.filter((item) => item.tracking.status === 'in-progress')
+  );
+  const queue = $derived(selectQueue(library.collection));
+  const favourites = $derived(library.collection.filter((item) => item.tracking.favourite));
   const views = $derived(
-    library.movies
-      .flatMap((m) =>
-        m.history.map((h) => ({ m, day: h.finished || h.started, finished: !!h.finished }))
+    library.collection
+      .flatMap((item) =>
+        item.tracking.history.map((h) => ({
+          item,
+          day: h.finished || h.started,
+          finished: !!h.finished
+        }))
       )
       .sort((a, b) => (b.day ?? '').localeCompare(a.day ?? ''))
   );
-  const allTags = $derived([...new Set(library.movies.flatMap((m) => m.tags))].sort());
+  const allTags = $derived(
+    [...new Set(library.collection.flatMap((item) => item.tracking.tags))].sort()
+  );
   const filtered = $derived.by(() => {
-    const rows = (tab === 'Favourites' ? favourites : library.movies).filter(
-      (m) =>
-        (!status || m.status === status) &&
-        (!priority || m.priority === priority) &&
-        (!tag || m.tags.includes(tag)) &&
-        m.title.toLowerCase().includes(query.trim().toLowerCase())
+    const rows = (tab === 'Favourites' ? favourites : library.collection).filter(
+      (item) =>
+        (!status || item.tracking.status === status) &&
+        (!priority || item.tracking.priority === priority) &&
+        (!tag || item.tracking.tags.includes(tag)) &&
+        item.entry.title.toLowerCase().includes(query.trim().toLowerCase())
     );
-    if (sort === 'Title') rows.sort((a, b) => a.title.localeCompare(b.title));
-    if (sort === 'Rating') rows.sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
+    if (sort === 'Title') rows.sort((a, b) => a.entry.title.localeCompare(b.entry.title));
+    if (sort === 'Rating') rows.sort((a, b) => (b.tracking.rating ?? 0) - (a.tracking.rating ?? 0));
     if (sort === 'Priority')
       rows.sort(
         (a, b) =>
-          Object.keys(priorities).indexOf(a.priority) - Object.keys(priorities).indexOf(b.priority)
+          Object.keys(priorities).indexOf(a.tracking.priority) -
+          Object.keys(priorities).indexOf(b.tracking.priority)
       );
     return rows;
   });
@@ -108,12 +123,12 @@
       retryWarning = '';
     }
   }
-  async function resolve(row: Row, action: 'keep' | 'discard') {
-    const id = row.movie.id;
+  async function resolve(row: PendingRow, action: 'keep' | 'discard') {
+    const id = row.entryId;
     if (resolving.has(id)) return;
     resolving.set(id, action);
     try {
-      await act(action === 'keep' ? library.save(row.movie, true) : library.discard(row));
+      await act(action === 'keep' ? library.save(row.tracking, true) : library.discard(row));
     } finally {
       resolving.delete(id);
     }
@@ -128,11 +143,11 @@
       resolving.delete(id);
     }
   }
-  async function move(movie: Movie, step: -1 | 1) {
+  async function move(item: CollectionEntry, step: -1 | 1) {
     if (moving) return;
-    moving = { id: movie.id, step };
+    moving = { id: item.entry.id, step };
     try {
-      await act(library.moveQueue(movie.id, step));
+      await act(library.moveQueue(item.entry.id, step));
     } finally {
       moving = undefined;
     }
@@ -176,7 +191,7 @@
   }
   function download() {
     const url = URL.createObjectURL(
-      new Blob([JSON.stringify(library.movies, null, 2)], { type: 'application/json' })
+      new Blob([JSON.stringify(library.collection, null, 2)], { type: 'application/json' })
     );
     const link = document.createElement('a');
     link.href = url;
@@ -186,10 +201,10 @@
   }
 </script>
 
-{#snippet poster(m: Movie)}
+{#snippet poster(entry: CatalogEntry)}
   <div class="poster">
-    {#if m.poster}<img src={m.poster} loading="lazy" alt="" />
-    {:else}<Film size={26} /><strong>{m.title}</strong>{/if}
+    {#if entry.poster}<img src={entry.poster} loading="lazy" alt="" />
+    {:else}<Film size={26} /><strong>{entry.title}</strong>{/if}
   </div>
 {/snippet}
 
@@ -254,15 +269,15 @@
       </button>
     </section>
   {/each}
-  {#each library.pendingRows as row (row.movie.id)}
+  {#each library.pendingRows as row (row.entryId)}
     {#if row.conflict || row.error}
       <section class="notice">
-        <strong>{row.movie.title}</strong> · {row.error || 'Edited on another device.'}
+        <strong>{row.entry.title}</strong> · {row.error || 'Edited on another device.'}
         {#if row.conflict}
           <details>
             <summary>Compare edits</summary>
             <div class="grid grid-cols-2 gap-4">
-              {#each [row.movie, row.conflict] as version, i (i)}<div>
+              {#each [row.tracking, row.conflict] as version, i (i)}<div>
                   {i ? 'Server' : 'This device'}
                   <pre>{JSON.stringify(version, null, 2)}</pre>
                 </div>{/each}
@@ -270,22 +285,22 @@
           </details>
           <button
             class="link"
-            aria-busy={resolving.get(row.movie.id) === 'keep'}
-            disabled={resolving.has(row.movie.id)}
+            aria-busy={resolving.get(row.entryId) === 'keep'}
+            disabled={resolving.has(row.entryId)}
             onclick={() => resolve(row, 'keep')}
           >
-            {#if resolving.get(row.movie.id) === 'keep'}
+            {#if resolving.get(row.entryId) === 'keep'}
               <LoaderCircle class="motion-safe:animate-spin" size={16} />Keeping local edit…
             {:else}Keep local{/if}
           </button>
         {/if}
         <button
           class="link"
-          aria-busy={resolving.get(row.movie.id) === 'discard'}
-          disabled={resolving.has(row.movie.id)}
+          aria-busy={resolving.get(row.entryId) === 'discard'}
+          disabled={resolving.has(row.entryId)}
           onclick={() => resolve(row, 'discard')}
         >
-          {#if resolving.get(row.movie.id) === 'discard'}
+          {#if resolving.get(row.entryId) === 'discard'}
             <LoaderCircle class="motion-safe:animate-spin" size={16} />
             {row.conflict ? 'Using server version…' : 'Discarding local edit…'}
           {:else}{row.conflict ? 'Use server' : 'Discard local edit'}{/if}
@@ -301,7 +316,7 @@
     <p class="line" role="status">
       <LoaderCircle class="motion-safe:animate-spin" size={18} />Loading library…
     </p>
-  {:else if tab === 'Library' && !library.movies.length}
+  {:else if tab === 'Library' && !library.collection.length}
     <section class="empty">
       <h2>Start your library</h2>
       <p>Save movies for later, pick what to watch next and keep a record of every viewing.</p>
@@ -310,41 +325,43 @@
       </button>
     </section>
   {:else if tab === 'History'}
-    {#each views as view, i (`${view.m.id}-${i}`)}
-      <button class="row" onclick={() => (editing = view.m)}>
-        {@render poster(view.m)}<strong>{view.m.title}</strong><span>
+    {#each views as view, i (`${view.item.entry.id}-${i}`)}
+      <button class="row" onclick={() => (editing = view.item)}>
+        {@render poster(view.item.entry)}<strong>{view.item.entry.title}</strong><span>
           {view.finished ? 'Watched' : 'Started'}
         </span><span>{view.day ?? 'Undated'}</span>
       </button>
     {:else}<p>Start watching a movie to record your first viewing.</p>{/each}
   {:else if tab === 'Queue'}
-    {#each queue as m, i (m.id)}
-      {@const moveUp = moving?.id === m.id && moving.step === -1}
-      {@const moveDown = moving?.id === m.id && moving.step === 1}
+    {#each queue as item, i (item.entry.id)}
+      {@const moveUp = moving?.id === item.entry.id && moving.step === -1}
+      {@const moveDown = moving?.id === item.entry.id && moving.step === 1}
       <div class="row">
         <span>{i + 1}</span><button
           class="grow min-w-0 justify-start!"
-          onclick={() => (editing = m)}
+          onclick={() => (editing = item)}
         >
-          {@render poster(m)}<strong>{m.title}</strong>
+          {@render poster(item.entry)}<strong>{item.entry.title}</strong>
         </button>
-        <span>{priorities[m.priority]}</span>
+        <span>{priorities[item.tracking.priority]}</span>
         <button
           class="icon"
-          aria-label={moveUp ? `Moving ${m.title} up…` : `Move ${m.title} up`}
+          aria-label={moveUp ? `Moving ${item.entry.title} up…` : `Move ${item.entry.title} up`}
           aria-busy={moveUp}
           disabled={!!moving || i === 0}
-          onclick={() => move(m, -1)}
+          onclick={() => move(item, -1)}
         >
           {#if moveUp}<LoaderCircle class="motion-safe:animate-spin" size={18} />
           {:else}<ChevronUp size={18} />{/if}
         </button>
         <button
           class="icon"
-          aria-label={moveDown ? `Moving ${m.title} down…` : `Move ${m.title} down`}
+          aria-label={moveDown
+            ? `Moving ${item.entry.title} down…`
+            : `Move ${item.entry.title} down`}
           aria-busy={moveDown}
           disabled={!!moving || i === queue.length - 1}
-          onclick={() => move(m, 1)}
+          onclick={() => move(item, 1)}
         >
           {#if moveDown}<LoaderCircle class="motion-safe:animate-spin" size={18} />
           {:else}<ChevronDown size={18} />{/if}
@@ -355,13 +372,15 @@
     {#if tab === 'Library' && watching.length}
       <h2 class="mb-4">Continue watching</h2>
       <div class="watching">
-        {#each watching as m (m.id)}
-          <button onclick={() => (editing = m)}>
-            {@render poster(m)}
+        {#each watching as item (item.entry.id)}
+          {@const runtime = item.entry.metadata.runtime}
+          {@const minutes = item.tracking.progress.minutes}
+          <button onclick={() => (editing = item)}>
+            {@render poster(item.entry)}
             <div class="min-w-0 grow">
-              <h3 class="truncate">{m.title}</h3>
-              <p>{m.progress}{m.runtime ? ' / ' + m.runtime : ''} min</p>
-              {#if m.runtime}<progress value={m.progress} max={m.runtime}></progress>{/if}
+              <h3 class="truncate">{item.entry.title}</h3>
+              <p>{minutes}{runtime ? ' / ' + runtime : ''} min</p>
+              {#if runtime}<progress value={minutes} max={runtime}></progress>{/if}
             </div>
             <Play size={19} />
           </button>
@@ -400,7 +419,7 @@
         <select bind:value={status} aria-label="Filter by status">
           <option value="">
             All statuses
-          </option>{#each Object.entries(statuses) as [id, text] (id)}<option value={id}>
+          </option>{#each Object.entries(movieStatusLabels) as [id, text] (id)}<option value={id}>
               {text}
             </option>{/each}
         </select>
@@ -419,17 +438,26 @@
     {/if}
     <p class="mb-4">{filtered.length} {filtered.length === 1 ? 'movie' : 'movies'}</p>
     <section class:cards={grid}>
-      {#each filtered as m (m.id)}
-        <button class:row={!grid} class:card={grid} onclick={() => (editing = m)}>
-          {@render poster(m)}
+      {#each filtered as item (item.entry.id)}
+        <button class:row={!grid} class:card={grid} onclick={() => (editing = item)}>
+          {@render poster(item.entry)}
           <div class="grow min-w-0">
-            <h3 class="truncate">{m.title}</h3>
-            <p>{m.year ? m.year + ' · ' : ''}{statuses[m.status]}</p>
+            <h3 class="truncate">{item.entry.title}</h3>
+            <p>
+              {item.entry.year ? item.entry.year + ' · ' : ''}{statusLabels(item.entry.format)[
+                item.tracking.status
+              ]}
+            </p>
           </div>
-          {#if m.favourite || m.rating}
+          {#if item.tracking.favourite || item.tracking.rating}
             <div class="marks">
-              {#if m.favourite}<Heart size={15} fill="var(--red)" color="var(--red)" />{/if}
-              {#if m.rating}<Star size={14} color="#f9e2af" fill="#f9e2af" />{m.rating}{/if}
+              {#if item.tracking.favourite}<Heart
+                  size={15}
+                  fill="var(--red)"
+                  color="var(--red)"
+                />{/if}
+              {#if item.tracking.rating}<Star size={14} color="#f9e2af" fill="#f9e2af" />{item
+                  .tracking.rating}{/if}
             </div>
           {/if}
         </button>

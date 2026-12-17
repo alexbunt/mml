@@ -1,41 +1,65 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  providerReferenceKey,
+  type CatalogCandidate,
+  type CatalogEntry
+} from '../../src/lib/catalog';
 import Editor from '../../src/lib/Editor.svelte';
 import type { Library } from '../../src/lib/library.svelte';
-import type { Candidate, CatalogEntry, Movie } from '../../src/lib/movie';
-import { newMovie, today } from '../../src/lib/tracking';
+import { collectEntry, today, type CollectionEntry, type Tracking } from '../../src/lib/tracking';
 
-const arrival: Candidate = {
+const arrival: CatalogCandidate = {
+  format: 'movie',
   title: 'Arrival',
   year: 2016,
-  tmdbId: 329865,
   poster: null,
   overview: 'Linguistics meets first contact.',
-  runtime: 116
+  metadata: { runtime: 116 },
+  classifications: [],
+  references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '329865' }]
 };
 
-function makeMovie(overrides: Partial<Movie> = {}): Movie {
-  return { ...newMovie(arrival, 1024), ...overrides };
+function makeEntry(overrides: Partial<CatalogEntry> = {}): CatalogEntry {
+  return { ...structuredClone(arrival), id: crypto.randomUUID(), ...overrides };
 }
 
-function makeEntry(overrides: Partial<CatalogEntry> = {}): CatalogEntry {
-  return { ...arrival, id: crypto.randomUUID(), ...overrides };
+function makeCollection(
+  entryOverrides: Partial<CatalogEntry> = {},
+  trackingOverrides: Partial<Tracking> = {}
+): CollectionEntry {
+  const entry = makeEntry(entryOverrides);
+  const base = collectEntry(entry, 1024);
+  return {
+    entry,
+    tracking: { ...base.tracking, ...trackingOverrides }
+  };
 }
 
 function makeLibrary(
   overrides: Partial<{
     offline: boolean;
-    movies: Movie[];
+    collection: CollectionEntry[];
     catalog: CatalogEntry[];
   }> = {}
 ) {
   const request = vi.fn<Library['request']>();
   const save = vi.fn<Library['save']>().mockResolvedValue(undefined);
   const add = vi.fn<Library['add']>().mockResolvedValue(undefined);
+  const collection = overrides.collection ?? [];
+  const isCollected = (candidate: Pick<CatalogEntry, 'id' | 'references'>) => {
+    const keys = new Set(candidate.references.map(providerReferenceKey));
+    return collection.some(
+      (item) =>
+        item.entry.id === candidate.id ||
+        item.entry.references.some((ref) => keys.has(providerReferenceKey(ref)))
+    );
+  };
   const library = {
     offline: false,
-    movies: [] as Movie[],
+    collection,
     catalog: [] as CatalogEntry[],
+    isCollected,
     request,
     save,
     add,
@@ -50,12 +74,14 @@ describe('Editor.svelte', () => {
   });
 
   it('reversibly switches statuses without clobbering manual progress edits', async () => {
-    const initial = makeMovie({
-      status: 'watching',
-      runtime: 120,
-      progress: 20,
-      history: [{ started: '2026-03-01', finished: null }]
-    });
+    const initial = makeCollection(
+      { metadata: { runtime: 120 } },
+      {
+        status: 'in-progress',
+        progress: { format: 'movie', minutes: 20 },
+        history: [{ started: '2026-03-01', finished: null }]
+      }
+    );
     const { library, save } = makeLibrary();
     const close = vi.fn();
 
@@ -63,6 +89,9 @@ describe('Editor.svelte', () => {
 
     const statusSelect = screen.getByLabelText('Status') as HTMLSelectElement;
     const progressInput = screen.getByLabelText('Progress (min)') as HTMLInputElement;
+
+    // Movie-facing label for in-progress must still read "Watching".
+    expect(statusSelect.options[statusSelect.selectedIndex].textContent?.trim()).toBe('Watching');
 
     // Manual progress edit should be preserved across reversible status switches.
     await fireEvent.input(progressInput, { target: { value: '55' } });
@@ -73,8 +102,8 @@ describe('Editor.svelte', () => {
     expect(progressInput.value).toBe('120');
     expect(progressInput.disabled).toBe(true);
 
-    // Switch back to watching -> restores manual progress (55) and unfinished history.
-    await fireEvent.change(statusSelect, { target: { value: 'watching' } });
+    // Switch back to in-progress -> restores manual progress (55) and unfinished history.
+    await fireEvent.change(statusSelect, { target: { value: 'in-progress' } });
     expect(progressInput.value).toBe('55');
     expect(progressInput.disabled).toBe(false);
 
@@ -82,15 +111,18 @@ describe('Editor.svelte', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
 
-    const saved = save.mock.calls[0][0] as Movie;
-    expect(saved.status).toBe('watching');
-    expect(saved.progress).toBe(55);
+    const saved = save.mock.calls[0][0] as Tracking;
+    expect(saved.status).toBe('in-progress');
+    expect(saved.progress).toEqual({ format: 'movie', minutes: 55 });
     expect(saved.history).toEqual([{ started: '2026-03-01', finished: null }]);
     expect(close).toHaveBeenCalledTimes(1);
   });
 
   it('undoes automatic history & progress changes when switching from backlog -> completed -> backlog', async () => {
-    const initial = makeMovie({ status: 'backlog', runtime: 116, progress: 10, history: [] });
+    const initial = makeCollection(
+      { metadata: { runtime: 116 } },
+      { status: 'backlog', progress: { format: 'movie', minutes: 10 }, history: [] }
+    );
     const { library, save } = makeLibrary();
     render(Editor, { library, initial, close: vi.fn() });
 
@@ -107,12 +139,12 @@ describe('Editor.svelte', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
-    expect((save.mock.calls[0][0] as Movie).history).toEqual([]);
-    expect((save.mock.calls[0][0] as Movie).progress).toBe(10);
+    expect((save.mock.calls[0][0] as Tracking).history).toEqual([]);
+    expect((save.mock.calls[0][0] as Tracking).progress).toEqual({ format: 'movie', minutes: 10 });
   });
 
   it('parses comma-separated tags with trimming and deduplication', async () => {
-    const initial = makeMovie({ tags: ['old'] });
+    const initial = makeCollection({}, { tags: ['old'] });
     const { library, save } = makeLibrary();
     const close = vi.fn();
 
@@ -125,17 +157,19 @@ describe('Editor.svelte', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
     await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
-    expect((save.mock.calls[0][0] as Movie).tags).toEqual(['sci-fi', 'noir', 'classic']);
+    expect((save.mock.calls[0][0] as Tracking).tags).toEqual(['sci-fi', 'noir', 'classic']);
     expect(close).toHaveBeenCalledTimes(1);
   });
 
   it('shows validation errors for progress exceeding runtime and inverted history dates', async () => {
-    const initial = makeMovie({
-      status: 'watching',
-      runtime: 90,
-      progress: 30,
-      history: [{ started: '2026-04-01', finished: null }]
-    });
+    const initial = makeCollection(
+      { metadata: { runtime: 90 } },
+      {
+        status: 'in-progress',
+        progress: { format: 'movie', minutes: 30 },
+        history: [{ started: '2026-04-01', finished: null }]
+      }
+    );
     const { library, save } = makeLibrary();
     render(Editor, { library, initial, close: vi.fn() });
 
@@ -164,9 +198,9 @@ describe('Editor.svelte', () => {
     expect(save).not.toHaveBeenCalled();
   });
 
-  it('shows Rewatch button only when movie.status and originalStatus are both completed', async () => {
+  it('shows Rewatch button only when status and originalStatus are both completed', async () => {
     // 1. Opened as backlog -> switched to completed -> Rewatch must NOT appear.
-    const backlogMovie = makeMovie({ status: 'backlog', runtime: 100 });
+    const backlogMovie = makeCollection({ metadata: { runtime: 100 } }, { status: 'backlog' });
     const { library: lib1 } = makeLibrary();
     render(Editor, { library: lib1, initial: backlogMovie, close: vi.fn() });
 
@@ -176,12 +210,14 @@ describe('Editor.svelte', () => {
     cleanup();
 
     // 2. Opened as completed -> Rewatch IS shown; clicking it starts a rewatch and hides Rewatch.
-    const completedMovie = makeMovie({
-      status: 'completed',
-      runtime: 100,
-      progress: 100,
-      history: [{ started: '2026-01-01', finished: '2026-01-02' }]
-    });
+    const completedMovie = makeCollection(
+      { metadata: { runtime: 100 } },
+      {
+        status: 'completed',
+        progress: { format: 'movie', minutes: 100 },
+        history: [{ started: '2026-01-01', finished: '2026-01-02' }]
+      }
+    );
     const { library: lib2, save } = makeLibrary();
     render(Editor, { library: lib2, initial: completedMovie, close: vi.fn() });
 
@@ -190,7 +226,7 @@ describe('Editor.svelte', () => {
 
     await fireEvent.click(rewatchBtn);
     expect(screen.queryByRole('button', { name: /Rewatch/i })).toBeNull();
-    expect((screen.getByLabelText('Status') as HTMLSelectElement).value).toBe('watching');
+    expect((screen.getByLabelText('Status') as HTMLSelectElement).value).toBe('in-progress');
     expect((screen.getByLabelText('Progress (min)') as HTMLInputElement).value).toBe('0');
 
     // Switching back to completed reverses the rewatch cleanly.
@@ -202,7 +238,7 @@ describe('Editor.svelte', () => {
     await fireEvent.click(screen.getByRole('button', { name: /Rewatch/i }));
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
-    expect((save.mock.calls[0][0] as Movie).history).toEqual([
+    expect((save.mock.calls[0][0] as Tracking).history).toEqual([
       { started: '2026-01-01', finished: '2026-01-02' },
       { started: today(), finished: null }
     ]);
@@ -210,11 +246,18 @@ describe('Editor.svelte', () => {
 
   it('collects matching cached entries offline without offering TMDB search or duplicate membership', async () => {
     const collected = makeEntry();
-    const available = makeEntry({ title: 'The First Arrival', year: 1996, tmdbId: null });
+    const available = makeEntry({ title: 'The First Arrival', year: 1996, references: [] });
     const { library, request, add, save } = makeLibrary({
       offline: true,
-      catalog: [collected, available, makeEntry({ title: 'Alien', tmdbId: 348 })],
-      movies: [makeMovie()]
+      catalog: [
+        collected,
+        available,
+        makeEntry({
+          title: 'Alien',
+          references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '348' }]
+        })
+      ],
+      collection: [collectEntry(collected, 1024)]
     });
     const close = vi.fn();
     render(Editor, { library, initial: null, close });
@@ -242,30 +285,37 @@ describe('Editor.svelte', () => {
   ])(
     'imports TMDB metadata with $label after deduping search and retrying details',
     async ({ label, collect }) => {
-      const knownTitle: Candidate = {
+      const knownTitle: CatalogCandidate = {
+        format: 'movie',
         title: 'Alien',
         year: 1979,
-        tmdbId: 348,
         poster: null,
         overview: 'Classic.',
-        runtime: null
+        metadata: { runtime: null },
+        classifications: [],
+        references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '348' }]
       };
-      const detailCandidate: Candidate = {
+      const detailCandidate: CatalogCandidate = {
+        format: 'movie',
         title: 'Aliens',
         year: 1986,
-        tmdbId: 679,
         poster: 'https://image.tmdb.org/t/p/w500/aliens.jpg',
         overview: 'This time it is war.',
-        runtime: 137
+        metadata: { runtime: 137 },
+        classifications: [],
+        references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '679' }]
       };
 
       const { library, request, add, save } = makeLibrary({
         catalog: [
           makeEntry({ ...knownTitle, title: 'Xenomorph' }),
-          makeEntry({ ...detailCandidate, tmdbId: null })
+          makeEntry({ ...detailCandidate, references: [] })
         ]
       });
-      const searchCandidate = { ...detailCandidate, runtime: null };
+      const searchCandidate: CatalogCandidate = {
+        ...detailCandidate,
+        metadata: { runtime: null }
+      };
       const details = Promise.withResolvers<Response>();
       request
         .mockResolvedValueOnce(Response.json([knownTitle, searchCandidate, searchCandidate]))
@@ -324,15 +374,13 @@ describe('Editor.svelte', () => {
   );
 
   it('preserves existing TMDB metadata without a runtime and retries a failed save', async () => {
-    const metadata: Candidate = {
+    const initial = makeCollection({
       title: 'Arrival',
       year: 2016,
-      tmdbId: 329865,
       poster: 'https://image.tmdb.org/t/p/w500/arrival.jpg',
       overview: 'Linguistics meets first contact.',
-      runtime: null
-    };
-    const initial = makeMovie(metadata);
+      metadata: { runtime: null }
+    });
     const { library, save } = makeLibrary();
     let rejectSave!: (reason: Error) => void;
     save.mockReturnValueOnce(new Promise<void>((_, reject) => (rejectSave = reject)));
@@ -363,7 +411,7 @@ describe('Editor.svelte', () => {
     await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
     expect(save).toHaveBeenNthCalledWith(
       2,
-      expect.objectContaining({ ...metadata, notes: 'Revisit' })
+      expect.objectContaining({ entryId: initial.entry.id, notes: 'Revisit' })
     );
   });
 
@@ -373,7 +421,7 @@ describe('Editor.svelte', () => {
   ])(
     'lets $label create a distinct manual entry despite a title and year match',
     async ({ label, collect }) => {
-      const match = makeEntry({ title: 'Solaris', year: 1972, tmdbId: null });
+      const match = makeEntry({ title: 'Solaris', year: 1972, references: [] });
       const { library, add, save } = makeLibrary({ catalog: [match], offline: true });
       const attempt = Promise.withResolvers<void>();
       add.mockReturnValueOnce(attempt.promise);
@@ -402,12 +450,14 @@ describe('Editor.svelte', () => {
       const [firstAttempt] = add.mock.calls[0];
       expect(firstAttempt).toEqual({
         id: expect.any(String),
+        format: 'movie',
         title: 'SOLARIS',
         year: 1972,
-        runtime: null,
-        tmdbId: null,
         poster: null,
-        overview: ''
+        overview: '',
+        metadata: { runtime: null },
+        classifications: [],
+        references: []
       });
       expect(firstAttempt.id).not.toBe(match.id);
       expect(add).toHaveBeenCalledWith(firstAttempt, collect);
@@ -434,7 +484,12 @@ describe('Editor.svelte', () => {
   );
 
   it('keeps existing manual metadata read-only while saving personal edits', async () => {
-    const initial = makeMovie({ title: 'Solaris', year: 1972, runtime: 167, tmdbId: null });
+    const initial = makeCollection({
+      title: 'Solaris',
+      year: 1972,
+      metadata: { runtime: 167 },
+      references: []
+    });
     const { library, add, save } = makeLibrary();
     render(Editor, { library, initial, close: vi.fn() });
 
@@ -446,12 +501,12 @@ describe('Editor.svelte', () => {
 
     await fireEvent.input(screen.getByLabelText('Private notes'), { target: { value: 'Revisit' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-    expect(save).toHaveBeenCalledExactlyOnceWith({ ...initial, notes: 'Revisit' });
+    expect(save).toHaveBeenCalledExactlyOnceWith({ ...initial.tracking, notes: 'Revisit' });
     expect(add).not.toHaveBeenCalled();
   });
 
   it('soft-deletes movie through the delete confirmation flow', async () => {
-    const initial = makeMovie({ title: 'Solaris', version: 3 });
+    const initial = makeCollection({ title: 'Solaris' }, { version: 3 });
     const { library, save } = makeLibrary();
     const close = vi.fn();
 
@@ -472,7 +527,7 @@ describe('Editor.svelte', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Remove movie' }));
 
     await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
-    expect(save).toHaveBeenCalledWith({ ...initial, deleted: true });
+    expect(save).toHaveBeenCalledWith({ ...initial.tracking, deleted: true });
     expect(close).toHaveBeenCalledTimes(1);
   });
 });

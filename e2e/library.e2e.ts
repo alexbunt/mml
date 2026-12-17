@@ -24,7 +24,7 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await expect(editDialog.getByLabel('Title', { exact: true })).toHaveCount(0);
     await expect(editDialog.getByLabel('Year', { exact: true })).toHaveCount(0);
     await expect(editDialog.getByLabel('Runtime (min)', { exact: true })).toHaveCount(0);
-    await editDialog.getByLabel('Status').selectOption('watching');
+    await editDialog.getByLabel('Status').selectOption('in-progress');
     await editDialog.getByLabel('Progress (min)').fill('60');
     await editDialog.getByRole('button', { name: 'Save changes' }).click();
     await expect(editDialog).toBeHidden();
@@ -67,7 +67,7 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await expect(editDialog.getByText('Viewing history (1)')).toBeVisible();
     await editDialog.getByRole('button', { name: 'Rewatch' }).click();
 
-    await expect(editDialog.getByLabel('Status')).toHaveValue('watching');
+    await expect(editDialog.getByLabel('Status')).toHaveValue('in-progress');
     await expect(editDialog.getByLabel('Progress (min)')).toHaveValue('0');
     await expect(editDialog.getByText('Viewing history (2)')).toBeVisible();
     await editDialog.getByRole('button', { name: 'Save changes' }).click();
@@ -98,7 +98,7 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await addManualMovie(page, {
       title: 'Middle Ground',
       year: 2022,
-      status: 'watching',
+      status: 'in-progress',
       priority: 'urgent',
       rating: 8.5,
       tags: ['sci-fi', 'drama']
@@ -241,13 +241,12 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     expect(filePath).toBeTruthy();
 
     const parsed = JSON.parse(await readFile(filePath!, 'utf8')) as Array<{
-      title: string;
-      year: number | null;
-      favourite: boolean;
+      entry: { title: string; year: number | null };
+      tracking: { favourite: boolean };
     }>;
     expect(parsed).toHaveLength(2);
-    expect(parsed.map((m) => m.title).sort()).toEqual(['Export One', 'Export Two']);
-    expect(parsed.find((m) => m.title === 'Export Two')?.favourite).toBe(true);
+    expect(parsed.map((item) => item.entry.title).sort()).toEqual(['Export One', 'Export Two']);
+    expect(parsed.find((item) => item.entry.title === 'Export Two')?.tracking.favourite).toBe(true);
   });
 
   test('soft-deletes a movie via confirmation dialog and stays deleted after reload', async ({

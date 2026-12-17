@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { CatalogEntry } from '../src/lib/movie';
+import type { CatalogEntry } from '../src/lib/catalog';
 import {
   addManualMovie,
   getSessionUserId,

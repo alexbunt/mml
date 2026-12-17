@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import postgres from 'postgres';
-import type { CatalogEntry, Movie } from '../src/lib/movie';
+import type { CatalogEntry } from '../src/lib/catalog';
+import type { CollectionEntry } from '../src/lib/tracking';
 import { uniqueUser } from './helpers';
 
 type Account = { id: string; name: string; email: string; admin: boolean };
@@ -58,12 +59,12 @@ async function collect(actor: Actor, entry: CatalogEntry) {
     data: { entry, collect: true }
   });
   await expect(response).toBeOK();
-  const { movie }: { movie: Movie } = await response.json();
-  return movie;
+  const { collection }: { collection: CollectionEntry } = await response.json();
+  return collection;
 }
 
-async function movies(actor: Actor): Promise<Movie[]> {
-  const response = await actor.page.request.get('/api/movies', {
+async function collection(actor: Actor): Promise<CollectionEntry[]> {
+  const response = await actor.page.request.get('/api/tracking', {
     headers: userHeaders(actor.user.id)
   });
   await expect(response).toBeOK();
@@ -140,31 +141,47 @@ test.describe('Instance administrators on a fresh database', () => {
       });
 
       await test.step('Keep Tracking private even for a shared catalog entry', async () => {
-        const entry = {
+        const entry: CatalogEntry = {
           id: crypto.randomUUID(),
+          format: 'movie',
           title: 'One catalog entry, two collections',
           year: null,
-          runtime: null,
-          tmdbId: null,
           poster: null,
-          overview: ''
+          overview: '',
+          metadata: { runtime: null },
+          classifications: [],
+          references: []
         };
         await collect(admin, entry);
-        const memberMovie = await collect(member, entry);
-        const saved = await member.page.request.put('/api/movies', {
+        const memberItem = await collect(member, entry);
+        const saved = await member.page.request.put('/api/tracking', {
           headers: { ...userHeaders(member.user.id), 'Idempotency-Key': crypto.randomUUID() },
-          data: { ...memberMovie, favourite: true, notes: 'Private member notes' }
+          data: { ...memberItem.tracking, favourite: true, notes: 'Private member notes' }
         });
         await expect(saved).toBeOK();
-        expect(await movies(member)).toEqual([
-          expect.objectContaining({ id: entry.id, favourite: true, notes: 'Private member notes' })
+        expect(await collection(member)).toEqual([
+          {
+            entry,
+            tracking: expect.objectContaining({
+              entryId: entry.id,
+              favourite: true,
+              notes: 'Private member notes'
+            })
+          }
         ]);
-        expect(await movies(admin)).toEqual([
-          expect.objectContaining({ id: entry.id, favourite: false, notes: '' })
+        expect(await collection(admin)).toEqual([
+          {
+            entry,
+            tracking: expect.objectContaining({
+              entryId: entry.id,
+              favourite: false,
+              notes: ''
+            })
+          }
         ]);
         expect(
           (
-            await admin.page.request.get('/api/movies', { headers: userHeaders(member.user.id) })
+            await admin.page.request.get('/api/tracking', { headers: userHeaders(member.user.id) })
           ).status()
         ).toBe(401);
       });

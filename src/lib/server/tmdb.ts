@@ -1,6 +1,7 @@
 import { error } from '@sveltejs/kit';
 import { z } from 'zod';
-import { posterPattern, type Candidate } from '../movie';
+import type { CatalogCandidate } from '../catalog';
+import { posterPattern } from '../movie';
 
 export const film = z
   .object({
@@ -11,15 +12,20 @@ export const film = z
     poster_path: z.string().nullish(),
     runtime: z.int().nullish()
   })
-  .transform((item): Candidate => {
+  .transform((item): CatalogCandidate => {
     const year = Number(item.release_date?.slice(0, 4));
     const poster = item.poster_path ? 'https://image.tmdb.org/t/p/w500' + item.poster_path : null;
     return {
+      format: 'movie',
       title: item.title.trim().slice(0, 500),
       year: Number.isInteger(year) && year >= 1800 && year <= 9999 ? year : null,
       overview: (item.overview ?? '').slice(0, 20000),
-      runtime: item.runtime && item.runtime > 0 && item.runtime <= 2147483647 ? item.runtime : null,
-      tmdbId: item.id,
+      metadata: {
+        runtime:
+          item.runtime && item.runtime > 0 && item.runtime <= 2147483647 ? item.runtime : null
+      },
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'movie', externalId: String(item.id) }],
       poster: poster && posterPattern.test(poster) ? poster : null
     };
   });

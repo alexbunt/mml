@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { CatalogEntry } from '../src/lib/movie';
+import type { CatalogEntry } from '../src/lib/catalog';
 import { getSessionUserId, signUp, uniqueUser, waitForSynced } from './helpers';
 
 test('separates shared Dune catalog entries from private collection and tracking', async ({
@@ -9,26 +9,30 @@ test('separates shared Dune catalog entries from private collection and tracking
   const title = `Dune ${crypto.randomUUID()}`;
   const tmdbId = 1_000_000_000 + (crypto.getRandomValues(new Uint32Array(1))[0]! % 500_000_000);
   const recent = {
+    format: 'movie',
     title,
     year: 2021,
-    tmdbId,
     poster: null,
     overview: 'Paul Atreides travels to Arrakis.',
-    runtime: 155
+    metadata: { runtime: 155 },
+    classifications: [],
+    references: [{ provider: 'tmdb', mediaType: 'movie', externalId: String(tmdbId) }]
   };
   const original = {
+    format: 'movie',
     title,
     year: 1984,
-    tmdbId: tmdbId + 500_000_000,
     poster: null,
     overview: 'A duke’s son leads the people of Arrakis.',
-    runtime: 137
+    metadata: { runtime: 137 },
+    classifications: [],
+    references: [{ provider: 'tmdb', mediaType: 'movie', externalId: String(tmdbId + 500_000_000) }]
   };
   await alice.route(/\/api\/search(\/|\?|$)/, (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/search') return route.fulfill({ json: [recent, original] });
-    if (path === `/api/search/${recent.tmdbId}`) return route.fulfill({ json: recent });
-    if (path === `/api/search/${original.tmdbId}`) return route.fulfill({ json: original });
+    if (path === `/api/search/${tmdbId}`) return route.fulfill({ json: recent });
+    if (path === `/api/search/${tmdbId + 500_000_000}`) return route.fulfill({ json: original });
     return route.fulfill({ status: 404 });
   });
   await signUp(alice, uniqueUser('catalog-alice'));
