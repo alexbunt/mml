@@ -82,16 +82,23 @@ export async function getPendingRowCount(page: Page): Promise<number> {
           resolve(0);
           return;
         }
-        const tx = db.transaction('movies', 'readonly');
-        const all = tx.objectStore('movies').getAll();
-        all.onerror = () => {
+        const hasCatalogOps = db.objectStoreNames.contains('catalogOps');
+        const tx = db.transaction(
+          hasCatalogOps ? ['movies', 'catalogOps'] : ['movies'],
+          'readonly'
+        );
+        const movies = tx.objectStore('movies').getAll();
+        const catalogOps = hasCatalogOps ? tx.objectStore('catalogOps').count() : undefined;
+        tx.onabort = () => {
           db.close();
-          reject(all.error);
+          reject(tx.error);
         };
-        all.onsuccess = () => {
-          const rows = all.result as Array<{ pending?: string }>;
+        tx.oncomplete = () => {
+          const rows = movies.result as Array<{ pending?: string; collect?: string }>;
           db.close();
-          resolve(rows.filter((r) => Boolean(r.pending)).length);
+          resolve(
+            rows.filter((row) => row.pending && !row.collect).length + (catalogOps?.result ?? 0)
+          );
         };
       };
     });
@@ -99,11 +106,13 @@ export async function getPendingRowCount(page: Page): Promise<number> {
 }
 
 export async function waitForSynced(page: Page) {
-  await expect(page.locator('header small', { hasText: 'pending' })).toBeHidden();
-  await expect(page.getByRole('button', { name: 'Sync library' }).locator('svg')).not.toHaveClass(
-    /animate-spin/
-  );
+  await expect(page.getByText('Loading library…', { exact: true })).toBeHidden();
   await expect.poll(() => getPendingRowCount(page)).toBe(0);
+  await expect(page.getByRole('button', { name: 'Sync library' })).toHaveAttribute(
+    'aria-busy',
+    'false'
+  );
+  await expect(page.locator('header small', { hasText: 'pending' })).toBeHidden();
 }
 
 export async function waitForServiceWorkerReady(page: Page) {
@@ -118,7 +127,7 @@ export async function waitForServiceWorkerReady(page: Page) {
     .toBe(true);
 }
 
-export async function addManualMovie(page: Page, input: ManualMovieInput) {
+export async function addManualMovie(page: Page, input: ManualMovieInput, collect = true) {
   await page.getByRole('button', { name: 'Add movie', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Add movie' });
   await expect(dialog).toBeVisible();
@@ -131,28 +140,38 @@ export async function addManualMovie(page: Page, input: ManualMovieInput) {
   if (input.runtime !== undefined) {
     await dialog.getByLabel('Runtime (min)').fill(String(input.runtime));
   }
-  if (input.status !== undefined) {
-    await dialog.getByLabel('Status').selectOption(input.status);
-  }
-  if (input.priority !== undefined) {
-    await dialog.getByLabel('Priority').selectOption(input.priority);
-  }
-  if (input.progress !== undefined) {
-    await dialog.getByLabel('Progress (min)').fill(String(input.progress));
-  }
-  if (input.rating !== undefined) {
-    await dialog.getByLabel('Rating').selectOption({ label: `${input.rating} / 10` });
-  }
-  if (input.favourite) {
-    await dialog.getByRole('button', { name: 'Favourite' }).click();
-  }
-  if (input.tags?.length) {
-    await dialog.getByLabel('Tags').fill(input.tags.join(', '));
-  }
-  if (input.notes !== undefined) {
-    await dialog.getByLabel('Private notes').fill(input.notes);
+  await dialog.getByRole('button', { name: collect ? 'Add & collect' : 'Add to catalog' }).click();
+  await expect(dialog).toBeHidden();
+
+  const { status, priority, progress, rating, favourite, tags, notes } = input;
+  if (
+    !collect ||
+    (status === undefined &&
+      priority === undefined &&
+      progress === undefined &&
+      rating === undefined &&
+      !favourite &&
+      !tags?.length &&
+      notes === undefined)
+  ) {
+    return;
   }
 
-  await dialog.getByRole('button', { name: 'Add to library' }).click();
-  await expect(dialog).toBeHidden();
+  await page
+    .locator('section.cards button.card')
+    .filter({ has: page.getByText(input.title, { exact: true }) })
+    .click();
+  const editor = page.getByRole('dialog', { name: 'Edit movie' });
+  if (status !== undefined) await editor.getByLabel('Status').selectOption(status);
+  if (priority !== undefined) await editor.getByLabel('Priority').selectOption(priority);
+  if (progress !== undefined) await editor.getByLabel('Progress (min)').fill(String(progress));
+  if (rating !== undefined) {
+    await editor.getByLabel('Rating').selectOption({ label: `${rating} / 10` });
+  }
+  if (favourite) await editor.getByRole('button', { name: 'Favourite' }).click();
+  if (tags?.length) await editor.getByLabel('Tags').fill(tags.join(', '));
+  if (notes !== undefined) await editor.getByLabel('Private notes').fill(notes);
+
+  await editor.getByRole('button', { name: 'Save changes' }).click();
+  await expect(editor).toBeHidden();
 }

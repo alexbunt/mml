@@ -7,12 +7,18 @@
 
   let session = $state<Session>();
   let register = $state(false);
-  let loading = $state(true);
-  let busy = $state(false);
+  let sessionCheck = $state<'initial' | 'retry' | null>('initial');
+  let pendingAuth = $state<string>();
+  let busy = $derived(pendingAuth !== undefined);
   let message = $state('');
   let name = $state('');
   let email = $state('');
   let password = $state('');
+
+  function focusField(input: HTMLInputElement) {
+    input.focus();
+    if (input.value) input.select();
+  }
 
   function readCachedSession(): Session | null {
     const raw = localStorage.getItem('mml-session');
@@ -37,7 +43,6 @@
   }
 
   async function refresh() {
-    loading = true;
     try {
       const res = await fetch('/api/session', { signal: AbortSignal.timeout(8000) });
       if (!res.ok) throw new Error('Cannot reach account service.');
@@ -50,9 +55,17 @@
       if (cached) session = cached;
       else message = 'Connect to the server to sign in.';
     } finally {
-      loading = false;
+      sessionCheck = null;
     }
   }
+
+  function retry() {
+    if (sessionCheck) return;
+    sessionCheck = 'retry';
+    message = '';
+    void refresh();
+  }
+
   onMount(() => {
     if (new URLSearchParams(location.search).has('error'))
       message = 'Account connection failed. Try another sign-in method.';
@@ -65,10 +78,14 @@
   });
 
   async function submit(provider?: string) {
-    busy = true;
+    if (busy) return;
+    pendingAuth = provider ?? 'password';
     message = '';
     try {
-      if (provider) return await loginProvider(provider);
+      if (provider !== undefined) {
+        await loginProvider(provider);
+        return;
+      }
       const result = register
         ? await authClient.signUp.email({ name: name.trim(), email, password })
         : await authClient.signIn.email({ email, password });
@@ -76,9 +93,9 @@
       password = '';
       await refresh();
     } catch (e) {
-      message = (e as Error).message;
+      message = e instanceof Error ? e.message : 'Sign-in failed.';
     } finally {
-      busy = false;
+      pendingAuth = undefined;
     }
   }
 </script>
@@ -99,9 +116,27 @@
     <section class="access">
       <div class="signin">
         {#if !session}
-          {#if message && !loading}<p role="alert">{message}</p>
-            <button class="primary" onclick={refresh}>Retry</button>
-          {:else}<LoaderCircle class="animate-spin" aria-label="Loading" />{/if}
+          {#if sessionCheck === 'initial'}
+            <div class="session-status" role="status">
+              <LoaderCircle size={18} class="motion-safe:animate-spin" aria-hidden="true" />
+              Checking session…
+            </div>
+          {:else}
+            {#if message}<p role="alert">{message}</p>{/if}
+            <button
+              class="primary"
+              aria-busy={sessionCheck === 'retry'}
+              disabled={sessionCheck === 'retry'}
+              onclick={retry}
+            >
+              {#if sessionCheck === 'retry'}
+                <LoaderCircle size={18} class="motion-safe:animate-spin" aria-hidden="true" />
+                Retrying…
+              {:else}
+                Retry
+              {/if}
+            </button>
+          {/if}
         {:else}
           <h2>{register ? 'Create your account' : 'Welcome back'}</h2>
           <p>
@@ -112,10 +147,16 @@
           {#each session.providers as provider (provider.id)}
             <button
               class="secondary w-full mb-3"
+              aria-busy={pendingAuth === provider.id}
               disabled={busy}
               onclick={() => submit(provider.id)}
             >
-              <KeyRound size={17} /> Continue with {provider.name}
+              {#if pendingAuth === provider.id}
+                <LoaderCircle size={17} class="motion-safe:animate-spin" aria-hidden="true" />
+                Connecting to {provider.name}…
+              {:else}
+                <KeyRound size={17} /> Continue with {provider.name}
+              {/if}
             </button>
           {/each}
           {#if session.providers.length && session.password}<div class="divider">or</div>{/if}
@@ -133,6 +174,7 @@
                     pattern=".*\S.*"
                     maxlength="80"
                     bind:value={name}
+                    {@attach focusField}
                     placeholder="Your name"
                   />
                 </label>{/if}
@@ -141,6 +183,7 @@
                   type="email"
                   autocomplete="email"
                   bind:value={email}
+                  {@attach !register && focusField}
                   placeholder="you@example.com"
                   required
                 />
@@ -156,9 +199,14 @@
                   placeholder={register ? 'At least 8 characters' : 'Enter your password'}
                 />
               </label>
-              <button class="primary" disabled={busy}>
-                {register ? 'Create account' : 'Sign in'}
-                <ArrowRight size={18} />
+              <button class="primary" aria-busy={pendingAuth === 'password'} disabled={busy}>
+                {#if pendingAuth === 'password'}
+                  {register ? 'Creating account…' : 'Signing in…'}
+                  <LoaderCircle size={18} class="motion-safe:animate-spin" aria-hidden="true" />
+                {:else}
+                  {register ? 'Create account' : 'Sign in'}
+                  <ArrowRight size={18} />
+                {/if}
               </button>
             </form>
             {#if session.registration}
@@ -166,7 +214,9 @@
                 {register ? 'Already have an account?' : 'New to MML?'}
                 <button
                   class="link"
+                  disabled={busy}
                   onclick={() => {
+                    if (busy) return;
                     register = !register;
                     message = '';
                   }}
@@ -214,6 +264,11 @@
   }
   .signin {
     width: min(386px, 100%);
+  }
+  .session-status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
   h2 {
     font-size: 34px;

@@ -51,7 +51,7 @@ export const auth = betterAuth({
   appName: 'My Media List',
   baseURL: env.BETTER_AUTH_URL,
   secret: building ? crypto.randomUUID() : env.BETTER_AUTH_SECRET,
-  database: drizzleAdapter(db, { provider: 'pg', schema }),
+  database: drizzleAdapter(db, { provider: 'pg', schema, transaction: true }),
   emailAndPassword: { enabled: password, disableSignUp: !registration },
   account: {
     accountLinking: { enabled: true, disableImplicitLinking: true },

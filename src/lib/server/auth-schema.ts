@@ -1,14 +1,39 @@
-import { boolean, index, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import {
+  boolean,
+  check,
+  index,
+  integer,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex
+} from 'drizzle-orm/pg-core';
 
 export const user = pgTable('user', {
   id: text('id').primaryKey(),
   name: text('name').notNull(),
   email: text('email').notNull().unique(),
   emailVerified: boolean('email_verified').notNull().default(false),
+  // Application-owned; not a Better Auth additional field.
+  admin: boolean('admin').notNull().default(false),
   image: text('image'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
 });
+
+export const administration = pgTable(
+  'mml_administration',
+  {
+    singleton: boolean('singleton').primaryKey().default(true),
+    bootstrapPending: boolean('bootstrap_pending').notNull(),
+    administratorCount: integer('administrator_count')
+  },
+  (table) => [
+    check('mml_administration_singleton', sql`${table.singleton}`),
+    check('mml_last_administrator', sql`${table.administratorCount} > 0`)
+  ]
+);
 
 export const session = pgTable(
   'session',

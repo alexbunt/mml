@@ -36,11 +36,19 @@
 - **Offline-first PWA & sync**: Local per-user IndexedDB storage (`Dexie`) and an app-shell Service Worker let you browse, add, edit, reorder, and delete movies offline. Changes sync automatically on reconnect with idempotent retries, ETag conditional fetches, soft-deletes, cross-tab locking (`navigator.locks`), and interactive conflict resolution (_Keep local_ vs. _Use server_).
 - **Complete movie tracking**: Track movies across `Backlog`, `Queued`, `Watching` (with runtime progress bars and a _Continue watching_ shelf), `On hold`, `Dropped`, and `Watched`. Record half-step ratings (`1.0`–`10.0`), favourites, custom tags, private notes, and multi-viewing rewatch history with start/finish dates.
 - **Ordered watch queue**: Reorder queued movies up and down with midpoint queue ordering that syncs cleanly across devices.
-- **Optional TMDB search**: Search and import titles, posters, release years, runtimes, and overviews using a TMDB v4 token — or add entries manually with zero external API keys.
+- **Shared movie catalog**: Find and collect movies already on your instance, import titles and metadata using optional TMDB search, or add movies manually. Each account tracks its own library.
 - **Flexible self-hosted auth**: Powered by Better Auth with email/password login, GitHub OAuth, and generic OpenID Connect (OIDC), registration controls, explicit account linking, encrypted OAuth tokens, and strict `X-MML-User` tenant isolation.
 - **Data portability**: Export your full library to JSON (`mml-library.json`) in one click.
 
+## Using the catalog
+
+Open **Add movie** to search the shared catalog. **Collect** adds an existing entry to **My library**; it starts in Backlog. For a new movie, use TMDB search or **Add manually**. **Add to catalog** shares the entry without collecting it; **Add & collect** does both. Your status, ratings, tags, notes, and viewing history stay private.
+
+Offline, you can search and collect from the catalog already synced to your device, add movies manually, and edit your library. Pending changes sync on reconnect. TMDB search and administrator management require a connection.
+
 ## Quick Start
+
+**Before exposing a fresh instance publicly:** Keep it reachable only by the operator (for example, use Docker Compose’s localhost binding without a public reverse proxy). With registration enabled, create and sign in to the first account using an enabled sign-in method. The first registered account becomes the administrator. Open **Account settings → Manage administrators** and confirm your account is listed as an administrator. If new accounts are not needed, set `AUTH_REGISTRATION_ENABLED=false` and apply the configuration (run `docker compose up -d` for Compose) before allowing public access.
 
 ### Option 1: Docker Compose (Recommended for self-hosting)
 
@@ -121,6 +129,12 @@ bun run start
 | `TMDB_TOKEN`                                            | No         | —       | TMDB API v4 read access token. When unset, manual movie entry still works normally.                 |
 
 > At least one sign-in method (`AUTH_PASSWORD_ENABLED=true`, GitHub, or OIDC) must be enabled.
+
+### Manage administrators
+
+In **Account settings → Manage administrators**, use **Promote** or **Demote** next to a registered account. New accounts after the first are regular members. You can demote your own account, but the last administrator cannot be demoted. Only promote accounts you trust to manage these roles.
+
+On an existing instance with accounts but no administrator, no one is promoted automatically. A database operator must explicitly grant the role to a trusted existing account before using the management dialog.
 
 ## Scripts
 
