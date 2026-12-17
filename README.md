@@ -138,7 +138,7 @@ bun run start
 
 - **Frontend**: SvelteKit 3 (SPA), Svelte 5 runes, Tailwind CSS 4, Dexie (IndexedDB), Lucide icons
 - **Backend**: Bun (`@sveltejs/adapter-bun`), Drizzle ORM, PostgreSQL 17, Better Auth, Zod 4
-- **Tooling & CI**: Nix `devenv`, Docker, ESLint, Prettier, GitHub Actions (CI, PostgreSQL integration tests, Drizzle drift check, Docker + Trivy scan, Gitleaks, `bun audit`, `actionlint` + `zizmor`, CodeQL, Dependabot)
+- **Tooling & CI**: Nix `devenv`, Docker, ESLint, Prettier, GitHub Actions (CI, PostgreSQL integration tests, Drizzle drift check, Docker + Trivy scan, Gitleaks, `bun audit`, `actionlint` + `zizmor`, CodeQL, Renovate)
 
 ## Attribution & License
 
