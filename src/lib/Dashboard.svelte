@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
   import {
     LibraryBig,
     ListOrdered,
@@ -15,6 +16,7 @@
     List,
     CloudOff,
     RefreshCw,
+    LoaderCircle,
     Download,
     LogOut,
     Film,
@@ -22,7 +24,8 @@
     SlidersHorizontal
   } from '@lucide/svelte';
   import { authClient, loginProvider, type Session } from './auth-client';
-  import { Library } from './library.svelte';
+  import { Library, type Row } from './library.svelte';
+  import Administrators from './Administrators.svelte';
   import Editor from './Editor.svelte';
   import type { Movie } from './movie';
   import { statuses, priorities, sortQueue } from './tracking';
@@ -46,10 +49,15 @@
   let grid = $state(true);
   let editing = $state.raw<Movie | null | undefined>();
   let account: HTMLDialogElement;
+  let closeAccount: HTMLButtonElement;
   let message = $state('');
   let accountError = $state('');
   let confirmSignOut = $state(false);
   let signingOut = $state(false);
+  let linkingProvider = $state('');
+  let retryWarning = $state('');
+  let moving = $state.raw<{ id: string; step: -1 | 1 }>();
+  const resolving = new SvelteMap<string, 'keep' | 'discard'>();
   const watching = $derived(library.movies.filter((m) => m.status === 'watching'));
   const queue = $derived(sortQueue(library.movies.filter((m) => m.status === 'queued')));
   const favourites = $derived(library.movies.filter((m) => m.favourite));
@@ -91,15 +99,63 @@
       message = (e as Error).message;
     }
   }
-  function move(movie: Movie, step: -1 | 1) {
-    void act(library.moveQueue(movie.id, step));
+  async function sync() {
+    if (library.syncing) return;
+    retryWarning = library.warning;
+    try {
+      await library.sync();
+    } finally {
+      retryWarning = '';
+    }
+  }
+  async function resolve(row: Row, action: 'keep' | 'discard') {
+    const id = row.movie.id;
+    if (resolving.has(id)) return;
+    resolving.set(id, action);
+    try {
+      await act(action === 'keep' ? library.save(row.movie, true) : library.discard(row));
+    } finally {
+      resolving.delete(id);
+    }
+  }
+  async function discardCatalog(key: string) {
+    const id = `catalog:${key}`;
+    if (resolving.has(id)) return;
+    resolving.set(id, 'discard');
+    try {
+      await act(library.discardCatalog(key));
+    } finally {
+      resolving.delete(id);
+    }
+  }
+  async function move(movie: Movie, step: -1 | 1) {
+    if (moving) return;
+    moving = { id: movie.id, step };
+    try {
+      await act(library.moveQueue(movie.id, step));
+    } finally {
+      moving = undefined;
+    }
   }
   function openAccount() {
     accountError = '';
-    confirmSignOut = false;
+    if (!signingOut) confirmSignOut = false;
     account.showModal();
   }
+  async function linkProvider(provider: string) {
+    if (linkingProvider || signingOut) return;
+    accountError = '';
+    linkingProvider = provider;
+    try {
+      await loginProvider(provider, true);
+    } catch (e) {
+      accountError = e instanceof Error ? e.message : 'Could not connect to provider.';
+    } finally {
+      linkingProvider = '';
+    }
+  }
   async function signOut(force = false) {
+    if (signingOut || linkingProvider || (library.loading && !library.pending.length)) return;
     accountError = '';
     if (!force && library.pending.length) {
       confirmSignOut = true;
@@ -156,8 +212,14 @@
     <div class="line">
       {#if library.offline}<span class="line"><CloudOff size={16} />Offline</span>{/if}
       {#if library.pending.length}<small>{library.pending.length} pending</small>{/if}
-      <button class="icon" aria-label="Sync library" onclick={() => library.sync()}>
-        <RefreshCw class={library.syncing ? 'animate-spin' : ''} size={17} />
+      <button
+        class="icon"
+        aria-label="Sync library"
+        aria-busy={library.syncing}
+        disabled={library.syncing}
+        onclick={sync}
+      >
+        <RefreshCw class={library.syncing ? 'motion-safe:animate-spin' : ''} size={17} />
       </button>
       <button class="avatar" aria-label="Account settings" onclick={openAccount}>
         {user.name.slice(0, 1).toUpperCase()}
@@ -169,10 +231,30 @@
   {#if message}<p role="alert" class="mb-4">
       {message} <button class="link" onclick={() => (message = '')}>Dismiss</button>
     </p>{/if}
-  {#if library.warning}<p role="alert" class="mb-4">
-      {library.warning} <button class="link" onclick={() => library.sync()}>Retry sync</button>
+  {#if library.warning || retryWarning}<p role="alert" class="mb-4">
+      {library.warning || retryWarning}
+      <button class="link" aria-busy={library.syncing} disabled={library.syncing} onclick={sync}>
+        {#if library.syncing}<LoaderCircle class="motion-safe:animate-spin" size={16} />{/if}
+        {library.syncing ? 'Syncing…' : 'Retry sync'}
+      </button>
     </p>{/if}
-  {#each library.pending as row (row.movie.id)}
+  {#each library.catalogErrors as { key, entry, error } (key)}
+    {@const discarding = resolving.has(`catalog:${key}`)}
+    <section class="notice">
+      <p role="alert"><strong>{entry.title}</strong> · {error}</p>
+      <button
+        class="link"
+        aria-busy={discarding}
+        disabled={discarding}
+        onclick={() => discardCatalog(key)}
+      >
+        {#if discarding}
+          <LoaderCircle class="motion-safe:animate-spin" size={16} />Discarding catalog change…
+        {:else}Discard catalog change{/if}
+      </button>
+    </section>
+  {/each}
+  {#each library.pendingRows as row (row.movie.id)}
     {#if row.conflict || row.error}
       <section class="notice">
         <strong>{row.movie.title}</strong> · {row.error || 'Edited on another device.'}
@@ -186,12 +268,27 @@
                 </div>{/each}
             </div>
           </details>
-          <button class="link" onclick={() => act(library.save(row.movie, true))}>
-            Keep local
+          <button
+            class="link"
+            aria-busy={resolving.get(row.movie.id) === 'keep'}
+            disabled={resolving.has(row.movie.id)}
+            onclick={() => resolve(row, 'keep')}
+          >
+            {#if resolving.get(row.movie.id) === 'keep'}
+              <LoaderCircle class="motion-safe:animate-spin" size={16} />Keeping local edit…
+            {:else}Keep local{/if}
           </button>
         {/if}
-        <button class="link" onclick={() => act(library.discard(row))}>
-          {row.conflict ? 'Use server' : 'Discard local edit'}
+        <button
+          class="link"
+          aria-busy={resolving.get(row.movie.id) === 'discard'}
+          disabled={resolving.has(row.movie.id)}
+          onclick={() => resolve(row, 'discard')}
+        >
+          {#if resolving.get(row.movie.id) === 'discard'}
+            <LoaderCircle class="motion-safe:animate-spin" size={16} />
+            {row.conflict ? 'Using server version…' : 'Discarding local edit…'}
+          {:else}{row.conflict ? 'Use server' : 'Discard local edit'}{/if}
         </button>
       </section>
     {/if}
@@ -200,7 +297,11 @@
     <h1>{tab === 'Library' ? 'My library' : tab}</h1>
     <button class="primary" onclick={() => (editing = null)}><Plus size={19} />Add movie</button>
   </div>
-  {#if tab === 'Library' && !library.movies.length}
+  {#if library.loading}
+    <p class="line" role="status">
+      <LoaderCircle class="motion-safe:animate-spin" size={18} />Loading library…
+    </p>
+  {:else if tab === 'Library' && !library.movies.length}
     <section class="empty">
       <h2>Start your library</h2>
       <p>Save movies for later, pick what to watch next and keep a record of every viewing.</p>
@@ -218,6 +319,8 @@
     {:else}<p>Start watching a movie to record your first viewing.</p>{/each}
   {:else if tab === 'Queue'}
     {#each queue as m, i (m.id)}
+      {@const moveUp = moving?.id === m.id && moving.step === -1}
+      {@const moveDown = moving?.id === m.id && moving.step === 1}
       <div class="row">
         <span>{i + 1}</span><button
           class="grow min-w-0 justify-start!"
@@ -228,19 +331,23 @@
         <span>{priorities[m.priority]}</span>
         <button
           class="icon"
-          aria-label={'Move ' + m.title + ' up'}
-          disabled={i === 0}
+          aria-label={moveUp ? `Moving ${m.title} up…` : `Move ${m.title} up`}
+          aria-busy={moveUp}
+          disabled={!!moving || i === 0}
           onclick={() => move(m, -1)}
         >
-          <ChevronUp size={18} />
+          {#if moveUp}<LoaderCircle class="motion-safe:animate-spin" size={18} />
+          {:else}<ChevronUp size={18} />{/if}
         </button>
         <button
           class="icon"
-          aria-label={'Move ' + m.title + ' down'}
-          disabled={i === queue.length - 1}
+          aria-label={moveDown ? `Moving ${m.title} down…` : `Move ${m.title} down`}
+          aria-busy={moveDown}
+          disabled={!!moving || i === queue.length - 1}
           onclick={() => move(m, 1)}
         >
-          <ChevronDown size={18} />
+          {#if moveDown}<LoaderCircle class="motion-safe:animate-spin" size={18} />
+          {:else}<ChevronDown size={18} />{/if}
         </button>
       </div>
     {:else}<p>Set a movie’s status to Queued to plan what to watch next.</p>{/each}
@@ -339,15 +446,33 @@
   bind:this={account}
   onclose={() => {
     accountError = '';
-    confirmSignOut = false;
+    if (!signingOut) confirmSignOut = false;
   }}
   aria-label="Account settings"
 >
   <div class="between mb-4">
     <h2>{user.name}</h2>
-    <button class="icon" onclick={() => account.close()} aria-label="Close"><X size={20} /></button>
+    <button
+      bind:this={closeAccount}
+      class="icon"
+      onclick={() => account.close()}
+      aria-label="Close"
+    >
+      <X size={20} />
+    </button>
   </div>
   <p>{user.email}</p>
+  {#if user.admin === true}
+    {#key user.id}
+      <Administrators
+        {library}
+        userId={user.id}
+        visible={!confirmSignOut}
+        disabled={signingOut || !!linkingProvider}
+        focusAccount={() => closeAccount.focus()}
+      />
+    {/key}
+  {/if}
   {#if confirmSignOut}
     <p class="mt-4">
       You have {library.pending.length} unsynced local {library.pending.length === 1
@@ -358,27 +483,40 @@
       <button class="secondary" disabled={signingOut} onclick={() => (confirmSignOut = false)}>
         Cancel
       </button>
-      <button class="danger" disabled={signingOut} onclick={() => signOut(true)}>
-        Sign out anyway
+      <button
+        class="danger"
+        aria-busy={signingOut}
+        disabled={signingOut}
+        onclick={() => signOut(true)}
+      >
+        {#if signingOut}<LoaderCircle class="motion-safe:animate-spin" size={16} />Signing out…
+        {:else}Sign out anyway{/if}
       </button>
     </div>
   {:else}
     {#each session.providers as provider (provider.id)}
       <button
         class="secondary mt-4 w-full"
-        disabled={session.linked.includes(provider.id)}
-        onclick={() => loginProvider(provider.id, true).catch((e) => (accountError = e.message))}
+        aria-busy={linkingProvider === provider.id}
+        disabled={!!linkingProvider || signingOut || session.linked.includes(provider.id)}
+        onclick={() => linkProvider(provider.id)}
       >
-        {provider.name} · {session.linked.includes(provider.id) ? 'Linked' : 'Link account'}
+        {#if linkingProvider === provider.id}
+          <LoaderCircle class="motion-safe:animate-spin" size={16} />{provider.name} · Linking…
+        {:else}
+          {provider.name} · {session.linked.includes(provider.id) ? 'Linked' : 'Link account'}
+        {/if}
       </button>
     {/each}
     <div class="between my-6">
       <button class="secondary" onclick={download}><Download size={16} />Export JSON</button><button
         class="link"
-        disabled={signingOut}
+        aria-busy={signingOut}
+        disabled={signingOut || !!linkingProvider || (library.loading && !library.pending.length)}
         onclick={() => signOut()}
       >
-        <LogOut size={16} />Sign out
+        {#if signingOut}<LoaderCircle class="motion-safe:animate-spin" size={16} />Signing out…
+        {:else}<LogOut size={16} />Sign out{/if}
       </button>
     </div>
   {/if}

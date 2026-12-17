@@ -20,6 +20,10 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await libraryCard.click();
     const editDialog = page.getByRole('dialog', { name: 'Edit movie' });
     await expect(editDialog).toBeVisible();
+    await expect(editDialog.getByRole('heading', { name: /Inception/ })).toBeVisible();
+    await expect(editDialog.getByLabel('Title', { exact: true })).toHaveCount(0);
+    await expect(editDialog.getByLabel('Year', { exact: true })).toHaveCount(0);
+    await expect(editDialog.getByLabel('Runtime (min)', { exact: true })).toHaveCount(0);
     await editDialog.getByLabel('Status').selectOption('watching');
     await editDialog.getByLabel('Progress (min)').fill('60');
     await editDialog.getByRole('button', { name: 'Save changes' }).click();

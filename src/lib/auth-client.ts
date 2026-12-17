@@ -2,7 +2,7 @@ import { createAuthClient } from 'better-auth/svelte';
 
 export const authClient = createAuthClient();
 export type Session = {
-  user: App.Locals['user'];
+  user: (NonNullable<App.Locals['user']> & { admin?: boolean }) | null;
   providers: { id: string; name: string }[];
   password: boolean;
   registration: boolean;

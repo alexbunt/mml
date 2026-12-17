@@ -71,7 +71,7 @@ describe('Dashboard.svelte', () => {
     setOnline(true);
     localStorage.clear();
     signOutMock.mockReset().mockResolvedValue({ error: null });
-    fetchSpy = vi.fn<typeof fetch>().mockResolvedValue(Response.json([]));
+    fetchSpy = vi.fn<typeof fetch>().mockImplementation(async () => Response.json([]));
     vi.stubGlobal('fetch', fetchSpy);
   });
 
@@ -87,7 +87,10 @@ describe('Dashboard.svelte', () => {
     localStorage.clear();
   });
 
-  function renderDashboard(movies: Movie[]) {
+  function renderDashboard(
+    movies: Movie[],
+    loadMovies: () => Response | Promise<Response> = () => Response.json(movies)
+  ) {
     const userId = `dash-${crypto.randomUUID()}`;
     dbNames.push('mml-' + userId);
     const session = makeSession(userId);
@@ -96,11 +99,52 @@ describe('Dashboard.svelte', () => {
         const body = JSON.parse(String(init.body)) as Movie;
         return Response.json({ ...body, version: body.version + 1 });
       }
-      return Response.json(movies);
+      return String(input) === '/api/movies' ? loadMovies() : Response.json([]);
     });
     const rendered = render(Dashboard, { session, user: session.user! });
     return { ...rendered, userId, session };
   }
+
+  it.each(['populated', 'empty'])('shows loading before a %s library settles', async (result) => {
+    const movie = makeMovie({ title: 'Arrival' });
+    const movies = result === 'populated' ? [movie] : [];
+    let release: ((response: Response) => void) | undefined;
+    const loadMovies = vi.fn(() => new Promise<Response>((resolve) => (release = resolve)));
+    const syncButton = () =>
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Sync library' });
+
+    renderDashboard(movies, loadMovies);
+    try {
+      await vi.waitFor(() => expect(loadMovies).toHaveBeenCalledTimes(1));
+      expect(screen.getByRole('status').textContent).toContain('Loading library…');
+      expect(screen.queryByRole('heading', { name: 'Start your library' })).toBeNull();
+      expect(syncButton().disabled).toBe(true);
+      expect(syncButton().getAttribute('aria-busy')).toBe('true');
+
+      release!(Response.json(movies));
+      await screen.findByRole('heading', {
+        name: movies.length ? movie.title : 'Start your library'
+      });
+      await vi.waitFor(() => expect(syncButton().disabled).toBe(false));
+      expect(screen.queryByText('Loading library…')).toBeNull();
+      if (!movies.length) return;
+
+      await fireEvent.click(syncButton());
+      await vi.waitFor(() => expect(loadMovies).toHaveBeenCalledTimes(2));
+      expect(screen.getByRole('heading', { name: movie.title })).toBeTruthy();
+      expect(screen.queryByText('Loading library…')).toBeNull();
+      expect(syncButton().disabled).toBe(true);
+      expect(syncButton().getAttribute('aria-busy')).toBe('true');
+
+      release!(
+        Response.json([{ ...movie, title: 'Arrival (updated)', version: movie.version + 1 }])
+      );
+      await screen.findByRole('heading', { name: 'Arrival (updated)' });
+      await vi.waitFor(() => expect(syncButton().disabled).toBe(false));
+    } finally {
+      release?.(Response.json(movies));
+    }
+  });
 
   it('supports search, status/priority/tag filters, reset, sorting, and grid/list toggle', async () => {
     const movies = [
@@ -281,7 +325,7 @@ describe('Dashboard.svelte', () => {
         serverMovies.set(saved.id, saved);
         return Response.json(saved);
       }
-      return Response.json([...serverMovies.values()]);
+      return Response.json(String(input) === '/api/movies' ? [...serverMovies.values()] : []);
     });
 
     const { container } = render(Dashboard, { session, user: session.user! });
@@ -320,9 +364,9 @@ describe('Dashboard.svelte', () => {
     const replaceSpy = vi.fn();
     vi.stubGlobal('location', { ...window.location, replace: replaceSpy });
 
-    fetchSpy.mockImplementation(async (_input, init) => {
+    fetchSpy.mockImplementation(async (input, init) => {
       if (init?.method === 'PUT') return new Response('Offline', { status: 503 });
-      return Response.json([first, second]);
+      return Response.json(String(input) === '/api/movies' ? [first, second] : []);
     });
 
     render(Dashboard, { session, user: session.user! });
@@ -357,6 +401,95 @@ describe('Dashboard.svelte', () => {
     await vi.waitFor(() => expect(signOutMock).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => expect(replaceSpy).toHaveBeenCalledWith('/'));
     expect(localStorage.getItem('mml-session')).toBeNull();
+  });
+
+  it('counts an offline catalog-only add before sign-out and lets the user discard it if rejected', async () => {
+    setOnline(false);
+    const userId = `catalog-${crypto.randomUUID()}`;
+    dbNames.push('mml-' + userId);
+    const session = makeSession(userId);
+    fetchSpy.mockImplementation(async (input, init) => {
+      if (String(input) === '/api/catalog' && init?.method === 'POST') {
+        return Response.json({ message: 'Catalog entry rejected.' }, { status: 422 });
+      }
+      return Response.json([]);
+    });
+
+    render(Dashboard, { session, user: session.user! });
+    await screen.findByRole('heading', { name: 'Start your library' });
+    await fireEvent.click(screen.getByRole('button', { name: 'Add movie' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add manually' }));
+    await fireEvent.input(screen.getByRole('textbox', { name: 'Title' }), {
+      target: { value: 'Uncollected movie' }
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Add to catalog' }));
+
+    await screen.findByText('1 pending');
+    expect(screen.getByRole('heading', { name: 'Start your library' })).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Account settings' }));
+    const account = within(screen.getByRole('dialog', { name: 'Account settings' }));
+    await fireEvent.click(account.getByRole('button', { name: 'Sign out' }));
+    expect(account.getByText(/1 unsynced local edit/)).toBeTruthy();
+    expect(signOutMock).not.toHaveBeenCalled();
+    await fireEvent.click(account.getByRole('button', { name: 'Close' }));
+
+    setOnline(true);
+    await fireEvent.click(screen.getByRole('button', { name: 'Sync library' }));
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'Uncollected movie · Catalog entry rejected.'
+    );
+    await fireEvent.click(screen.getByRole('button', { name: 'Discard catalog change' }));
+    await vi.waitFor(() => {
+      expect(screen.queryByText('1 pending')).toBeNull();
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+  });
+
+  it('hides account data when administrator requests return invalid data or reject access', async () => {
+    const userId = `roles-${crypto.randomUUID()}`;
+    dbNames.push('mml-' + userId);
+    const session = makeSession(userId);
+    const admin = { ...session.user!, admin: true };
+    const accountRow = { id: admin.id, name: admin.name, email: admin.email, admin: true };
+    const list = vi
+      .fn()
+      .mockImplementationOnce(() => Response.json([{ ...accountRow, admin: 'true' }]))
+      .mockImplementation(() => Response.json([accountRow]));
+    const change = vi
+      .fn()
+      .mockImplementationOnce(() => Response.json({}, { status: 409 }))
+      .mockImplementation(() => Response.json({}, { status: 403 }));
+    fetchSpy.mockImplementation(async (input, init) => {
+      if (String(input) === '/api/admin/users') return init?.method === 'PUT' ? change() : list();
+      return Response.json([]);
+    });
+
+    const { rerender } = render(Dashboard, { session, user: session.user! });
+    await fireEvent.click(screen.getByRole('button', { name: 'Account settings' }));
+    const account = within(screen.getByRole('dialog', { name: 'Account settings' }));
+    expect(account.queryByRole('button', { name: 'Manage administrators' })).toBeNull();
+
+    await rerender({ session: { ...session, user: admin }, user: admin });
+    await fireEvent.click(account.getByRole('button', { name: 'Manage administrators' }));
+    const administrators = within(screen.getByRole('dialog', { name: 'Manage administrators' }));
+    expect((await administrators.findByRole('alert')).textContent).toBe('Could not load accounts.');
+    expect(administrators.queryByText(admin.email)).toBeNull();
+
+    await fireEvent.click(administrators.getByRole('button', { name: 'Reload accounts' }));
+    await fireEvent.click(await administrators.findByRole('button', { name: 'Demote' }));
+    expect((await administrators.findByRole('alert')).textContent).toBe(
+      'The last administrator cannot be demoted.'
+    );
+    expect(administrators.queryByText(admin.email)).toBeNull();
+
+    await fireEvent.click(administrators.getByRole('button', { name: 'Reload accounts' }));
+    await fireEvent.click(await administrators.findByRole('button', { name: 'Demote' }));
+    expect((await administrators.findByRole('alert')).textContent).toBe(
+      'You no longer have administrator access.'
+    );
+    expect(administrators.queryByText(admin.email)).toBeNull();
+    await fireEvent.click(administrators.getByRole('button', { name: 'Close' }));
+    expect(account.queryByRole('button', { name: 'Manage administrators' })).toBeNull();
   });
 });
 

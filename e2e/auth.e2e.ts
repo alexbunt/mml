@@ -1,13 +1,71 @@
 import { expect, test } from '@playwright/test';
-import { addManualMovie, getSessionUserId, signUp, uniqueUser } from './helpers';
+import type { CatalogEntry } from '../src/lib/movie';
+import {
+  addManualMovie,
+  getSessionUserId,
+  signIn,
+  signUp,
+  uniqueUser,
+  waitForSynced
+} from './helpers';
 
 test.describe('Auth & session lifecycle', () => {
   test('sign up lands on empty library, persists across reload, and sign out clears local state', async ({
     page
   }) => {
     const user = uniqueUser('auth-lifecycle');
-    await signUp(page, user);
+    const sessionUrl = '**/api/session';
+    const session = Promise.withResolvers<void>();
+    await page.route(
+      sessionUrl,
+      async (route) => {
+        await session.promise;
+        await route.continue();
+      },
+      { times: 1 }
+    );
+    try {
+      await Promise.all([page.waitForRequest(sessionUrl), page.goto('/')]);
+      await expect(page.getByRole('status')).toBeVisible();
+    } finally {
+      session.resolve();
+    }
 
+    const email = page.getByLabel('Email address');
+    const displayName = page.getByLabel('Display name');
+    const createAccount = page.getByRole('button', { name: 'Create account', exact: true });
+    await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
+    await expect(email).toBeFocused();
+    await createAccount.click();
+    await expect(displayName).toBeFocused();
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await expect(email).toBeFocused();
+    await createAccount.click();
+    await displayName.fill(user.name);
+    await email.fill(user.email);
+    await page.getByLabel('Password').fill(user.password);
+
+    const signUpUrl = '**/api/auth/sign-up/email';
+    const signUpRequest = Promise.withResolvers<void>();
+    await page.route(
+      signUpUrl,
+      async (route) => {
+        await signUpRequest.promise;
+        await route.continue();
+      },
+      { times: 1 }
+    );
+    try {
+      await Promise.all([page.waitForRequest(signUpUrl), createAccount.click()]);
+      const submitting = page.getByRole('button', { name: /^Creat/ });
+      await expect(submitting).toBeDisabled();
+      await expect(submitting).toHaveAttribute('aria-busy', 'true');
+    } finally {
+      signUpRequest.resolve();
+    }
+
+    await expect(page.getByRole('heading', { name: 'My library' })).toBeVisible();
+    await waitForSynced(page);
     await expect(page.getByRole('heading', { name: 'Start your library' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Add your first movie' })).toBeVisible();
 
@@ -108,5 +166,68 @@ test.describe('Auth & session lifecycle', () => {
     await expect(secondTab.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
 
     await secondTab.close();
+  });
+
+  test('rejects a stale tab’s pending catalog write after switching accounts', async ({
+    page,
+    context,
+    browser
+  }) => {
+    const alice = uniqueUser('stale-alice');
+    const bob = uniqueUser('stale-bob');
+    const syncedTitle = `Alice's film ${crypto.randomUUID()}`;
+    const pendingTitle = `Pending film ${crypto.randomUUID()}`;
+    await signUp(page, alice);
+    const aliceId = (await getSessionUserId(page))!;
+    await addManualMovie(page, { title: syncedTitle });
+    await waitForSynced(page);
+
+    const catalogUrl = '**/api/catalog';
+    await page.route(catalogUrl, (route) =>
+      route.request().method() === 'POST' ? route.abort('failed') : route.continue()
+    );
+    await addManualMovie(page, { title: pendingTitle });
+    await expect(page.locator('header').getByText('1 pending', { exact: true })).toBeVisible();
+
+    // Replace the browser's cookie without a storage event: the tab still has Alice's library.
+    const headers = { origin: new URL(page.url()).origin };
+    const logout = await context.request.post('/api/auth/sign-out', { headers, data: {} });
+    expect(logout.ok()).toBe(true);
+    const signup = await context.request.post('/api/auth/sign-up/email', { headers, data: bob });
+    expect(signup.ok()).toBe(true);
+    const {
+      user: { id: bobId }
+    } = await signup.json();
+    expect(await getSessionUserId(page)).toBe(aliceId);
+    await expect(
+      page.locator('section.cards button.card', { hasText: pendingTitle })
+    ).toBeVisible();
+
+    const rejected = page.waitForResponse(
+      (response) =>
+        response.url().endsWith('/api/catalog') && response.request().method() === 'POST'
+    );
+    await page.unroute(catalogUrl);
+    await page.getByRole('button', { name: 'Sync library' }).click();
+    const response = await rejected;
+    expect(await response.request().headerValue('X-MML-User')).toBe(aliceId);
+    expect(response.status()).toBe(401);
+
+    await expect(page.getByRole('heading', { name: 'Start your library' })).toBeVisible();
+    expect(await getSessionUserId(page)).toBe(bobId);
+    await expect(page.locator('section.cards button.card')).toHaveCount(0);
+    const catalog = await page.request.get('/api/catalog', { headers: { 'X-MML-User': bobId } });
+    expect(catalog.ok()).toBe(true);
+    const entries: CatalogEntry[] = await catalog.json();
+    expect(entries.some(({ title }) => title === pendingTitle)).toBe(false);
+
+    const freshContext = await browser.newContext();
+    try {
+      const freshPage = await freshContext.newPage();
+      await signIn(freshPage, alice);
+      await expect(freshPage.locator('section.cards button.card h3')).toHaveText([syncedTitle]);
+    } finally {
+      await freshContext.close();
+    }
   });
 });

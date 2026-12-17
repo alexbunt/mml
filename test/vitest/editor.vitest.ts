@@ -2,48 +2,46 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import Editor from '../../src/lib/Editor.svelte';
 import type { Library } from '../../src/lib/library.svelte';
-import type { Candidate, Movie } from '../../src/lib/movie';
+import type { Candidate, CatalogEntry, Movie } from '../../src/lib/movie';
 import { newMovie, today } from '../../src/lib/tracking';
 
+const arrival: Candidate = {
+  title: 'Arrival',
+  year: 2016,
+  tmdbId: 329865,
+  poster: null,
+  overview: 'Linguistics meets first contact.',
+  runtime: 116
+};
+
 function makeMovie(overrides: Partial<Movie> = {}): Movie {
-  return {
-    ...newMovie(
-      {
-        title: 'Arrival',
-        year: 2016,
-        tmdbId: 329865,
-        poster: null,
-        overview: 'Linguistics meets first contact.',
-        runtime: 116
-      },
-      1024
-    ),
-    ...overrides
-  };
+  return { ...newMovie(arrival, 1024), ...overrides };
+}
+
+function makeEntry(overrides: Partial<CatalogEntry> = {}): CatalogEntry {
+  return { ...arrival, id: crypto.randomUUID(), ...overrides };
 }
 
 function makeLibrary(
   overrides: Partial<{
     offline: boolean;
     movies: Movie[];
-    request: Library['request'];
-    save: Library['save'];
+    catalog: CatalogEntry[];
   }> = {}
 ) {
   const request = vi.fn<Library['request']>();
   const save = vi.fn<Library['save']>().mockResolvedValue(undefined);
+  const add = vi.fn<Library['add']>().mockResolvedValue(undefined);
   const library = {
     offline: false,
     movies: [] as Movie[],
+    catalog: [] as CatalogEntry[],
     request,
     save,
+    add,
     ...overrides
   } as unknown as Library;
-  return {
-    library,
-    request: library.request as ReturnType<typeof vi.fn>,
-    save: library.save as ReturnType<typeof vi.fn>
-  };
+  return { library, request, save, add };
 }
 
 describe('Editor.svelte', () => {
@@ -210,74 +208,240 @@ describe('Editor.svelte', () => {
     ]);
   });
 
-  it('disables TMDB search offline and shows connection message', () => {
-    const { library } = makeLibrary({ offline: true });
-    render(Editor, { library, initial: null, close: vi.fn() });
+  it('collects matching cached entries offline without offering TMDB search or duplicate membership', async () => {
+    const collected = makeEntry();
+    const available = makeEntry({ title: 'The First Arrival', year: 1996, tmdbId: null });
+    const { library, request, add, save } = makeLibrary({
+      offline: true,
+      catalog: [collected, available, makeEntry({ title: 'Alien', tmdbId: 348 })],
+      movies: [makeMovie()]
+    });
+    const close = vi.fn();
+    render(Editor, { library, initial: null, close });
 
-    const searchBtn = screen.getByRole('button', { name: /Search/i }) as HTMLButtonElement;
-    expect(searchBtn.disabled).toBe(true);
+    await fireEvent.input(screen.getByLabelText('Search movies'), {
+      target: { value: ' ARRIVAL ' }
+    });
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Search' }).disabled).toBe(true);
     expect(screen.getByText('TMDB search requires a connection.')).toBeTruthy();
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Arrival 2016 Collected' }).disabled
+    ).toBe(true);
+    expect(screen.queryByRole('button', { name: /Alien/ })).toBeNull();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'The First Arrival 1996 Collect' }));
+    expect(add).toHaveBeenCalledExactlyOnceWith(available, true);
+    expect(save).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(1);
   });
 
-  it('marks duplicates as "In library" and loads editor form when selecting a new TMDB result', async () => {
-    const existingMovie = makeMovie({ title: 'Alien', tmdbId: 348 });
-    const searchResults: Candidate[] = [
-      {
+  it.each([
+    { label: 'Add to catalog', collect: false },
+    { label: 'Add & collect', collect: true }
+  ])(
+    'imports TMDB metadata with $label after deduping search and retrying details',
+    async ({ label, collect }) => {
+      const knownTitle: Candidate = {
         title: 'Alien',
         year: 1979,
         tmdbId: 348,
         poster: null,
         overview: 'Classic.',
         runtime: null
-      },
-      {
+      };
+      const detailCandidate: Candidate = {
         title: 'Aliens',
         year: 1986,
         tmdbId: 679,
-        poster: null,
+        poster: 'https://image.tmdb.org/t/p/w500/aliens.jpg',
         overview: 'This time it is war.',
-        runtime: null
+        runtime: 137
+      };
+
+      const { library, request, add, save } = makeLibrary({
+        catalog: [makeEntry({ ...knownTitle, title: 'Xenomorph' })]
+      });
+      const searchCandidate = { ...detailCandidate, runtime: null };
+      const details = Promise.withResolvers<Response>();
+      request
+        .mockResolvedValueOnce(Response.json([knownTitle, searchCandidate, searchCandidate]))
+        .mockReturnValueOnce(details.promise)
+        .mockResolvedValueOnce(Response.json(detailCandidate));
+
+      const close = vi.fn();
+      render(Editor, { library, initial: null, close });
+
+      await fireEvent.input(screen.getByLabelText('Search movies'), { target: { value: 'Alien' } });
+      await fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+
+      const newBtn = await screen.findByRole<HTMLButtonElement>('button', { name: 'Aliens 1986' });
+      expect(screen.queryByRole('button', { name: 'Alien 1979' })).toBeNull();
+      const existing = screen.getByRole<HTMLButtonElement>('button', {
+        name: 'Xenomorph 1979 Collect'
+      });
+      expect(existing.disabled).toBe(false);
+
+      await fireEvent.click(newBtn);
+      const manual = screen.getByRole<HTMLButtonElement>('button', { name: 'Add manually' });
+      expect(newBtn.disabled).toBe(true);
+      expect(manual.disabled).toBe(true);
+      expect(existing.disabled).toBe(true);
+
+      details.reject(new Error('Details unavailable.'));
+      expect(await screen.findByRole('alert')).toHaveProperty(
+        'textContent',
+        'Details unavailable.'
+      );
+      expect(newBtn.disabled).toBe(false);
+      expect(manual.disabled).toBe(false);
+      expect(existing.disabled).toBe(false);
+
+      await fireEvent.click(newBtn);
+      expect(await screen.findByRole('heading', { name: 'Aliens 1986' })).toBeTruthy();
+      expect(screen.getByText('137 min')).toBeTruthy();
+      for (const field of ['Title', 'Year', 'Runtime (min)', 'Status', 'Private notes']) {
+        expect(screen.queryByLabelText(field)).toBeNull();
       }
-    ];
-    const detailCandidate: Candidate = {
-      title: 'Aliens',
-      year: 1986,
-      tmdbId: 679,
-      poster: 'https://image.tmdb.org/t/p/w500/aliens.jpg',
-      overview: 'This time it is war.',
-      runtime: 137
+      expect(request).toHaveBeenNthCalledWith(1, 'search?q=Alien');
+      expect(request).toHaveBeenNthCalledWith(2, 'search/679');
+      expect(request).toHaveBeenNthCalledWith(3, 'search/679');
+
+      await fireEvent.click(screen.getByRole('button', { name: label }));
+      expect(add).toHaveBeenCalledExactlyOnceWith(
+        { ...detailCandidate, id: expect.any(String) },
+        collect
+      );
+      expect(save).not.toHaveBeenCalled();
+      expect(close).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('preserves existing TMDB metadata without a runtime and retries a failed save', async () => {
+    const metadata: Candidate = {
+      title: 'Arrival',
+      year: 2016,
+      tmdbId: 329865,
+      poster: 'https://image.tmdb.org/t/p/w500/arrival.jpg',
+      overview: 'Linguistics meets first contact.',
+      runtime: null
     };
-
-    const { library, request, save } = makeLibrary({ movies: [existingMovie] });
-    request
-      .mockResolvedValueOnce(Response.json(searchResults))
-      .mockResolvedValueOnce(Response.json(detailCandidate));
-
+    const initial = makeMovie(metadata);
+    const { library, save } = makeLibrary();
+    let rejectSave!: (reason: Error) => void;
+    save.mockReturnValueOnce(new Promise<void>((_, reject) => (rejectSave = reject)));
     const close = vi.fn();
-    render(Editor, { library, initial: null, close });
 
-    await fireEvent.input(screen.getByLabelText('Movie title'), { target: { value: 'Alien' } });
-    await fireEvent.click(screen.getByRole('button', { name: /Search/i }));
+    render(Editor, { library, initial, close });
 
-    const dupBtn = (await screen.findByRole('button', {
-      name: /Alien 1979 In library/i
-    })) as HTMLButtonElement;
-    const newBtn = screen.getByRole('button', { name: /Aliens 1986/i }) as HTMLButtonElement;
-    expect(dupBtn.disabled).toBe(true);
-    expect(newBtn.disabled).toBe(false);
+    expect(screen.getByRole('heading', { name: 'Arrival 2016' })).toBeTruthy();
+    expect(screen.queryByText(/^\S+ min$/)).toBeNull();
+    for (const label of ['Title', 'Year', 'Runtime (min)']) {
+      expect(screen.queryByLabelText(label)).toBeNull();
+    }
+    await fireEvent.input(screen.getByLabelText('Private notes'), { target: { value: 'Revisit' } });
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'Save changes' });
+    const remove = screen.getByRole<HTMLButtonElement>('button', { name: 'Remove movie' });
+    await fireEvent.click(submit);
+    expect(submit.disabled).toBe(true);
+    expect(remove.disabled).toBe(true);
+    expect(close).not.toHaveBeenCalled();
 
-    // Select the non-duplicate result -> fetches details and opens editor form.
-    await fireEvent.click(newBtn);
-    await vi.waitFor(() => expect(screen.getByText('Aliens 1986')).toBeTruthy());
+    rejectSave(new Error('Save unavailable.'));
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Save unavailable.');
+    expect(submit.disabled).toBe(false);
+    expect(remove.disabled).toBe(false);
+    expect(close).not.toHaveBeenCalled();
 
-    expect(request).toHaveBeenNthCalledWith(1, 'search?q=Alien');
-    expect(request).toHaveBeenNthCalledWith(2, 'search/679');
-    expect((screen.getByLabelText('Runtime (min)') as HTMLInputElement).value).toBe('137');
+    await fireEvent.click(submit);
+    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+    expect(save).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ ...metadata, notes: 'Revisit' })
+    );
+  });
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Add to library' }));
-    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
-    expect((save.mock.calls[0][0] as Movie).tmdbId).toBe(679);
-    expect(close).toHaveBeenCalledTimes(1);
+  it.each([
+    { label: 'Add to catalog', collect: false },
+    { label: 'Add & collect', collect: true }
+  ])(
+    'lets $label create a distinct manual entry despite a title and year match',
+    async ({ label, collect }) => {
+      const match = makeEntry({ title: 'Solaris', year: 1972, tmdbId: null });
+      const { library, add, save } = makeLibrary({ catalog: [match], offline: true });
+      const attempt = Promise.withResolvers<void>();
+      add.mockReturnValueOnce(attempt.promise);
+      const close = vi.fn();
+      render(Editor, { library, initial: null, close });
+
+      await fireEvent.input(screen.getByLabelText('Search movies'), {
+        target: { value: 'solaris' }
+      });
+      await fireEvent.click(screen.getByRole('button', { name: 'Add manually' }));
+      const title = screen.getByLabelText<HTMLInputElement>('Title');
+      const year = screen.getByLabelText<HTMLInputElement>('Year');
+      expect(title.value).toBe('solaris');
+      expect(screen.queryByLabelText('Status')).toBeNull();
+      expect(screen.queryByLabelText('Private notes')).toBeNull();
+      await fireEvent.input(title, { target: { value: '  SOLARIS ' } });
+      await fireEvent.input(year, { target: { value: '2002' } });
+      expect(screen.queryByRole('status')).toBeNull();
+      await fireEvent.input(year, { target: { value: '1972' } });
+      expect(screen.getByRole('status').textContent).toContain(
+        'You can still add a separate entry.'
+      );
+
+      const submit = screen.getByRole<HTMLButtonElement>('button', { name: label });
+      await fireEvent.click(submit);
+      const [firstAttempt] = add.mock.calls[0];
+      expect(firstAttempt).toEqual({
+        id: expect.any(String),
+        title: 'SOLARIS',
+        year: 1972,
+        runtime: null,
+        tmdbId: null,
+        poster: null,
+        overview: ''
+      });
+      expect(firstAttempt.id).not.toBe(match.id);
+      expect(add).toHaveBeenCalledWith(firstAttempt, collect);
+      expect(
+        screen.getByRole<HTMLButtonElement>('button', { name: 'Add to catalog' }).disabled
+      ).toBe(true);
+      expect(
+        screen.getByRole<HTMLButtonElement>('button', { name: 'Add & collect' }).disabled
+      ).toBe(true);
+      expect(close).not.toHaveBeenCalled();
+
+      attempt.reject(new Error('Cannot add right now.'));
+      expect(await screen.findByRole('alert')).toHaveProperty(
+        'textContent',
+        'Cannot add right now.'
+      );
+      expect(title.value).toBe('  SOLARIS ');
+      expect(year.value).toBe('1972');
+      await fireEvent.click(submit);
+      expect(add).toHaveBeenNthCalledWith(2, firstAttempt, collect);
+      expect(save).not.toHaveBeenCalled();
+      expect(close).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('keeps existing manual metadata read-only while saving personal edits', async () => {
+    const initial = makeMovie({ title: 'Solaris', year: 1972, runtime: 167, tmdbId: null });
+    const { library, add, save } = makeLibrary();
+    render(Editor, { library, initial, close: vi.fn() });
+
+    expect(screen.getByRole('heading', { name: 'Solaris 1972' })).toBeTruthy();
+    expect(screen.getByText('167 min')).toBeTruthy();
+    for (const field of ['Title', 'Year', 'Runtime (min)']) {
+      expect(screen.queryByLabelText(field)).toBeNull();
+    }
+
+    await fireEvent.input(screen.getByLabelText('Private notes'), { target: { value: 'Revisit' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(save).toHaveBeenCalledExactlyOnceWith({ ...initial, notes: 'Revisit' });
+    expect(add).not.toHaveBeenCalled();
   });
 
   it('soft-deletes movie through the delete confirmation flow', async () => {

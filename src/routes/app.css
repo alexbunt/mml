@@ -62,16 +62,14 @@ button,
   cursor: pointer;
   border-radius: 9px;
   font-weight: 600;
-  transition:
-    background 0.16s,
-    color 0.16s;
 }
 button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
 button:focus-visible,
-a:focus-visible {
+a:focus-visible,
+summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
@@ -158,6 +156,60 @@ dialog::backdrop {
   background: #090912bc;
   backdrop-filter: blur(4px);
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  button {
+    transition:
+      background-color 140ms ease-out,
+      color 140ms ease-out,
+      translate 120ms ease-out;
+  }
+  @media (hover: hover) {
+    :is(button.card, button.avatar):enabled:hover:not(:focus-visible) {
+      translate: 0 -1px;
+    }
+  }
+  button:enabled:active {
+    translate: 0 1px;
+  }
+  :is(input, select, textarea) {
+    transition: box-shadow 120ms ease-out;
+  }
+
+  .welcome > .landscape,
+  .signin > :is(.session-status, h2),
+  main.wrap > :is(.between, .watching, .toolbar + .toolbar, section:not(.notice)),
+  dialog[open],
+  dialog[open] > :is(p:has(+ .line), p + .line, p ~ .between) {
+    animation: enter 150ms ease-out;
+  }
+
+  .signin > form:not(:has(input[autocomplete='name'])),
+  .signin > form > label:has(input[autocomplete='name']),
+  dialog[open] > form,
+  dialog[open]::backdrop {
+    animation: fade-in 150ms ease-out;
+  }
+
+  @keyframes enter {
+    from {
+      opacity: 0;
+      translate: 0 3px;
+    }
+  }
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-spin {
+    animation: none;
+  }
+}
+
 .line {
   display: flex;
   align-items: center;

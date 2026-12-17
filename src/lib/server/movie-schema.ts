@@ -1,4 +1,3 @@
-import { sql } from 'drizzle-orm';
 import {
   boolean,
   doublePrecision,
@@ -7,11 +6,20 @@ import {
   pgTable,
   primaryKey,
   text,
-  uniqueIndex,
   uuid
 } from 'drizzle-orm/pg-core';
 import type { Movie, Priority, Status } from '../movie';
 import { user } from './auth-schema';
+
+export const catalog = pgTable('catalog', {
+  id: uuid().primaryKey(),
+  title: text().notNull(),
+  year: integer(),
+  tmdbId: integer('tmdb_id').unique(),
+  poster: text(),
+  overview: text().notNull(),
+  runtime: integer()
+});
 
 export const movies = pgTable(
   'movies',
@@ -19,16 +27,12 @@ export const movies = pgTable(
     userId: text('user_id')
       .notNull()
       .references(() => user.id, { onDelete: 'cascade' }),
-    id: uuid().notNull(),
+    id: uuid()
+      .notNull()
+      .references(() => catalog.id),
     version: integer().notNull(),
     lastMutationId: uuid('last_mutation_id'),
     deleted: boolean().notNull(),
-    title: text().notNull(),
-    year: integer(),
-    tmdbId: integer('tmdb_id'),
-    poster: text(),
-    overview: text().notNull(),
-    runtime: integer(),
     status: text().$type<Status>().notNull(),
     priority: text().$type<Priority>().notNull(),
     rating: doublePrecision(),
@@ -40,10 +44,20 @@ export const movies = pgTable(
     history: jsonb().$type<Movie['history']>().notNull(),
     updatedAt: text('updated_at').notNull()
   },
-  (table) => [
-    primaryKey({ columns: [table.userId, table.id] }),
-    uniqueIndex('movies_user_tmdb_active_unique')
-      .on(table.userId, table.tmdbId)
-      .where(sql`not ${table.deleted} and ${table.tmdbId} is not null`)
-  ]
+  (table) => [primaryKey({ columns: [table.userId, table.id] })]
+);
+
+export const catalogMutations = pgTable(
+  'catalog_mutations',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    id: uuid().notNull(),
+    entryId: uuid('entry_id')
+      .notNull()
+      .references(() => catalog.id),
+    collect: boolean().notNull()
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.id] })]
 );

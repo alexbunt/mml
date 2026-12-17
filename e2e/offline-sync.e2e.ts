@@ -15,7 +15,7 @@ const TINY_PNG = Buffer.from(
 );
 
 test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
-  test('queues offline create/edit/delete across offline reload and syncs to a fresh context', async ({
+  test('collects saved titles and adds manual entries across offline reload and reconnect', async ({
     page,
     context,
     browser
@@ -24,15 +24,29 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     await signUp(page, user);
     await waitForServiceWorkerReady(page);
 
+    const savedTitle = `Previously saved ${crypto.randomUUID()}`;
+    const duneTitle = `Dune ${crypto.randomUUID()}`;
+    await addManualMovie(page, { title: savedTitle, year: 2000 }, false);
     await addManualMovie(page, { title: 'Online Base', year: 2015, notes: 'Original notes' });
     await addManualMovie(page, { title: 'Delete While Offline', year: 2016 });
     await waitForSynced(page);
+    await expect(page.locator('section.cards button.card', { hasText: savedTitle })).toHaveCount(0);
 
-    // Go offline and perform create, edit, and soft-delete.
+    // Reload disconnected to ensure the catalog entry came from the local cache.
     await context.setOffline(true);
+    await page.reload();
+    await expect(page.getByRole('heading', { name: 'My library' })).toBeVisible();
     await expect(page.locator('header').getByText('Offline')).toBeVisible();
 
-    await addManualMovie(page, { title: 'Created Offline', year: 2024, tags: ['offline'] });
+    await page.getByRole('button', { name: 'Add movie', exact: true }).click();
+    const addDialog = page.getByRole('dialog', { name: 'Add movie' });
+    await addDialog.getByLabel('Search movies').fill(savedTitle);
+    await expect(addDialog.getByRole('button', { name: 'Search', exact: true })).toBeDisabled();
+    await addDialog.getByRole('button', { name: /2000.*\bCollect$/ }).click();
+    await expect(addDialog).toBeHidden();
+
+    await addManualMovie(page, { title: duneTitle, year: 1984 }, false);
+    await addManualMovie(page, { title: duneTitle, year: 2021, tags: ['offline'] });
 
     await page.locator('section.cards button.card', { hasText: 'Online Base' }).click();
     const editDialog = page.getByRole('dialog', { name: 'Edit movie' });
@@ -48,16 +62,22 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     await editDialog.getByRole('button', { name: 'Remove movie' }).click();
     await expect(editDialog).toBeHidden();
 
-    await expect(page.locator('header').getByText('3 pending')).toBeVisible();
+    await expect(page.locator('header').getByText('5 pending', { exact: true })).toBeVisible();
 
-    // Reload while still offline: SW shell + cached session + IndexedDB preserve everything.
+    // Both types of pending catalog writes must survive a second offline reload.
     await page.reload();
     await expect(page.getByRole('heading', { name: 'My library' })).toBeVisible();
     await expect(page.locator('header').getByText('Offline')).toBeVisible();
-    await expect(page.locator('header').getByText('3 pending')).toBeVisible();
-    await expect(
-      page.locator('section.cards button.card', { hasText: 'Created Offline' })
-    ).toBeVisible();
+    await expect(page.locator('header').getByText('5 pending', { exact: true })).toBeVisible();
+    const cards = page.locator('section.cards button.card');
+    await expect(cards.filter({ hasText: savedTitle })).toContainText('2000 · Backlog');
+    await expect(cards.filter({ hasText: duneTitle })).toHaveCount(1);
+    await expect(cards.filter({ hasText: duneTitle })).toContainText('2021 · Backlog');
+    await page.getByRole('button', { name: 'Add movie', exact: true }).click();
+    await addDialog.getByLabel('Search movies').fill(duneTitle);
+    await expect(addDialog.getByRole('button', { name: /1984.*\bCollect$/ })).toBeEnabled();
+    await expect(addDialog.getByRole('button', { name: /2021.*\bCollected$/ })).toBeDisabled();
+    await addDialog.getByRole('button', { name: 'Close' }).click();
     await expect(
       page.locator('section.cards button.card', { hasText: 'Online Base' })
     ).toBeVisible();
@@ -76,9 +96,22 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
       const secondPage = await secondContext.newPage();
       await signIn(secondPage, user);
 
-      await expect(
-        secondPage.locator('section.cards button.card', { hasText: 'Created Offline' })
-      ).toBeVisible();
+      const secondCards = secondPage.locator('section.cards button.card');
+      await expect(secondCards.filter({ hasText: savedTitle })).toContainText('2000 · Backlog');
+      const syncedDune = secondCards.filter({ hasText: duneTitle });
+      await expect(syncedDune).toHaveCount(1);
+      await expect(syncedDune).toContainText('2021 · Backlog');
+      await syncedDune.click();
+      const secondDialog = secondPage.getByRole('dialog', { name: 'Edit movie' });
+      await expect(secondDialog.getByLabel('Tags')).toHaveValue('offline');
+      await secondDialog.getByRole('button', { name: 'Close' }).click();
+
+      await secondPage.getByRole('button', { name: 'Add movie', exact: true }).click();
+      const secondAdd = secondPage.getByRole('dialog', { name: 'Add movie' });
+      await secondAdd.getByLabel('Search movies').fill(duneTitle);
+      await expect(secondAdd.getByRole('button', { name: /1984.*\bCollect$/ })).toBeEnabled();
+      await expect(secondAdd.getByRole('button', { name: /2021.*\bCollected$/ })).toBeDisabled();
+      await secondAdd.getByRole('button', { name: 'Close' }).click();
       await expect(
         secondPage.locator('section.cards button.card', { hasText: 'Delete While Offline' })
       ).toHaveCount(0);
@@ -88,7 +121,6 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
       });
       await expect(syncedBase).toBeVisible();
       await syncedBase.click();
-      const secondDialog = secondPage.getByRole('dialog', { name: 'Edit movie' });
       await expect(secondDialog.getByLabel('Private notes')).toHaveValue('Edited while offline');
       await expect(secondDialog.getByLabel('Rating')).toHaveValue('9');
     } finally {
@@ -118,7 +150,7 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
         pageB.locator('section.cards button.card', { hasText: 'Conflict Use Server' })
       ).toBeVisible();
 
-      // Device A edits and syncs both movies to version 2.
+      // Device A syncs newer changes while Device B still has the original notes.
       for (const [title, notes, rating] of [
         ['Conflict Keep Local', 'Server edit A1', '8 / 10'],
         ['Conflict Use Server', 'Server edit A2', '9 / 10']
@@ -132,7 +164,7 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
       }
       await waitForSynced(pageA);
 
-      // Device B goes offline and edits the same movies from stale version 1.
+      // Device B goes offline and edits those stale copies.
       await contextB.setOffline(true);
       await expect(pageB.locator('header').getByText('Offline')).toBeVisible();
 
@@ -196,18 +228,20 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     const user = uniqueUser('tmdb-mock');
     await signUp(page, user);
 
+    const suffix = crypto.randomUUID();
+    const tmdbId = 1_000_000_000 + (crypto.getRandomValues(new Uint32Array(1))[0]! % 500_000_000);
     const matrix = {
-      title: 'The Matrix',
+      title: `The Matrix ${suffix}`,
       year: 1999,
-      tmdbId: 603,
+      tmdbId,
       poster: 'https://image.tmdb.org/t/p/w500/matrix-poster.jpg',
       overview: 'A computer hacker learns about the true nature of reality.',
       runtime: 136
     };
     const reloaded = {
-      title: 'The Matrix Reloaded',
+      title: `The Matrix Reloaded ${suffix}`,
       year: 2003,
-      tmdbId: 604,
+      tmdbId: tmdbId + 500_000_000,
       poster: null,
       overview: 'Neo and the rebel leaders estimate they have 72 hours.',
       runtime: 138
@@ -218,87 +252,103 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     );
     await page.route(/\/api\/search(\/|\?|$)/, async (route) => {
       const url = new URL(route.request().url());
-      if (url.pathname === '/api/search/603') {
+      if (url.pathname === `/api/search/${tmdbId}`) {
         await route.fulfill({ json: matrix });
         return;
       }
       await route.fulfill({ json: [matrix, reloaded] });
     });
 
-    // Search and add The Matrix via TMDB.
+    // Browse manual entry, then return to search and add The Matrix via TMDB.
     await page.getByRole('button', { name: 'Add movie', exact: true }).click();
     const addDialog = page.getByRole('dialog', { name: 'Add movie' });
-    await addDialog.getByLabel('Movie title').fill('Matrix');
-    await addDialog.getByRole('button', { name: 'Search' }).click();
+    const search = addDialog.getByLabel('Search movies');
+    const matrixResult = addDialog.getByRole('button', {
+      name: new RegExp(`${matrix.title}.*1999`)
+    });
+    const reloadedResult = addDialog.getByRole('button', {
+      name: new RegExp(`${reloaded.title}.*2003`)
+    });
+    await expect(search).toBeFocused();
+    await addDialog.getByRole('button', { name: 'Add manually' }).click();
+    await expect(addDialog.getByLabel('Title', { exact: true })).toBeFocused();
+    await addDialog.getByRole('button', { name: 'Back', exact: true }).click();
+    await expect(search).toBeFocused();
+    await search.fill(suffix);
+    await addDialog.getByRole('button', { name: 'Search', exact: true }).click();
 
-    await expect(addDialog.getByRole('button', { name: /The Matrix 1999/ })).toBeVisible();
-    await expect(addDialog.getByRole('button', { name: /The Matrix Reloaded 2003/ })).toBeVisible();
+    await expect(matrixResult).toBeVisible();
+    await expect(reloadedResult).toBeVisible();
 
-    await addDialog.getByRole('button', { name: /The Matrix 1999/ }).click();
-    await expect(addDialog.getByRole('heading', { name: 'The Matrix 1999' })).toBeVisible();
+    await matrixResult.click();
+    await expect(addDialog.getByLabel('Status', { exact: true })).toHaveCount(0);
+    await expect(addDialog.getByRole('heading', { name: `${matrix.title} 1999` })).toBeFocused();
     await expect(addDialog.getByText(matrix.overview)).toBeVisible();
-    await expect(addDialog.getByLabel('Runtime (min)')).toHaveValue('136');
+    await expect(addDialog.getByText(/\b136\s+min\b/)).toBeVisible();
+    await expect(addDialog.getByLabel(/^(Year|Runtime\b)/)).toHaveCount(0);
 
-    await addDialog.getByRole('button', { name: 'Add to library' }).click();
+    await addDialog.getByRole('button', { name: 'Add & collect' }).click();
     await expect(addDialog).toBeHidden();
     await waitForSynced(page);
 
-    // Reopening search marks The Matrix as disabled "In library".
+    // An existing title appears only as the shared catalog result, marked Collected.
     await page.getByRole('button', { name: 'Add movie', exact: true }).click();
-    await addDialog.getByLabel('Movie title').fill('Matrix');
-    await addDialog.getByRole('button', { name: 'Search' }).click();
+    await search.fill(suffix);
+    await addDialog.getByRole('button', { name: 'Search', exact: true }).click();
 
-    const duplicateBtn = addDialog.getByRole('button', { name: /The Matrix 1999/ });
-    await expect(duplicateBtn).toBeDisabled();
-    await expect(duplicateBtn).toContainText('In library');
-    await expect(addDialog.getByRole('button', { name: /The Matrix Reloaded 2003/ })).toBeEnabled();
+    await expect(reloadedResult).toBeEnabled();
+    await expect(matrixResult).toHaveCount(1);
+    await expect(matrixResult).toBeDisabled();
+    await expect(matrixResult).toContainText('Collected');
     await addDialog.getByRole('button', { name: 'Close' }).click();
     await expect(addDialog).toBeHidden();
 
-    // Simulate sync outage while deleting and re-adding the same TMDB movie.
-    await page.route('**/api/movies', (route) => route.abort('failed'));
+    // Simulate sync outage while deleting and re-collecting the same catalog entry.
+    const syncRoutes = /\/api\/(movies|catalog)$/;
+    await page.route(syncRoutes, (route) => route.abort('failed'));
 
-    await page.locator('section.cards button.card', { hasText: 'The Matrix' }).click();
+    const card = page.locator('section.cards button.card', { hasText: matrix.title });
+    await card.click();
     const editDialog = page.getByRole('dialog', { name: 'Edit movie' });
     await editDialog.getByRole('button', { name: 'Remove movie' }).click();
     await editDialog.getByRole('button', { name: 'Remove movie' }).click();
     await expect(editDialog).toBeHidden();
     await expect(page.locator('header').getByText('1 pending')).toBeVisible();
 
-    // Re-add the same tmdbId while the delete is still pending locally.
+    // Collect again while the delete is still pending locally.
     await page.getByRole('button', { name: 'Add movie', exact: true }).click();
-    await addDialog.getByLabel('Movie title').fill('Matrix');
-    await addDialog.getByRole('button', { name: 'Search' }).click();
-    await addDialog.getByRole('button', { name: /The Matrix 1999/ }).click();
-    await addDialog.getByRole('button', { name: 'Add to library' }).click();
+    await search.fill(suffix);
+    await matrixResult.click();
     await expect(addDialog).toBeHidden();
     await expect(page.locator('header').getByText('2 pending')).toBeVisible();
 
-    // Restore /api/movies and capture PUT ordering and statuses to verify delete-before-insert.
-    const putOutcomes: Array<{ deleted: boolean; status: number }> = [];
+    // Re-collection must follow deletion, so it restores the membership.
+    const writes: Array<{ action: string; status: number }> = [];
     page.on('response', (res) => {
-      if (new URL(res.url()).pathname === '/api/movies' && res.request().method() === 'PUT') {
-        const body = res.request().postDataJSON() as { deleted: boolean };
-        putOutcomes.push({ deleted: body.deleted, status: res.status() });
+      const path = new URL(res.url()).pathname;
+      const req = res.request();
+      if (path === '/api/movies' && req.method() === 'PUT' && req.postDataJSON().deleted) {
+        writes.push({ action: 'delete', status: res.status() });
+      }
+      if (path === '/api/catalog' && req.method() === 'POST' && req.postDataJSON().collect) {
+        writes.push({ action: 'collect', status: res.status() });
       }
     });
-    await page.unroute('**/api/movies');
+    await page.unroute(syncRoutes);
 
     await page.getByRole('button', { name: 'Sync library' }).click();
     await waitForSynced(page);
 
-    expect(putOutcomes).toEqual([
-      { deleted: true, status: 200 },
-      { deleted: false, status: 200 }
+    expect(writes).toEqual([
+      { action: 'delete', status: 200 },
+      { action: 'collect', status: 200 }
     ]);
     await expect(page.locator('section.notice')).toHaveCount(0);
-    await expect(
-      page.locator('section.cards button.card', { hasText: 'The Matrix' })
-    ).toBeVisible();
+    await expect(card).toHaveCount(1);
+    await expect(card).toBeVisible();
 
     await page.reload();
-    await expect(
-      page.locator('section.cards button.card', { hasText: 'The Matrix' })
-    ).toBeVisible();
+    await expect(card).toHaveCount(1);
+    await expect(card).toBeVisible();
   });
 });
