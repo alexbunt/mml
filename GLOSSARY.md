@@ -1,46 +1,60 @@
 # My Media List
 
-My Media List separates the movies known to an instance from the movies each user chooses to track.
+My Media List separates the media known to an instance from what each user chooses to track in their **Library** or curate in **Collections**.
 
 ## Language
 
+### Catalog
+
 **Catalog**:
-The set of movies shared by signed-in users of an instance, including movies added manually. A movie remains in the catalog even when nobody collects it.
-_Avoid_: Library
+The shared set of media known to an instance, including entries added manually. An entry remains in the catalog even when nobody keeps it in a **Library** or **Collection**.
 
 **Catalog entry**:
-The shared record of a movie in the **Catalog**. Each distinct TMDB movie has at most one entry, regardless of how many users collect it.
+The shared record of a distinct creative work or one of its structural parts (such as a season, episode, volume, chapter, or issue) in the **Catalog**. Entries can form hierarchies—including parts that belong to a series while also grouped into a volume—and any entry can belong to a **Library** or **Collection** directly.
 
-**Merge**:
-An administrator’s consolidation of duplicate **Catalog entries** for the same movie into one, preserving each user’s **Tracking**. Conflicting personal values remain private and available until their owner resolves them.
+**Edition**:
+A specific release, cut, printing, platform, or audio recording of a **Catalog entry** (such as a director’s cut, paperback, audiobook, or remaster), rather than a separate **Catalog entry**.
 
 **Candidate**:
 A search result not yet in the **Catalog**. Searching alone adds nothing.
 
-**Collection**:
-A user’s selection of movies from the **Catalog**, independent of media ownership.
-_Avoid_: Library
+**Merge**:
+An administrator’s consolidation of duplicate **Catalog entries** for the same work into one, preserving each user’s **Tracking**. Conflicting personal values remain private and available until their owner resolves them.
+
+### Library & Tracking
+
+**Library**:
+A user’s personal selection of **Catalog entries** they track, independent of media ownership. Child part tracking rolls up to the parent entry, though any structural part can also be tracked on its own.
 
 **Tracking**:
-A user’s personal record of a movie’s viewing status, progress, history, rating, review, notes, tags, priority, and favourite status. A user must collect a movie before tracking it.
+A user’s personal record of a **Catalog entry**’s status, progress, history, rating, review, notes, tags, priority, favourite status, and optional **Edition**. A user must add an entry to their **Library** before tracking it.
 
-**Uncollect**:
-Remove a movie from a **Collection** without erasing its **Tracking**. The retained record is private and inactive until the user collects the movie again.
-
-**Review**:
-A user’s assessment of a movie, shareable through their **Profile**.
-
-**Notes**:
-A user’s private remarks about a movie, never shared through their **Profile**.
+**Untrack**:
+Remove a **Catalog entry** from a **Library** without erasing its **Tracking**. The retained record is private and inactive until the user adds the entry to their **Library** again.
+_Avoid_: Uncollect
 
 **Backlog**:
-The default viewing status of a movie when first collected.
+The default status of a **Catalog entry** when first added to a **Library**.
 
 **Queue**:
-The ordered subset of a user’s **Collection** with the viewing status “Queued”.
+The ordered subset of a user’s **Library** with the status “Queued”.
+
+**Review**:
+A user’s assessment of a **Catalog entry**, shareable through their **Profile**.
+
+**Notes**:
+A user’s private remarks about a **Catalog entry**, never shared through their **Profile**.
+
+### Collections & Visibility
+
+**Collection**:
+A user’s curated, optionally nested grouping of **Catalog entries** (optionally pinned to an **Edition**) and child **Collections**. Adding an entry to a **Collection** does not add it to the user’s **Library** or create **Tracking**.
+
+**Hide**:
+A user’s personal visibility filter that conceals a **Catalog entry** across their own views without removing it from their **Library**, **Collections**, or **Profile**. Hidden entries remain recoverable by toggling hidden items visible.
 
 **Profile**:
-A user’s presentation of their current **Collection**, **Queue**, and **Tracking** except **Notes**. One visibility setting applies to the entire profile.
+A user’s presentation of their current **Library**, **Queue**, and **Tracking** except **Notes**. One visibility setting applies to the entire profile.
 
 **Private**:
 Only the owner can view the **Profile**. This is the default visibility.
@@ -51,11 +65,13 @@ Anyone with a secret link can view the **Profile** without signing in. The owner
 **Public**:
 Anyone can discover the **Profile** by username and view it without signing in.
 
+### Administration
+
 **Administrator**:
-A user who manages shared movie details, duplicate entries, catalog restrictions, and administrator appointments.
+A user who manages shared entry details, duplicate entries, catalog restrictions, and administrator appointments.
 
 **Removal**:
-Deletion of a **Catalog entry**, permitted only when no user collects the movie or retains **Tracking** for it.
+Permanent administrator deletion of a **Catalog entry**, cascading to all **Library** memberships, **Collection** memberships, and **Tracking** referencing it.
 
 **Block**:
-An indefinite restriction that hides a movie everywhere except administrator management and prevents its addition to the **Catalog**, even if it has never been added. Lifting a block restores existing **Collection** memberships and **Tracking**.
+An indefinite administrator restriction that conceals a **Catalog entry** everywhere except administrator management and prevents its addition to the **Catalog**, even if it has never been added. Lifting a block restores existing **Library** memberships, **Collection** memberships, and **Tracking**.
