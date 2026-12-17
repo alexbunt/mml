@@ -212,6 +212,57 @@ test.skipIf(!integration)(
 );
 
 test.skipIf(!integration)(
+  'Catalog identity conflicts cannot move references or change Tracking',
+  async () => {
+    const [alice, bob] = await Promise.all([registerUser(), registerUser()]);
+    const firstId = (parseInt(crypto.randomUUID().slice(0, 8), 16) % 2000000000) + 1;
+    const first = entry('Arrival', 2016, firstId);
+    const second = entry('Arrival', 2016, firstId + 1);
+    const created = await json<CatalogResult>(
+      await mutate('catalog', alice, { entry: first, collect: true })
+    );
+    const queued = await json<Movie>(
+      await mutate('movies', alice, { ...created.movie!, status: 'queued', queueOrder: 42 })
+    );
+    await json<CatalogResult>(await mutate('catalog', bob, { entry: second, collect: false }));
+
+    const collect = true;
+    for (const proposed of [
+      { ...first, id: second.id },
+      { ...first, tmdbId: firstId + 2 },
+      { ...first, tmdbId: null }
+    ]) {
+      const conflict = await json<{ message: string }>(
+        await mutate('catalog', bob, { entry: proposed, collect }),
+        409
+      );
+      expect(conflict.message).toContain('Merge conflict');
+    }
+    for (const untrusted of [
+      { entry: first, collect, verified: true },
+      { entry: { ...first, references: [], verified: true }, collect }
+    ]) {
+      expect((await mutate('catalog', bob, untrusted)).status).toBe(400);
+    }
+
+    const lookup = await json<CatalogResult>(
+      await mutate('catalog', bob, {
+        entry: { ...first, id: crypto.randomUUID(), title: 'Different provider title' },
+        collect: false
+      })
+    );
+    expect(lookup).toEqual({ entry: first, movie: null });
+    expect(await json<Movie[]>(await get('movies', alice))).toEqual([queued]);
+    expect(await json<Movie[]>(await get('movies', bob))).toEqual([]);
+    const entries = await json<CatalogEntry[]>(await get('catalog', bob));
+    expect(entries).toContainEqual(first);
+    expect(entries).toContainEqual(second);
+    expect(entries.some(({ tmdbId }) => tmdbId === firstId + 2)).toBe(false);
+  },
+  20000
+);
+
+test.skipIf(!integration)(
   'concurrent same-TMDB adds converge despite a lost collection acknowledgement',
   async () => {
     const [alice, bob] = await Promise.all([registerUser(), registerUser()]);

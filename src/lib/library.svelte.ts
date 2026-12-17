@@ -1,4 +1,10 @@
 import Dexie, { liveQuery, type Table } from 'dexie';
+import {
+  mergeConflictMessage,
+  movieIdentity,
+  movieIdentityKey,
+  reconcileCatalogIdentity
+} from './catalog';
 import type { CatalogEntry, Movie } from './movie';
 import { comparePending, newMovie, reorderQueue, sortQueue } from './tracking';
 
@@ -23,7 +29,6 @@ type CatalogOp = {
   error?: string;
 };
 
-const identity = (entry: CatalogEntry) => entry.tmdbId ?? entry.id;
 const metadata = ({ id, title, year, tmdbId, poster, overview, runtime }: CatalogEntry) => ({
   id,
   title,
@@ -80,16 +85,16 @@ export class Library {
       .sort((a, b) => (b.updatedAt > a.updatedAt ? 1 : b.updatedAt < a.updatedAt ? -1 : 0))
   );
   catalog = $derived.by(() => {
-    const entries = new Map(this.cachedCatalog.map((entry) => [identity(entry), entry]));
+    const entries = new Map(this.cachedCatalog.map((entry) => [movieIdentityKey(entry), entry]));
     const collecting = new Map<string, CatalogEntry>();
     for (const { entry, localId } of this.catalogOps) {
-      const key = identity(entry);
+      const key = movieIdentityKey(entry);
       if (!entries.has(key)) entries.set(key, entry);
       if (localId) collecting.set(localId, entry);
     }
     for (const row of this.rows) {
       if (row.movie.deleted) continue;
-      const key = identity(collecting.get(row.movie.id) ?? row.movie);
+      const key = movieIdentityKey(collecting.get(row.movie.id) ?? row.movie);
       const entry = entries.get(key);
       if (!entry) entries.set(key, metadata(row.movie));
       else if (row.collect && entry.id !== row.movie.id)
@@ -212,26 +217,46 @@ export class Library {
 
   async add(input: CatalogEntry, collect: boolean) {
     await this.db.transaction('rw', this.table, this.entries, this.ops, async () => {
-      const ops = await this.ops.toArray();
-      const queued = ops.find(
-        (op) =>
-          op.entry.id === input.id ||
-          op.localId === input.id ||
-          identity(op.entry) === identity(input)
-      );
-      const cached =
-        (await this.entries.get(queued?.entry.id ?? input.id)) ??
-        (input.tmdbId === null
+      const [ops, byId, byReference, rowById] = await Promise.all([
+        this.ops.toArray(),
+        this.entries.get(input.id),
+        input.tmdbId === null
           ? undefined
-          : await this.entries.where('tmdbId').equals(input.tmdbId).first());
-      const entry = cached ?? queued?.entry ?? metadata(input);
+          : this.entries.where('tmdbId').equals(input.tmdbId).first(),
+        this.table.get(input.id)
+      ]);
+      const proposal = movieIdentity(input);
+      const local = ops.find((op) => op.localId === input.id);
+      const queued = reconcileCatalogIdentity(
+        { ...proposal, id: local?.entry.id ?? input.id },
+        ops,
+        (op) => movieIdentity(op.entry)
+      );
+      const cached = reconcileCatalogIdentity(
+        proposal,
+        [byId, byReference].filter((entry) => entry !== undefined),
+        movieIdentity
+      );
+      if (
+        queued.kind === 'conflict' ||
+        cached.kind === 'conflict' ||
+        (rowById && movieIdentityKey(rowById.movie) !== movieIdentityKey(input))
+      ) {
+        throw new Error(mergeConflictMessage);
+      }
+      const entry =
+        cached.kind === 'reuse'
+          ? cached.entry
+          : queued.kind === 'reuse'
+            ? queued.entry.entry
+            : metadata(input);
       const rows =
         entry.tmdbId === null
           ? (
               await this.table.bulkGet(entry.id === input.id ? [entry.id] : [entry.id, input.id])
             ).filter((row) => row !== undefined)
           : await this.table.where('movie.tmdbId').equals(entry.tmdbId).toArray();
-      if (!collect && (cached || queued || rows.length)) return;
+      if (!collect && (cached.kind === 'reuse' || queued.kind === 'reuse' || rows.length)) return;
       if (collect && rows.some(({ movie }) => !movie.deleted)) return;
       const key = crypto.randomUUID();
       if (!collect) {
@@ -421,7 +446,6 @@ export class Library {
       throw new Error('Catalog write was not acknowledged.');
     await this.db.transaction('rw', this.table, this.entries, this.ops, async () => {
       await this.entries.put(result.entry);
-      if (entry.id !== result.entry.id) await this.entries.delete(entry.id);
       if (localId && result.movie) {
         const server = result.movie;
         const local = await this.table.get(localId);

@@ -186,6 +186,32 @@ describe('Library sync engine & offline store', () => {
     expect(reloaded.movies).toEqual([]);
   });
 
+  it('reuses an exact pending reference without merging manual entries or changing Tracking', async () => {
+    const queued = makeMovie({ status: 'queued', queueOrder: 42, version: 1 });
+    fetchSpy.mockImplementation(async (input) => snapshot(input, [queued]));
+    const { lib } = createLibrary();
+    await vi.waitFor(() => expect(lib.catalog).toEqual([entryFrom(queued)]));
+    setOnline(false);
+    const first = entryFrom(makeMovie({ title: 'Arrival', year: 2016, tmdbId: 329865 }));
+    const manual = { ...first, id: crypto.randomUUID(), tmdbId: null };
+    const otherManual = { ...manual, id: crypto.randomUUID() };
+    await lib.add(first, false);
+    await lib.add({ ...first, id: crypto.randomUUID() }, false);
+    await lib.add(manual, false);
+    await lib.add(otherManual, false);
+    await expect(lib.add({ ...first, id: queued.id }, true)).rejects.toThrow('Merge conflict');
+    await expect(lib.add({ ...first, id: manual.id }, true)).rejects.toThrow('Merge conflict');
+
+    await vi.waitFor(() => {
+      expect(lib.catalog).toHaveLength(4);
+      expect(lib.catalog).toEqual(
+        expect.arrayContaining([entryFrom(queued), first, manual, otherManual])
+      );
+      expect(lib.pending).toHaveLength(3);
+      expect(lib.movies).toEqual([queued]);
+    });
+  });
+
   it('replays a lost catalog acknowledgement across reload with the same key and TMDB identity', async () => {
     setOnline(false);
     const { lib, owner, stop } = createLibrary();

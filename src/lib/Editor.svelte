@@ -1,6 +1,12 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { Heart, Search, X, Plus, Trash2, RotateCcw, Film, LoaderCircle } from '@lucide/svelte';
+  import {
+    combineCatalogResults,
+    movieIdentityKey,
+    movieReference,
+    movieReferences
+  } from './catalog';
   import type { Library } from './library.svelte';
   import {
     catalogEntrySchema,
@@ -29,28 +35,17 @@
   let history = $state<Movie['history']>([]);
   let originalProgress = $state(0);
   let autoProgress = $state(false);
-  let collected = $derived.by(() => {
-    const ids = new Set<string | number>();
-    for (const movie of library.movies) {
-      ids.add(movie.id);
-      if (movie.tmdbId !== null) ids.add(movie.tmdbId);
-    }
-    return ids;
-  });
+  let collected = $derived(new Set(library.movies.map(movieIdentityKey)));
   let matches = $derived.by(() => {
     const term = normalize(query);
     if (!term) return { local: [], remote: [] };
-    const remote = new Map<number, Candidate>();
-    if (query.trim() === searchedQuery) {
-      for (const result of results) {
-        if (result.tmdbId !== null && !remote.has(result.tmdbId)) remote.set(result.tmdbId, result);
-      }
-    }
-    const local = library.catalog.filter((item) => {
-      const providerMatch = item.tmdbId !== null && remote.delete(item.tmdbId);
-      return providerMatch || normalize(`${item.title} ${item.year ?? ''}`).includes(term);
-    });
-    return { local, remote: [...remote.values()] };
+    return combineCatalogResults(
+      library.catalog,
+      query.trim() === searchedQuery ? results : [],
+      movieReferences,
+      movieReference,
+      (item) => normalize(`${item.title} ${item.year ?? ''}`).includes(term)
+    );
   });
   let manualMatch = $derived.by(() => {
     if (!entry || entry.tmdbId !== null) return;
@@ -265,8 +260,7 @@
     {#if matches.local.length}
       <h3 class="my-2">Catalog</h3>
       {#each matches.local as item (item.id)}
-        {@const inLibrary =
-          collected.has(item.id) || (item.tmdbId !== null && collected.has(item.tmdbId))}
+        {@const inLibrary = collected.has(movieIdentityKey(item))}
         <button
           type="button"
           class="result"

@@ -1,6 +1,7 @@
 import type { RequestHandler } from '@sveltejs/kit';
-import { and, desc, eq, or, sql } from 'drizzle-orm';
+import { and, eq, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { mergeConflictMessage, movieIdentity, reconcileCatalogIdentity } from '#lib/catalog.ts';
 import { catalogEntrySchema } from '#lib/movie.ts';
 import { newMovie } from '#lib/tracking.ts';
 import { trackingColumns, trackingValues } from '#lib/server/catalog.ts';
@@ -52,16 +53,19 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     }
 
     const { entry: proposed, collect } = input.data;
+    proposed.id = proposed.id.toLowerCase();
     let [entry] = await tx.insert(catalog).values(proposed).onConflictDoNothing().returning();
     if (!entry) {
       const sameId = eq(catalog.id, proposed.id);
       // Read in a fresh statement so a concurrent insert that won the conflict is visible.
-      [entry] = await tx
+      const claims = await tx
         .select()
         .from(catalog)
-        .where(proposed.tmdbId === null ? sameId : or(sameId, eq(catalog.tmdbId, proposed.tmdbId)))
-        .orderBy(desc(sameId))
-        .limit(1);
+        .where(proposed.tmdbId === null ? sameId : or(sameId, eq(catalog.tmdbId, proposed.tmdbId)));
+      const match = reconcileCatalogIdentity(movieIdentity(proposed), claims, movieIdentity);
+      if (match.kind === 'conflict') return null;
+      if (match.kind === 'new') throw new Error('A conflicting Catalog entry was not found.');
+      entry = match.entry;
     }
     await tx
       .insert(catalogMutations)
@@ -87,5 +91,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       .where(and(eq(movies.userId, userId), eq(movies.id, entry.id)));
     return { entry, movie: { ...entry, ...movie } };
   });
-  return Response.json(result);
+  return result === null
+    ? Response.json({ message: mergeConflictMessage }, { status: 409 })
+    : Response.json(result);
 };

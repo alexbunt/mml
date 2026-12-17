@@ -260,7 +260,10 @@ describe('Editor.svelte', () => {
       };
 
       const { library, request, add, save } = makeLibrary({
-        catalog: [makeEntry({ ...knownTitle, title: 'Xenomorph' })]
+        catalog: [
+          makeEntry({ ...knownTitle, title: 'Xenomorph' }),
+          makeEntry({ ...detailCandidate, tmdbId: null })
+        ]
       });
       const searchCandidate = { ...detailCandidate, runtime: null };
       const details = Promise.withResolvers<Response>();
@@ -276,7 +279,10 @@ describe('Editor.svelte', () => {
       await fireEvent.click(screen.getByRole('button', { name: 'Search' }));
 
       const newBtn = await screen.findByRole<HTMLButtonElement>('button', { name: 'Aliens 1986' });
+      expect(screen.getByRole('button', { name: 'Aliens 1986 Collect' })).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Alien 1979' })).toBeNull();
+      expect(add).not.toHaveBeenCalled();
+      expect(save).not.toHaveBeenCalled();
       const existing = screen.getByRole<HTMLButtonElement>('button', {
         name: 'Xenomorph 1979 Collect'
       });
