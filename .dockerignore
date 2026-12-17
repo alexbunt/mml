@@ -1,0 +1,7 @@
+.env*
+.devenv*
+.direnv
+.git
+node_modules
+.svelte-kit
+build

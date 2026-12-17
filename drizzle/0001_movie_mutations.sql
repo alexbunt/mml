@@ -1,0 +1,1 @@
+ALTER TABLE "movies" ADD COLUMN "last_mutation_id" uuid;

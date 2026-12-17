@@ -1,0 +1,1 @@
+ALTER TABLE "movies" ALTER COLUMN "progress" SET DATA TYPE integer;
