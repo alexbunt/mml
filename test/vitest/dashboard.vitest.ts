@@ -1,0 +1,411 @@
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
+import Dexie from 'dexie';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Session } from '../../src/lib/auth-client';
+import type { Movie } from '../../src/lib/movie';
+import { newMovie } from '../../src/lib/tracking';
+
+const signOutMock = vi.fn<() => Promise<{ error?: { message?: string } | null }>>();
+
+vi.mock('../../src/lib/auth-client', () => ({
+  authClient: {
+    signOut: (...args: []) => signOutMock(...args),
+    signIn: { email: vi.fn(), social: vi.fn() },
+    signUp: { email: vi.fn() },
+    linkSocial: vi.fn()
+  },
+  loginProvider: vi.fn()
+}));
+
+import Dashboard from '../../src/lib/Dashboard.svelte';
+import Page from '../../src/routes/+page.svelte';
+
+function makeMovie(overrides: Partial<Movie> = {}): Movie {
+  return {
+    ...newMovie(
+      {
+        title: 'Untitled',
+        year: 2020,
+        tmdbId: null,
+        poster: null,
+        overview: '',
+        runtime: 100
+      },
+      1024
+    ),
+    version: 1,
+    ...overrides
+  };
+}
+
+function makeSession(userId: string, overrides: Partial<Session> = {}): Session {
+  return {
+    user: {
+      id: userId,
+      name: 'Alice',
+      email: 'alice@example.test'
+    } as NonNullable<Session['user']>,
+    providers: [{ id: 'github', name: 'GitHub' }],
+    password: true,
+    registration: true,
+    linked: [],
+    ...overrides
+  };
+}
+
+function getCardTitles(container: HTMLElement): string[] {
+  return Array.from(container.querySelectorAll('main section h3')).map(el => el.textContent?.trim() ?? '');
+}
+
+describe('Dashboard.svelte', () => {
+  const dbNames: string[] = [];
+  let fetchSpy: ReturnType<typeof vi.fn<typeof fetch>>;
+
+  function setOnline(online: boolean) {
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: online });
+  }
+
+  beforeEach(() => {
+    setOnline(true);
+    localStorage.clear();
+    signOutMock.mockReset().mockResolvedValue({ error: null });
+    fetchSpy = vi.fn<typeof fetch>().mockResolvedValue(Response.json([]));
+    vi.stubGlobal('fetch', fetchSpy);
+  });
+
+  afterEach(async () => {
+    cleanup();
+    // Allow any pending microtasks from unmount/sync to settle before deleting IndexedDBs.
+    await new Promise(r => setTimeout(r, 20));
+    while (dbNames.length) {
+      await Dexie.delete(dbNames.pop()!).catch(() => undefined);
+    }
+    vi.unstubAllGlobals();
+    setOnline(true);
+    localStorage.clear();
+  });
+
+  function renderDashboard(movies: Movie[]) {
+    const userId = `dash-${crypto.randomUUID()}`;
+    dbNames.push('mml-' + userId);
+    const session = makeSession(userId);
+    fetchSpy.mockImplementation(async (input, init) => {
+      if (String(input) === '/api/movies' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as Movie;
+        return Response.json({ ...body, version: body.version + 1 });
+      }
+      return Response.json(movies);
+    });
+    const rendered = render(Dashboard, { session, user: session.user! });
+    return { ...rendered, userId, session };
+  }
+
+  it('supports search, status/priority/tag filters, reset, sorting, and grid/list toggle', async () => {
+    const movies = [
+      makeMovie({
+        title: 'Zodiac',
+        year: 2007,
+        status: 'completed',
+        priority: 'normal',
+        rating: 9,
+        tags: ['thriller', 'crime'],
+        updatedAt: '2026-01-01T00:00:00.000Z'
+      }),
+      makeMovie({
+        title: 'Alien',
+        year: 1979,
+        status: 'queued',
+        priority: 'urgent',
+        rating: null,
+        tags: ['sci-fi', 'horror'],
+        updatedAt: '2026-03-01T00:00:00.000Z'
+      }),
+      makeMovie({
+        title: 'Blade Runner',
+        year: 1982,
+        status: 'backlog',
+        priority: 'high',
+        rating: 9.5,
+        tags: ['sci-fi', 'noir'],
+        updatedAt: '2026-02-01T00:00:00.000Z'
+      })
+    ];
+
+    const { container } = renderDashboard(movies);
+    await vi.waitFor(() => expect(screen.getByText('3 movies')).toBeTruthy());
+
+    // Default sort: Recent (updatedAt descending).
+    expect(getCardTitles(container)).toEqual(['Alien', 'Blade Runner', 'Zodiac']);
+
+    // Sort by Rating (highest first, unrated last).
+    const sortSelect = screen.getByLabelText('Sort by') as HTMLSelectElement;
+    await fireEvent.change(sortSelect, { target: { value: 'Rating' } });
+    expect(getCardTitles(container)).toEqual(['Blade Runner', 'Zodiac', 'Alien']);
+
+    // Sort by Priority (urgent -> high -> normal -> low).
+    await fireEvent.change(sortSelect, { target: { value: 'Priority' } });
+    expect(getCardTitles(container)).toEqual(['Alien', 'Blade Runner', 'Zodiac']);
+
+    // Sort by Title (alphabetical).
+    await fireEvent.change(sortSelect, { target: { value: 'Title' } });
+    expect(getCardTitles(container)).toEqual(['Alien', 'Blade Runner', 'Zodiac']);
+
+    // Search filter (case-insensitive, trimmed).
+    const searchInput = screen.getByLabelText('Search library') as HTMLInputElement;
+    await fireEvent.input(searchInput, { target: { value: '  blade  ' } });
+    expect(screen.getByText('1 movie')).toBeTruthy();
+    expect(getCardTitles(container)).toEqual(['Blade Runner']);
+
+    await fireEvent.input(searchInput, { target: { value: '' } });
+    expect(screen.getByText('3 movies')).toBeTruthy();
+
+    // Open Filters toolbar and filter by status, priority, and tag.
+    await fireEvent.click(screen.getByRole('button', { name: /Filters/i }));
+    await fireEvent.change(screen.getByLabelText('Filter by tag'), { target: { value: 'sci-fi' } });
+    expect(screen.getByText('2 movies')).toBeTruthy();
+    expect(getCardTitles(container)).toEqual(['Alien', 'Blade Runner']);
+
+    await fireEvent.change(screen.getByLabelText('Filter by priority'), { target: { value: 'urgent' } });
+    expect(screen.getByText('1 movie')).toBeTruthy();
+    expect(getCardTitles(container)).toEqual(['Alien']);
+
+    await fireEvent.change(screen.getByLabelText('Filter by status'), { target: { value: 'completed' } });
+    expect(screen.getByText('0 movies')).toBeTruthy();
+    expect(screen.getByText('No matching movies.')).toBeTruthy();
+
+    // Reset clears all filters and closes filter panel.
+    await fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+    expect(screen.getByText('3 movies')).toBeTruthy();
+    expect(screen.queryByLabelText('Filter by status')).toBeNull();
+
+    // Grid / List toggle.
+    const gridSection = container.querySelector('main section')!;
+    expect(gridSection.classList.contains('cards')).toBe(true);
+    await fireEvent.click(screen.getByRole('button', { name: 'Show list' }));
+    expect(gridSection.classList.contains('cards')).toBe(false);
+    expect(gridSection.querySelector('button.row')).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Show grid' }));
+    expect(gridSection.classList.contains('cards')).toBe(true);
+    expect(gridSection.querySelector('button.card')).toBeTruthy();
+  });
+
+  it('shows Favourites tab and orders History timeline chronologically', async () => {
+    const movies = [
+      makeMovie({
+        title: 'Arrival',
+        favourite: true,
+        status: 'completed',
+        history: [
+          { started: '2025-12-01', finished: '2025-12-02' },
+          { started: '2026-04-01', finished: null }
+        ]
+      }),
+      makeMovie({
+        title: 'Heat',
+        favourite: false,
+        status: 'completed',
+        history: [
+          { started: '2026-02-10', finished: '2026-02-11' },
+          { started: null, finished: null }
+        ]
+      })
+    ];
+
+    const { container } = renderDashboard(movies);
+    await vi.waitFor(() => expect(screen.getByText('2 movies')).toBeTruthy());
+
+    // Favourites tab shows only favourite movies.
+    await fireEvent.click(screen.getByRole('button', { name: 'Favourites' }));
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Favourites');
+    expect(screen.getByText('1 movie')).toBeTruthy();
+    expect(getCardTitles(container)).toEqual(['Arrival']);
+
+    // History tab orders all viewing entries by finished || started descending, undated last.
+    await fireEvent.click(screen.getByRole('button', { name: 'History' }));
+    const rows = Array.from(container.querySelectorAll('main button.row'));
+    expect(rows).toHaveLength(4);
+    expect(
+      rows.map(r => {
+        const title = r.querySelector(':scope > strong')?.textContent?.trim();
+        const spans = Array.from(r.querySelectorAll(':scope > span')).map(s => s.textContent?.trim());
+        return [title, ...spans];
+      })
+    ).toEqual([
+      ['Arrival', 'Started', '2026-04-01'],
+      ['Heat', 'Watched', '2026-02-11'],
+      ['Arrival', 'Watched', '2025-12-02'],
+      ['Heat', 'Started', 'Undated']
+    ]);
+  });
+
+  it('reorders movies in Queue tab and persists updated queueOrder', async () => {
+    const first = makeMovie({ title: 'Dune', status: 'queued', queueOrder: 1024, priority: 'high' });
+    const second = makeMovie({ title: 'Moon', status: 'queued', queueOrder: 2048, priority: 'normal' });
+    const third = makeMovie({ title: 'Solaris', status: 'queued', queueOrder: 3072, priority: 'low' });
+
+    const serverMovies = new Map([first, second, third].map(m => [m.id, m]));
+    const putBodies: Movie[] = [];
+    const userId = `queue-${crypto.randomUUID()}`;
+    dbNames.push('mml-' + userId);
+    const session = makeSession(userId);
+
+    fetchSpy.mockImplementation(async (input, init) => {
+      if (String(input) === '/api/movies' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as Movie;
+        putBodies.push(body);
+        const saved = { ...body, version: body.version + 1 };
+        serverMovies.set(saved.id, saved);
+        return Response.json(saved);
+      }
+      return Response.json([...serverMovies.values()]);
+    });
+
+    const { container } = render(Dashboard, { session, user: session.user! });
+    await vi.waitFor(() => expect(screen.getByText('3 movies')).toBeTruthy());
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Queue' }));
+    const queueTitles = () =>
+      Array.from(container.querySelectorAll('main .row button > strong')).map(el => el.textContent?.trim());
+
+    expect(queueTitles()).toEqual(['Dune', 'Moon', 'Solaris']);
+    expect((screen.getByRole('button', { name: 'Move Dune up' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Move Solaris down' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Move Dune down -> should move between Moon (2048) and Solaris (3072) at queueOrder 2560.
+    await fireEvent.click(screen.getByRole('button', { name: 'Move Dune down' }));
+    await vi.waitFor(() => expect(queueTitles()).toEqual(['Moon', 'Dune', 'Solaris']));
+    await vi.waitFor(() => expect(putBodies).toHaveLength(1));
+    expect(putBodies[0].id).toBe(first.id);
+    expect(putBodies[0].queueOrder).toBe(2560);
+  });
+
+  it('warns before signing out when there are unsynced pending edits, and allows forcing sign-out', async () => {
+    const first = makeMovie({ title: 'Dune', status: 'queued', queueOrder: 1024 });
+    const second = makeMovie({ title: 'Moon', status: 'queued', queueOrder: 2048 });
+    const userId = `signout-${crypto.randomUUID()}`;
+    dbNames.push('mml-' + userId);
+    const session = makeSession(userId);
+    localStorage.setItem('mml-session', JSON.stringify(session));
+
+    const replaceSpy = vi.fn();
+    vi.stubGlobal('location', { ...window.location, replace: replaceSpy });
+
+    fetchSpy.mockImplementation(async (_input, init) => {
+      if (init?.method === 'PUT') return new Response('Offline', { status: 503 });
+      return Response.json([first, second]);
+    });
+
+    render(Dashboard, { session, user: session.user! });
+    await vi.waitFor(() => expect(screen.getByText('2 movies')).toBeTruthy());
+
+    // Trigger an unsynced local edit via Queue reorder while offline so pending.length === 1.
+    setOnline(false);
+    await fireEvent.click(screen.getByRole('button', { name: 'Queue' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Move Dune down' }));
+    await vi.waitFor(() => expect(screen.getByText('1 pending')).toBeTruthy());
+
+    // Open Account settings dialog and click Sign out -> should show confirmSignOut warning.
+    await fireEvent.click(screen.getByRole('button', { name: 'Account settings' }));
+    const dialog = screen.getByRole('dialog', { name: 'Account settings' });
+    await fireEvent.click(within(dialog).getByRole('button', { name: /Sign out/i }));
+
+    expect(
+      within(dialog).getByText(/You have 1 unsynced local edit\. Signing out removes this device’s local copy\./i)
+    ).toBeTruthy();
+    expect(signOutMock).not.toHaveBeenCalled();
+
+    // Cancel returns to standard account actions.
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(within(dialog).queryByText(/unsynced local edit/i)).toBeNull();
+
+    // Confirm "Sign out anyway" executes signOut, clears cache, and navigates to '/'.
+    await fireEvent.click(within(dialog).getByRole('button', { name: /Sign out/i }));
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Sign out anyway' }));
+
+    await vi.waitFor(() => expect(signOutMock).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(replaceSpy).toHaveBeenCalledWith('/'));
+    expect(localStorage.getItem('mml-session')).toBeNull();
+  });
+});
+
+describe('+page.svelte offline session cache & recovery', () => {
+  const dbNames: string[] = [];
+  let fetchSpy: ReturnType<typeof vi.fn<typeof fetch>>;
+
+  beforeEach(() => {
+    localStorage.clear();
+    fetchSpy = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetchSpy);
+  });
+
+  afterEach(async () => {
+    cleanup();
+    await new Promise(r => setTimeout(r, 20));
+    while (dbNames.length) {
+      await Dexie.delete(dbNames.pop()!).catch(() => undefined);
+    }
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  it('falls back to a valid cached session in localStorage when /api/session is unreachable', async () => {
+    const userId = `offline-${crypto.randomUUID()}`;
+    dbNames.push('mml-' + userId);
+    const cached = makeSession(userId);
+    localStorage.setItem('mml-session', JSON.stringify(cached));
+
+    fetchSpy.mockImplementation(async input => {
+      if (String(input) === '/api/session') throw new TypeError('Network unreachable');
+      return Response.json([]);
+    });
+
+    render(Page);
+
+    expect(await screen.findByRole('heading', { name: 'My library' })).toBeTruthy();
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledWith('/api/movies', expect.anything()));
+    expect(localStorage.getItem('mml-session')).toBe(JSON.stringify(cached));
+  });
+
+  it('clears corrupt JSON in localStorage mml-session and recovers on Retry', async () => {
+    localStorage.setItem('mml-session', '{corrupt-json');
+    fetchSpy.mockRejectedValueOnce(new TypeError('Offline'));
+
+    render(Page);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe('Connect to the server to sign in.');
+    expect(localStorage.getItem('mml-session')).toBeNull();
+
+    // Server becomes reachable -> Retry fetches fresh session and mounts Dashboard.
+    const userId = `recovered-${crypto.randomUUID()}`;
+    dbNames.push('mml-' + userId);
+    const freshSession = makeSession(userId);
+
+    fetchSpy.mockImplementation(async input => {
+      if (String(input) === '/api/session') return Response.json(freshSession);
+      return Response.json([]);
+    });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('heading', { name: 'My library' })).toBeTruthy();
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledWith('/api/movies', expect.anything()));
+    expect(localStorage.getItem('mml-session')).toBe(JSON.stringify(freshSession));
+  });
+
+  it.each([
+    ['missing user.id', JSON.stringify({ user: { name: 'Alice' }, providers: [], linked: [] })],
+    ['non-array providers', JSON.stringify({ user: { id: 'u1', name: 'Alice' }, providers: 'github', linked: [] })],
+    ['non-array linked', JSON.stringify({ user: { id: 'u1', name: 'Alice' }, providers: [], linked: null })],
+    ['primitive JSON', JSON.stringify('hello')]
+  ])('clears invalid cached session shape (%s) and shows offline sign-in message', async (_label, raw) => {
+    localStorage.setItem('mml-session', raw);
+    fetchSpy.mockResolvedValueOnce(new Response('Service Unavailable', { status: 503 }));
+
+    render(Page);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe('Connect to the server to sign in.');
+    expect(localStorage.getItem('mml-session')).toBeNull();
+  });
+});
