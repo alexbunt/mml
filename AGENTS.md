@@ -63,3 +63,21 @@ Do not break these invariants when modifying code:
 - **Minimalism:** Keep code compact and dependency-light. Prefer existing dependencies (`zod`, `dexie`, `drizzle-orm`, `@lucide/svelte`) over adding new packages.
 - **Never commit or expose secrets:** `.env` is gitignored and blocked by Vite's `server.fs.deny` alongside `.devenv` and `.git`.
 - **Docker:** `Dockerfile` runs `bun run db:migrate && exec bun ./build` and copies `scripts/`, `drizzle/`, and `src/lib/server/` into the runtime image; keep migration imports compatible with that layout.
+
+## Agent skills
+
+`.agents/skills/` includes the engineering and productivity skills from [mattpocock/skills at `0cf239c`](https://github.com/mattpocock/skills/tree/0cf239c83ccd814b53e8d526dd7bef0e9a49aca3). Users invoke them with `/skill:<name>`. When a vendored skill says “call the Skill tool,” use `read` on `skill://<name>` and follow the instructions in the current task.
+
+[Agent tooling guide](docs/agents/tooling.md): choosing a Matt Pocock workflow, using local Svelte MCP, or verifying auth and offline sync with the mml skills.
+
+### Issue tracker
+
+GitHub Issues in `alexbunt/mml`, via `gh`. See [issue tracker](docs/agents/issue-tracker.md).
+
+### Triage labels
+
+Use Matt Pocock's default state labels. See [triage labels](docs/agents/triage-labels.md).
+
+### Domain docs
+
+Single context: root `GLOSSARY.md` and `docs/adr/`. See [domain docs](docs/agents/domain.md).
