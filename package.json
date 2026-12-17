@@ -13,6 +13,7 @@
     "build": "bun --bun vite build",
     "start": "bun ./build",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && tsc --noEmit -p src/service-worker",
+    "test:e2e": "playwright test",
     "test:vitest": "vitest run",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "bun scripts/migrate.ts"
@@ -29,6 +30,7 @@
     "zod": "^4.3.6"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@sveltejs/adapter-bun": "1.0.3",
     "@sveltejs/kit": "3.5.3",
     "@sveltejs/vite-plugin-svelte": "7",
