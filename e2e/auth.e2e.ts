@@ -230,4 +230,101 @@ test.describe('Auth & session lifecycle', () => {
       await freshContext.close();
     }
   });
+
+  test('rejects a stale tab’s pending tracking write and isolates cache, membership, notes and tracking across accounts', async ({
+    page,
+    context,
+    browser
+  }) => {
+    const alice = uniqueUser('stale-track-alice');
+    const bob = uniqueUser('stale-track-bob');
+    const sharedTitle = `Shared Isolation Film ${crypto.randomUUID().slice(0, 8)}`;
+    await signUp(page, alice);
+    const aliceId = (await getSessionUserId(page))!;
+    await addManualMovie(page, { title: sharedTitle, notes: 'Alice synced secret' });
+    await waitForSynced(page);
+
+    // Block PUT /api/tracking so Alice has a pending tracking edit with private notes.
+    const trackingUrl = '**/api/tracking';
+    await page.route(trackingUrl, (route) =>
+      route.request().method() === 'PUT' ? route.abort('failed') : route.continue()
+    );
+    await page.locator('section.cards button.card', { hasText: sharedTitle }).click();
+    const editDialog = page.getByRole('dialog', { name: 'Edit movie' });
+    await editDialog.getByLabel('Private notes').fill('Alice unsynced stale secret');
+    await editDialog.getByRole('button', { name: 'Save changes' }).click();
+    await expect(editDialog).toBeHidden();
+    await expect(page.locator('header').getByText('1 pending', { exact: true })).toBeVisible();
+
+    // Switch cookie session to Bob without notifying the stale tab.
+    const headers = { origin: new URL(page.url()).origin };
+    expect((await context.request.post('/api/auth/sign-out', { headers, data: {} })).ok()).toBe(
+      true
+    );
+    const signup = await context.request.post('/api/auth/sign-up/email', { headers, data: bob });
+    expect(signup.ok()).toBe(true);
+    const {
+      user: { id: bobId }
+    } = await signup.json();
+
+    // Stale tab attempts to push Alice's pending tracking write -> rejected with 401.
+    const rejected = page.waitForResponse(
+      (response) =>
+        response.url().endsWith('/api/tracking') && response.request().method() === 'PUT'
+    );
+    await page.unroute(trackingUrl);
+    await page.getByRole('button', { name: 'Sync library' }).click();
+    const response = await rejected;
+    expect(await response.request().headerValue('X-MML-User')).toBe(aliceId);
+    expect(response.status()).toBe(401);
+
+    // Tab reloads into Bob's clean library without Alice's membership or cache.
+    await expect(page.getByRole('heading', { name: 'Start your library' })).toBeVisible();
+    expect(await getSessionUserId(page)).toBe(bobId);
+    await expect(page.locator('section.cards button.card')).toHaveCount(0);
+
+    // Verify neither /api/catalog nor /api/tracking exposes Alice's notes, membership, or tracking to Bob.
+    const bobCatalogText = await (
+      await page.request.get('/api/catalog', { headers: { 'X-MML-User': bobId } })
+    ).text();
+    expect(bobCatalogText).not.toContain('Alice synced secret');
+    expect(bobCatalogText).not.toContain('Alice unsynced stale secret');
+    const bobTracking = await (
+      await page.request.get('/api/tracking', { headers: { 'X-MML-User': bobId } })
+    ).json();
+    expect(bobTracking).toEqual([]);
+
+    // Bob adds his own private movie and notes; verify Alice cannot see Bob's data.
+    const bobTitle = `Bob Private Film ${crypto.randomUUID().slice(0, 8)}`;
+    await addManualMovie(page, { title: bobTitle, notes: 'Bob private secret' });
+    await waitForSynced(page);
+
+    const aliceContext = await browser.newContext();
+    try {
+      const alicePage = await aliceContext.newPage();
+      await signIn(alicePage, alice);
+      const aliceCard = alicePage.locator('section.cards button.card', { hasText: sharedTitle });
+      await expect(aliceCard).toHaveCount(1);
+      await expect(
+        alicePage.locator('section.cards button.card', { hasText: bobTitle })
+      ).toHaveCount(0);
+
+      await aliceCard.click();
+      const aliceEdit = alicePage.getByRole('dialog', { name: 'Edit movie' });
+      await expect(aliceEdit.getByLabel('Private notes')).toHaveValue('Alice synced secret');
+      await aliceEdit.getByRole('button', { name: 'Close' }).click();
+
+      const aliceCatalogText = await (
+        await alicePage.request.get('/api/catalog', { headers: { 'X-MML-User': aliceId } })
+      ).text();
+      expect(aliceCatalogText).not.toContain('Bob private secret');
+      const aliceTrackingText = await (
+        await alicePage.request.get('/api/tracking', { headers: { 'X-MML-User': aliceId } })
+      ).text();
+      expect(aliceTrackingText).not.toContain('Bob private secret');
+      expect(aliceTrackingText).not.toContain(bobTitle);
+    } finally {
+      await aliceContext.close();
+    }
+  });
 });

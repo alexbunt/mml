@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { CatalogEntry } from '../src/lib/catalog';
 import type { LibraryEntry } from '../src/lib/tracking';
-import { getSessionUserId, signUp, uniqueUser, waitForSynced } from './helpers';
+import { addManualMovie, getSessionUserId, signUp, uniqueUser, waitForSynced } from './helpers';
 
 test('separates shared Dune catalog entries from private library and tracking', async ({
   page: alice,
@@ -194,4 +194,358 @@ test('groups tracked episodes and chapters once without tracking their parents',
   const items: LibraryEntry[] = await response.json();
   const trackedIds = items.map(({ tracking }) => tracking.entryId).sort();
   expect(trackedIds).toEqual([episode.id, chapter.id].sort());
+});
+
+test('keeps multi-reference Anime movie unified, mixed-format Queue unified, and namespace/manual collisions distinct', async ({
+  page: alice,
+  browser
+}) => {
+  await signUp(alice, uniqueUser('identity-alice'));
+  const aliceHeaders = { 'X-MML-User': (await getSessionUserId(alice))! };
+  const sharedExternalId = String(
+    1_000_000_000 + (crypto.getRandomValues(new Uint32Array(1))[0]! % 500_000_000)
+  );
+  const anilistExternalId = String(Number(sharedExternalId) + 1);
+  const animeTitle = `Paprika ${crypto.randomUUID().slice(0, 8)}`;
+
+  const animeProposal = {
+    id: crypto.randomUUID(),
+    format: 'movie' as const,
+    title: animeTitle,
+    year: 2006,
+    poster: null,
+    overview: 'A dream detective investigates a stolen device.',
+    classifications: ['Anime'],
+    references: [
+      { provider: 'tmdb', mediaType: 'movie', externalId: sharedExternalId },
+      { provider: 'anilist', mediaType: 'anime', externalId: anilistExternalId }
+    ],
+    metadata: { runtime: 90 }
+  };
+
+  const createdAnime = await alice.request.post('/api/catalog', {
+    headers: { ...aliceHeaders, 'Idempotency-Key': crypto.randomUUID() },
+    data: { entry: animeProposal, track: true }
+  });
+  await expect(createdAnime).toBeOK();
+  const animeResult: { entry: CatalogEntry; library: LibraryEntry } = await createdAnime.json();
+  expect(animeResult.entry.classifications).toEqual(['Anime']);
+  expect(animeResult.entry.references).toHaveLength(2);
+
+  // Equal externalId in a different namespace stays distinct.
+  const differentNamespace = await alice.request.post('/api/catalog', {
+    headers: { ...aliceHeaders, 'Idempotency-Key': crypto.randomUUID() },
+    data: {
+      entry: {
+        id: crypto.randomUUID(),
+        format: 'series',
+        title: `Series ${sharedExternalId}`,
+        year: 2006,
+        poster: null,
+        overview: '',
+        classifications: [],
+        references: [{ provider: 'tmdb', mediaType: 'series', externalId: sharedExternalId }],
+        metadata: {}
+      },
+      track: true
+    }
+  });
+  await expect(differentNamespace).toBeOK();
+  const seriesResult: { entry: CatalogEntry; library: LibraryEntry } =
+    await differentNamespace.json();
+  expect(seriesResult.entry.id).not.toBe(animeResult.entry.id);
+
+  // Add a volume so the Queue holds three distinct formats (movie, series, volume).
+  const volumeRes = await alice.request.post('/api/catalog', {
+    headers: { ...aliceHeaders, 'Idempotency-Key': crypto.randomUUID() },
+    data: {
+      entry: {
+        id: crypto.randomUUID(),
+        format: 'volume',
+        title: `Volume ${sharedExternalId}`,
+        year: 2007,
+        poster: null,
+        overview: '',
+        classifications: [],
+        references: [],
+        metadata: { parentId: seriesResult.entry.id, number: 1, pages: 180 }
+      },
+      track: true
+    }
+  });
+  await expect(volumeRes).toBeOK();
+  const volumeResult: { entry: CatalogEntry; library: LibraryEntry } = await volumeRes.json();
+
+  // Queue all three mixed-format entries with distinct queueOrder values.
+  for (const [index, item] of [animeResult, seriesResult, volumeResult].entries()) {
+    const queued = await alice.request.put('/api/tracking', {
+      headers: { ...aliceHeaders, 'Idempotency-Key': crypto.randomUUID() },
+      data: {
+        ...item.library.tracking,
+        status: 'queued',
+        queueOrder: (index + 1) * 1000
+      }
+    });
+    await expect(queued).toBeOK();
+  }
+
+  // Manual title/year collisions stay distinct with separate UUIDs.
+  const collisionTitle = `Collision ${crypto.randomUUID().slice(0, 8)}`;
+  await addManualMovie(alice, { title: collisionTitle, year: 2020 });
+  await addManualMovie(alice, { title: collisionTitle, year: 2020 });
+  await waitForSynced(alice);
+
+  await alice.reload();
+  await expect(alice.locator('section.cards button.card', { hasText: collisionTitle })).toHaveCount(
+    2
+  );
+  await expect(alice.locator('section.cards button.card', { hasText: animeTitle })).toHaveCount(1);
+
+  const trackingRes = await alice.request.get('/api/tracking', { headers: aliceHeaders });
+  await expect(trackingRes).toBeOK();
+  const aliceTracking: LibraryEntry[] = await trackingRes.json();
+  const collisionIds = aliceTracking
+    .filter(({ entry }) => entry.title === collisionTitle)
+    .map(({ entry }) => entry.id);
+  expect(new Set(collisionIds).size).toBe(2);
+  expect(aliceTracking.filter(({ entry }) => entry.id === animeResult.entry.id)).toHaveLength(1);
+
+  // Reorder mixed-format fixtures in one Queue without format-specific UI and verify persistence.
+  const nav = alice.getByRole('navigation', { name: 'Library views' });
+  await nav.getByRole('button', { name: 'Queue', exact: true }).click();
+  const queueTitles = () =>
+    alice.locator('main .row > :is(button, .line) > strong').allTextContents();
+  await expect
+    .poll(queueTitles)
+    .toEqual([animeTitle, seriesResult.entry.title, volumeResult.entry.title]);
+
+  await alice.getByRole('button', { name: `Move ${volumeResult.entry.title} up` }).click();
+  await expect
+    .poll(queueTitles)
+    .toEqual([animeTitle, volumeResult.entry.title, seriesResult.entry.title]);
+  await alice.getByRole('button', { name: `Move ${animeTitle} down` }).click();
+  await expect
+    .poll(queueTitles)
+    .toEqual([volumeResult.entry.title, animeTitle, seriesResult.entry.title]);
+  await waitForSynced(alice);
+
+  await alice.reload();
+  await nav.getByRole('button', { name: 'Queue', exact: true }).click();
+  await expect
+    .poll(queueTitles)
+    .toEqual([volumeResult.entry.title, animeTitle, seriesResult.entry.title]);
+
+  // A second user matching one of the Anime movie's verified references gets the same Catalog UUID
+  // with their own independent Tracking record.
+  const bobContext = await browser.newContext();
+  try {
+    const bob = await bobContext.newPage();
+    await signUp(bob, uniqueUser('identity-bob'));
+    const bobHeaders = { 'X-MML-User': (await getSessionUserId(bob))! };
+    const bobAdd = await bob.request.post('/api/catalog', {
+      headers: { ...bobHeaders, 'Idempotency-Key': crypto.randomUUID() },
+      data: {
+        entry: {
+          ...animeProposal,
+          id: crypto.randomUUID(),
+          references: [{ provider: 'anilist', mediaType: 'anime', externalId: anilistExternalId }]
+        },
+        track: true
+      }
+    });
+    await expect(bobAdd).toBeOK();
+    const bobResult: { entry: CatalogEntry; library: LibraryEntry } = await bobAdd.json();
+    expect(bobResult.entry.id).toBe(animeResult.entry.id);
+    expect(bobResult.library.tracking.entryId).toBe(animeResult.entry.id);
+    expect(bobResult.library.tracking.status).toBe('backlog');
+  } finally {
+    await bobContext.close();
+  }
+});
+
+test('converges concurrent exact-reference adds after a lost response and signals merge conflicts without corrupting data', async ({
+  page: alice,
+  browser
+}) => {
+  const title = `Akira ${crypto.randomUUID().slice(0, 8)}`;
+  const refAId = String(
+    1_000_000_000 + (crypto.getRandomValues(new Uint32Array(1))[0]! % 500_000_000)
+  );
+  const refBId = String(Number(refAId) + 250_000_000);
+  const candidate = {
+    format: 'movie',
+    title,
+    year: 1988,
+    poster: null,
+    overview: 'Neo-Tokyo psychic thriller.',
+    metadata: { runtime: 124 },
+    classifications: ['Anime'],
+    references: [{ provider: 'tmdb', mediaType: 'movie', externalId: refAId }]
+  };
+
+  const mockSearch = async (page: typeof alice) => {
+    await page.route(/\/api\/search(\/|\?|$)/, (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === '/api/search') return route.fulfill({ json: [candidate] });
+      if (path === `/api/search/${refAId}`) return route.fulfill({ json: candidate });
+      return route.fulfill({ status: 404 });
+    });
+  };
+
+  await mockSearch(alice);
+  await signUp(alice, uniqueUser('race-alice'));
+  const aliceId = (await getSessionUserId(alice))!;
+
+  const bobContext = await browser.newContext();
+  try {
+    const bob = await bobContext.newPage();
+    await mockSearch(bob);
+    await signUp(bob, uniqueUser('race-bob'));
+    const bobId = (await getSessionUserId(bob))!;
+
+    // Both users open the same search candidate before either commits it to the catalog.
+    for (const userPage of [alice, bob]) {
+      await userPage.getByRole('button', { name: 'Add movie', exact: true }).click();
+      const dialog = userPage.getByRole('dialog', { name: 'Add movie' });
+      await dialog.getByLabel('Search movies').fill(title);
+      await dialog.getByRole('button', { name: 'Search', exact: true }).click();
+      await dialog.getByRole('button', { name: /1988/ }).click();
+    }
+
+    // Lose Alice's first POST /api/catalog response after the server commits it.
+    let lostAliceKey = '';
+    await alice.route(
+      '**/api/catalog',
+      async (route) => {
+        if (route.request().method() !== 'POST') return route.continue();
+        lostAliceKey = route.request().headers()['idempotency-key'] ?? '';
+        const res = await route.fetch();
+        expect(res.status()).toBe(200);
+        await route.abort('failed');
+      },
+      { times: 1 }
+    );
+
+    const aliceDialog = alice.getByRole('dialog', { name: 'Add movie' });
+    const bobDialog = bob.getByRole('dialog', { name: 'Add movie' });
+
+    // Concurrently: Alice chooses Add to library (lost response); Bob chooses Add to catalog.
+    await Promise.all([
+      aliceDialog.getByRole('button', { name: 'Add to library' }).click(),
+      bobDialog.getByRole('button', { name: 'Add to catalog' }).click()
+    ]);
+    await expect(aliceDialog).toBeHidden();
+    await expect(bobDialog).toBeHidden();
+    await waitForSynced(bob);
+    await expect.poll(() => lostAliceKey).not.toBe('');
+
+    // Alice retries her lost write using the same Idempotency-Key and converges cleanly.
+    let replayedKey = '';
+    alice.on('request', (req) => {
+      if (req.url().endsWith('/api/catalog') && req.method() === 'POST') {
+        replayedKey = req.headers()['idempotency-key'] ?? '';
+      }
+    });
+    await alice.getByRole('button', { name: 'Sync library' }).click();
+    await waitForSynced(alice);
+    expect(replayedKey).toBe(lostAliceKey);
+
+    // Only one Catalog UUID exists for refA; only Alice has a Library membership.
+    const catalogRes = await bob.request.get('/api/catalog', { headers: { 'X-MML-User': bobId } });
+    await expect(catalogRes).toBeOK();
+    const entries: CatalogEntry[] = await catalogRes.json();
+    const matched = entries.filter((entry) =>
+      entry.references.some((ref) => ref.externalId === refAId)
+    );
+    expect(matched).toHaveLength(1);
+    const canonicalId = matched[0]!.id;
+
+    await expect(alice.locator('section.cards button.card', { hasText: title })).toHaveCount(1);
+    await expect(bob.getByRole('heading', { name: 'Start your library' })).toBeVisible();
+    const bobTrackingRes = await bob.request.get('/api/tracking', {
+      headers: { 'X-MML-User': bobId }
+    });
+    expect(await bobTrackingRes.json()).toEqual([]);
+
+    // Save private notes for Alice on entry A, and create a separate entry B for Bob with private notes.
+    await alice.locator('section.cards button.card', { hasText: title }).click();
+    const aliceEdit = alice.getByRole('dialog', { name: 'Edit movie' });
+    await aliceEdit.getByLabel('Private notes').fill('Alice keeps this');
+    await aliceEdit.getByRole('button', { name: 'Save changes' }).click();
+    await expect(aliceEdit).toBeHidden();
+    await waitForSynced(alice);
+
+    const bobEntryRes = await bob.request.post('/api/catalog', {
+      headers: { 'X-MML-User': bobId, 'Idempotency-Key': crypto.randomUUID() },
+      data: {
+        entry: {
+          id: crypto.randomUUID(),
+          format: 'movie',
+          title: `Second ${title}`,
+          year: 1995,
+          poster: null,
+          overview: '',
+          classifications: [],
+          references: [{ provider: 'tmdb', mediaType: 'movie', externalId: refBId }],
+          metadata: { runtime: 100 }
+        },
+        track: true
+      }
+    });
+    await expect(bobEntryRes).toBeOK();
+    const bobEntry: { entry: CatalogEntry; library: LibraryEntry } = await bobEntryRes.json();
+    const bobNoteRes = await bob.request.put('/api/tracking', {
+      headers: { 'X-MML-User': bobId, 'Idempotency-Key': crypto.randomUUID() },
+      data: { ...bobEntry.library.tracking, notes: 'Bob keeps this' }
+    });
+    await expect(bobNoteRes).toBeOK();
+
+    // Attempting to link refA and refB (already attached to different UUIDs) signals a Merge conflict.
+    const mergeConflict = await bob.request.post('/api/catalog', {
+      headers: { 'X-MML-User': bobId, 'Idempotency-Key': crypto.randomUUID() },
+      data: {
+        entry: {
+          id: crypto.randomUUID(),
+          format: 'movie',
+          title,
+          year: 1988,
+          poster: null,
+          overview: '',
+          classifications: [],
+          references: [
+            { provider: 'tmdb', mediaType: 'movie', externalId: refAId },
+            { provider: 'tmdb', mediaType: 'movie', externalId: refBId }
+          ],
+          metadata: { runtime: 124 }
+        },
+        track: true
+      }
+    });
+    expect(mergeConflict.status()).toBe(409);
+    const conflictBody = (await mergeConflict.json()) as { message: string };
+    expect(conflictBody.message).toContain('Merge conflict');
+
+    // Both users' data and Catalog UUIDs remain completely intact after reload.
+    await alice.reload();
+    await alice.locator('section.cards button.card', { hasText: title }).click();
+    await expect(aliceEdit.getByLabel('Private notes')).toHaveValue('Alice keeps this');
+    await aliceEdit.getByRole('button', { name: 'Close' }).click();
+
+    await bob.reload();
+    await bob.locator('section.cards button.card', { hasText: `Second ${title}` }).click();
+    const bobEdit = bob.getByRole('dialog', { name: 'Edit movie' });
+    await expect(bobEdit.getByLabel('Private notes')).toHaveValue('Bob keeps this');
+    await bobEdit.getByRole('button', { name: 'Close' }).click();
+
+    const afterAliceTracking: LibraryEntry[] = await (
+      await alice.request.get('/api/tracking', { headers: { 'X-MML-User': aliceId } })
+    ).json();
+    expect(afterAliceTracking.map((item) => item.entry.id)).toEqual([canonicalId]);
+    const afterBobTracking: LibraryEntry[] = await (
+      await bob.request.get('/api/tracking', { headers: { 'X-MML-User': bobId } })
+    ).json();
+    expect(afterBobTracking.map((item) => item.entry.id)).toEqual([bobEntry.entry.id]);
+  } finally {
+    await bobContext.close();
+  }
 });
