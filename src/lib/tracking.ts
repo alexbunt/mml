@@ -127,7 +127,6 @@ export const libraryEntrySchema = z
   });
 
 export type LibraryEntry = z.infer<typeof libraryEntrySchema>;
-
 function libraryRoot(
   entry: CatalogEntry,
   catalog: ReadonlyMap<string, CatalogEntry>,
