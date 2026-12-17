@@ -7,8 +7,9 @@ RUN bun run build
 
 FROM oven/bun:1.4.5
 WORKDIR /app
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 COPY package.json bun.lock ./
-RUN bun install --production --frozen-lockfile
+RUN bun install --production --omit=peer --frozen-lockfile
 COPY --from=build /app/build ./build
 COPY scripts ./scripts
 COPY drizzle ./drizzle
