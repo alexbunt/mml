@@ -9,14 +9,17 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/UnluckyParsnip/mml/actions/workflows/ci.yml">
-    <img src="https://github.com/UnluckyParsnip/mml/actions/workflows/ci.yml/badge.svg" alt="CI" />
+  <a href="https://github.com/alexbunt/mml/actions/workflows/ci.yml">
+    <img src="https://github.com/alexbunt/mml/actions/workflows/ci.yml/badge.svg" alt="CI" />
   </a>
-  <a href="https://github.com/UnluckyParsnip/mml/actions/workflows/security.yml">
-    <img src="https://github.com/UnluckyParsnip/mml/actions/workflows/security.yml/badge.svg" alt="Security" />
+  <a href="https://github.com/alexbunt/mml/actions/workflows/security.yml">
+    <img src="https://github.com/alexbunt/mml/actions/workflows/security.yml/badge.svg" alt="Security" />
   </a>
-  <a href="https://github.com/UnluckyParsnip/mml/actions/workflows/codeql.yml">
-    <img src="https://github.com/UnluckyParsnip/mml/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" />
+  <a href="https://github.com/alexbunt/mml/actions/workflows/playwright.yml">
+    <img src="https://github.com/alexbunt/mml/actions/workflows/playwright.yml/badge.svg" alt="Playwright E2E" />
+  </a>
+  <a href="https://github.com/alexbunt/mml/actions/workflows/vitest.yml">
+    <img src="https://github.com/alexbunt/mml/actions/workflows/vitest.yml/badge.svg" alt="Vitest" />
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg" alt="License: AGPL-3.0-only" />
