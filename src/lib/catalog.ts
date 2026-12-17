@@ -43,7 +43,9 @@ export type CatalogEntry = z.infer<typeof catalogEntrySchema>;
 type Identity = { id: string; references: readonly ProviderReference[] };
 
 export function movieReference({ tmdbId }: Pick<Candidate, 'tmdbId'>): ProviderReference | null {
-  return tmdbId === null ? null : { provider: 'tmdb', mediaType: 'movie', externalId: String(tmdbId) };
+  return tmdbId === null
+    ? null
+    : { provider: 'tmdb', mediaType: 'movie', externalId: String(tmdbId) };
 }
 
 export function movieReferences(entry: Pick<Candidate, 'tmdbId'>) {
