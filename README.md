@@ -5,7 +5,7 @@
 <h1 align="center">mml — My Media List</h1>
 
 <p align="center">
-  An offline-first, self-hosted tracker for movies and TV, with a personal library, watch queue, ratings, and viewing history.
+  A self-hosted tracker for movies and TV, with a personal library, watch queue, ratings, and viewing history.
 </p>
 
 <p align="center">
@@ -33,7 +33,7 @@
 
 ## Features
 
-- **Offline-first PWA & sync**: Local per-user IndexedDB storage (`Dexie`) and an app-shell Service Worker let you browse, add, edit, reorder, and delete entries offline. Changes sync automatically on reconnect with idempotent retries, ETag conditional fetches, soft-deletes, cross-tab locking (`navigator.locks`), and interactive conflict resolution (_Keep local_ vs. _Use server_).
+- **Server-confirmed data**: PostgreSQL stores the shared catalog and private personal data. Saves require an instance connection and are confirmed by the server; failed requests can be retried explicitly.
 - **Movie and TV tracking**: Track titles across `Backlog`, `Queued`, `Watching` (with runtime progress bars and a _Continue watching_ shelf), `On hold`, `Dropped`, and `Watched`. Record half-step ratings (`1.0`–`10.0`), favourites, custom tags, private notes, and repeat viewings with start/finish dates. Browse TV seasons, track individual episodes, and see what to watch next.
 - **Ordered watch queue**: Reorder queued titles; your saved order is available on other devices.
 - **Shared media catalog**: Find titles already on your instance, import titles using optional TMDB search, or add titles manually. Each account tracks its own library.
@@ -44,7 +44,7 @@
 
 Open **Add media** to search the shared catalog. **Add to library** adds an existing entry to **My library**; it starts in Backlog. For new titles, use TMDB search or **Add manually**. **Add to catalog** shares the entry without tracking it; **Add to library** does both. Importing a TMDB show adds every season and its episodes, including specials, to the shared catalog even if nobody tracks the show. Your status, ratings, tags, notes, and viewing history stay private.
 
-Offline, you can search and add entries to your library from the catalog already synced to your device, add titles manually, and edit your library. Pending changes sync on reconnect. TMDB search and administrator management require a connection.
+Browsing and editing require a connection to your instance. If a connection fails after data has loaded, the current tab retains the last confirmed data and marks it potentially stale. You can retry failed reads and saves explicitly. Existing catalog entries and manual entry remain available if TMDB is unavailable.
 
 ## Quick Start
 
@@ -141,9 +141,9 @@ On an existing instance with accounts but no administrator, no one is promoted a
 | Command                | Description                                                                  |
 | ---------------------- | ---------------------------------------------------------------------------- |
 | `bun run dev`          | Start Vite dev server                                                        |
-| `bun run build`        | Build production `@sveltejs/adapter-bun` bundle and service worker           |
+| `bun run build`        | Build production `@sveltejs/adapter-bun` bundle                              |
 | `bun run start`        | Run built production server (`./build`)                                      |
-| `bun run check`        | Run `svelte-kit sync`, `svelte-check`, and service-worker `tsc`              |
+| `bun run check`        | Run `svelte-kit sync` and `svelte-check`                                     |
 | `bun run lint`         | Run ESLint across TypeScript and Svelte files                                |
 | `bun run format`       | Format codebase with Prettier                                                |
 | `bun run format:check` | Verify Prettier formatting                                                   |
@@ -153,11 +153,11 @@ On an existing instance with accounts but no administrator, no one is promoted a
 
 ## Agent tooling
 
-See the [agent tooling guide](docs/agents/tooling.md) for Matt Pocock workflows, Svelte and Better Auth guidance, offline-sync verification, and the local Svelte MCP setup.
+See the [agent tooling guide](docs/agents/tooling.md) for Matt Pocock workflows, Svelte and Better Auth guidance, and the local Svelte MCP setup.
 
 ## Tech Stack
 
-- **Frontend**: SvelteKit 3 (SPA), Svelte 5 runes, Tailwind CSS 4, Dexie (IndexedDB), Lucide icons
+- **Frontend**: SvelteKit 3 (SPA), Svelte 5 runes, Tailwind CSS 4, Lucide icons
 - **Backend**: Bun (`@sveltejs/adapter-bun`), Drizzle ORM, PostgreSQL 17, Better Auth, Zod 4
 - **Tooling & CI**: Nix `devenv`, Docker, ESLint, Prettier, GitHub Actions (CI, PostgreSQL integration tests, Drizzle drift check, Docker + Trivy scan, Gitleaks, `bun audit`, `actionlint` + `zizmor`, CodeQL, Renovate)
 
