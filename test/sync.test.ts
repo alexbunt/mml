@@ -5,7 +5,13 @@ import {
   type PartEntry,
   type ProviderReference
 } from '../src/lib/catalog';
-import { attachVerifiedReferenceInDb } from '../src/lib/server/catalog';
+import {
+  attachVerifiedReferenceInDb,
+  findCatalogClaims,
+  importTmdbTvSeries
+} from '../src/lib/server/catalog';
+import { db } from '../src/lib/server/db';
+import { tvSeriesDetail } from '../src/lib/server/tmdb';
 import { trackEntry, type LibraryEntry, type Tracking } from '../src/lib/tracking';
 
 const origin = process.env.MML_TEST_ORIGIN ?? 'http://localhost:5173';
@@ -848,6 +854,120 @@ test.skipIf(!integration)(
     expect(await json<string[]>(await get('ownership', bob))).toEqual([second.id]);
     expect(await json<LibraryEntry[]>(await get('tracking', alice))).toEqual([tracked]);
     expect(await json<LibraryEntry[]>(await get('tracking', bob))).toEqual([]);
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  'TMDB TV series import creates non-zero seasons, converges on re-import, and rejects claimed season conflicts',
+  async () => {
+    const tmdbId = 900000 + Math.floor(Math.random() * 90000);
+    const season1TmdbId = tmdbId * 10 + 1;
+    const season2TmdbId = tmdbId * 10 + 2;
+    const detail = tvSeriesDetail.parse({
+      id: tmdbId,
+      name: 'Severance',
+      first_air_date: '2022-02-18',
+      overview: 'Office mystery',
+      poster_path: null,
+      status: 'Returning Series',
+      seasons: [
+        {
+          id: tmdbId * 10,
+          season_number: 0,
+          name: 'Specials',
+          air_date: '2022-02-01',
+          episode_count: 2
+        },
+        {
+          id: season1TmdbId,
+          season_number: 1,
+          name: 'Season 1',
+          air_date: '2022-02-18',
+          episode_count: 9
+        },
+        {
+          id: season2TmdbId,
+          season_number: 2,
+          name: 'Season 2',
+          air_date: '2025-01-17',
+          episode_count: 10
+        }
+      ]
+    });
+
+    const firstRefresh = '2026-04-01T10:00:00.000Z';
+    const first = await db.transaction((tx) => importTmdbTvSeries(tx, detail, firstRefresh));
+    expect('entry' in first).toBe(true);
+    if (!('entry' in first)) throw new Error('expected import success');
+    expect(first.entry.metadata).toEqual({ seriesStatus: 'ongoing', refreshedAt: firstRefresh });
+    expect(first.seasons.map((s) => s.metadata.number)).toEqual([1, 2]);
+    expect(first.seasons[0].id).toBe(await partId(first.entry.id, 'season', 1));
+    expect(first.seasons[0].metadata).toMatchObject({ airDate: '2022-02-18', episodeCount: 9 });
+
+    // Re-importing converges on the same series and season UUIDs and updates status/refreshedAt.
+    const secondRefresh = '2026-04-02T10:00:00.000Z';
+    const updatedDetail = tvSeriesDetail.parse({
+      id: tmdbId,
+      name: 'Severance',
+      first_air_date: '2022-02-18',
+      overview: 'Updated overview',
+      poster_path: null,
+      status: 'Ended',
+      seasons: [
+        {
+          id: season1TmdbId,
+          season_number: 1,
+          name: 'Season 1',
+          air_date: '2022-02-18',
+          episode_count: 9
+        },
+        {
+          id: season2TmdbId,
+          season_number: 2,
+          name: 'Season 2',
+          air_date: '2025-01-17',
+          episode_count: 10
+        }
+      ]
+    });
+    const second = await db.transaction((tx) =>
+      importTmdbTvSeries(tx, updatedDetail, secondRefresh)
+    );
+    expect('entry' in second).toBe(true);
+    if (!('entry' in second)) throw new Error('expected re-import success');
+    expect(second.entry.id).toBe(first.entry.id);
+    expect(second.entry.metadata).toEqual({ seriesStatus: 'ended', refreshedAt: secondRefresh });
+    expect(second.seasons.map((s) => s.id)).toEqual(first.seasons.map((s) => s.id));
+
+    // Importing a different series claiming an already-claimed tv-season reference must return 409.
+    const conflicting = tvSeriesDetail.parse({
+      id: tmdbId + 1,
+      name: 'Other Show',
+      first_air_date: '2024-01-01',
+      status: 'Ended',
+      seasons: [
+        {
+          id: season1TmdbId,
+          season_number: 1,
+          name: 'Season 1',
+          air_date: '2024-01-01',
+          episode_count: 8
+        }
+      ]
+    });
+    const conflict = await db.transaction((tx) =>
+      importTmdbTvSeries(tx, conflicting, secondRefresh)
+    );
+    expect('status' in conflict && conflict.status).toBe(409);
+
+    // Verify zero partial persistence: the conflicting series must not exist in catalog.
+    const remaining = await findCatalogClaims(
+      db,
+      [],
+      [{ provider: 'tmdb', mediaType: 'tv', externalId: String(tmdbId + 1) }]
+    );
+    expect(remaining).toEqual([]);
   },
   20000
 );

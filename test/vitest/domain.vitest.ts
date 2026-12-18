@@ -249,17 +249,31 @@ describe('server search handlers & TMDB error handling', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('GET /api/search returns mapped candidates for valid query', async () => {
+  it('GET /api/search returns mapped candidates for valid query across all, movie, and tv formats', async () => {
     fetchSpy.mockResolvedValueOnce(
       Response.json({
         results: [
           {
+            media_type: 'movie',
             id: 78,
             title: 'Blade Runner',
             release_date: '1982-06-25',
             overview: 'Neo-noir sci-fi.',
             poster_path: '/blade.jpg',
             runtime: null
+          },
+          {
+            media_type: 'person',
+            id: 99,
+            name: 'Ridley Scott'
+          },
+          {
+            media_type: 'tv',
+            id: 1396,
+            name: 'Breaking Bad',
+            first_air_date: '2008-01-20',
+            overview: 'Chemistry teacher.',
+            poster_path: '/bb.jpg'
           }
         ]
       })
@@ -279,14 +293,43 @@ describe('server search handlers & TMDB error handling', () => {
         classifications: [],
         references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '78' }],
         poster: 'https://image.tmdb.org/t/p/w500/blade.jpg'
+      },
+      {
+        format: 'series',
+        title: 'Breaking Bad',
+        year: 2008,
+        overview: 'Chemistry teacher.',
+        metadata: {},
+        classifications: [],
+        references: [{ provider: 'tmdb', mediaType: 'tv', externalId: '1396' }],
+        poster: 'https://image.tmdb.org/t/p/w500/bb.jpg'
       }
     ]);
     expect(fetchSpy).toHaveBeenCalledWith(
-      'https://api.themoviedb.org/3/search/movie?query=Blade%20Runner',
+      'https://api.themoviedb.org/3/search/multi?query=Blade%20Runner',
       expect.objectContaining({
         headers: { Authorization: 'Bearer test-tmdb-token' }
       })
     );
+
+    fetchSpy.mockResolvedValueOnce(
+      Response.json({
+        results: [{ id: 1396, name: 'Breaking Bad', first_air_date: '2008-01-20' }]
+      })
+    );
+    const tvRes = await searchMovies({
+      url: new URL('http://localhost/api/search?q=Breaking&format=tv')
+    } as RequestEvent);
+    expect(tvRes.status).toBe(200);
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      'https://api.themoviedb.org/3/search/tv?query=Breaking',
+      expect.anything()
+    );
+
+    const badFormat = await searchMovies({
+      url: new URL('http://localhost/api/search?q=Alien&format=book')
+    } as RequestEvent);
+    expect(badFormat.status).toBe(400);
   });
 
   it('GET /api/search/[id] throws 400 on missing or non-numeric IDs', async () => {
@@ -297,12 +340,12 @@ describe('server search handlers & TMDB error handling', () => {
       } catch (e) {
         caught = e;
       }
-      expectHttpError(caught, 400, 'Invalid movie ID.');
+      expectHttpError(caught, 400, 'Invalid TMDB ID.');
     }
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('GET /api/search/[id] returns movie details for numeric ID', async () => {
+  it('GET /api/search/[id] returns movie and TV series details for numeric ID', async () => {
     fetchSpy.mockResolvedValueOnce(
       Response.json({
         id: 550,
@@ -325,6 +368,35 @@ describe('server search handlers & TMDB error handling', () => {
       classifications: [],
       references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '550' }],
       poster: 'https://image.tmdb.org/t/p/w500/fc.jpg'
+    });
+
+    fetchSpy.mockResolvedValueOnce(
+      Response.json({
+        id: 95396,
+        name: 'Severance',
+        first_air_date: '2022-02-18',
+        overview: 'Office mystery',
+        poster_path: null,
+        status: 'Returning Series',
+        seasons: [
+          { id: 1, season_number: 0, name: 'Specials', episode_count: 2 },
+          { id: 2, season_number: 1, name: 'Season 1', air_date: '2022-02-18', episode_count: 9 }
+        ]
+      })
+    );
+
+    const tvRes = await getMovieDetails({
+      params: { id: '95396' },
+      url: new URL('http://localhost/api/search/95396?format=tv')
+    } as unknown as RequestEvent);
+    expect(tvRes.status).toBe(200);
+    expect(await tvRes.json()).toMatchObject({
+      series: {
+        format: 'series',
+        title: 'Severance',
+        metadata: { seriesStatus: 'ongoing' }
+      },
+      seasons: [{ number: 1, title: 'Season 1', episodeCount: 9 }]
     });
   });
 

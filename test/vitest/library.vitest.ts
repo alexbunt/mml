@@ -7,6 +7,7 @@ import {
   trackEntry,
   fromMovieTracking,
   newMovie,
+  newTracking,
   type LibraryEntry,
   type Tracking
 } from '../../src/lib/tracking';
@@ -2018,5 +2019,155 @@ describe('Library sync engine & offline store', () => {
     expect(reloaded.rows.find((r) => r.entryId === erroredMovie.id)?.error).toBe(
       'Progress exceeds runtime.'
     );
+  });
+
+  it('imports a TMDB TV series with its non-zero seasons into IndexedDB and tracks it when requested', async () => {
+    const seriesId = crypto.randomUUID();
+    const season1Id = await partId(seriesId, 'season', 1);
+    const season2Id = await partId(seriesId, 'season', 2);
+    const seriesEntry: CatalogEntry = {
+      id: seriesId,
+      format: 'series',
+      title: 'Severance',
+      year: 2022,
+      poster: null,
+      overview: 'Office mystery',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv', externalId: '95396' }],
+      metadata: { seriesStatus: 'ongoing', refreshedAt: '2026-04-01T12:00:00.000Z' }
+    };
+    const season1: CatalogEntry = {
+      id: season1Id,
+      format: 'season',
+      title: 'Season 1',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-season', externalId: '2001' }],
+      metadata: { parentId: seriesId, number: 1, airDate: '2022-02-18', episodeCount: 9 }
+    };
+    const season2: CatalogEntry = {
+      id: season2Id,
+      format: 'season',
+      title: 'Season 2',
+      year: 2025,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-season', externalId: '2002' }],
+      metadata: { parentId: seriesId, number: 2, airDate: '2025-01-17', episodeCount: 10 }
+    };
+    const seriesTracking = newTracking(seriesEntry, Date.now());
+
+    fetchSpy.mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path === '/api/catalog/tv' && init?.method === 'POST') {
+        expect(JSON.parse(String(init.body))).toEqual({ tmdbId: 95396, track: true });
+        return Response.json({
+          entry: seriesEntry,
+          seasons: [season1, season2],
+          library: { entry: seriesEntry, tracking: { ...seriesTracking, version: 1 } }
+        });
+      }
+      if (path === '/api/tracking') return Response.json([]);
+      if (path === '/api/catalog') return Response.json([]);
+      throw new Error(`Unexpected fetch: ${path}`);
+    });
+
+    const { lib } = createLibrary();
+    await vi.waitFor(() => expect(lib.loading).toBe(false));
+
+    await lib.importTmdbSeries(95396, true);
+
+    await vi.waitFor(() => {
+      expect(lib.catalog.map((e) => e.id).sort()).toEqual([seriesId, season1Id, season2Id].sort());
+      expect(lib.items.map((i) => i.entry.id)).toEqual([seriesId]);
+    });
+  });
+
+  it('syncs an offline-created manual TV hierarchy (series -> season -> episode) in parent-first order', async () => {
+    setOnline(false);
+    const { lib } = createLibrary();
+    await vi.waitFor(() => expect(lib.offline).toBe(true));
+
+    const seriesId = crypto.randomUUID();
+    const seasonId = await partId(seriesId, 'season', 1);
+    const episodeId = await partId(seasonId, 'episode', 1);
+
+    const seriesEntry: CatalogEntry = {
+      id: seriesId,
+      format: 'series',
+      title: 'Manual Show',
+      year: 2026,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { seriesStatus: 'ongoing' }
+    };
+    const seasonEntry: CatalogEntry = {
+      id: seasonId,
+      format: 'season',
+      title: 'Season 1',
+      year: 2026,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { parentId: seriesId, number: 1, airDate: '2026-01-10' }
+    };
+    const episodeEntry: CatalogEntry = {
+      id: episodeId,
+      format: 'episode',
+      title: 'Pilot',
+      year: 2026,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { parentId: seasonId, number: 1, runtime: 45, airDate: '2026-01-10' }
+    };
+
+    await lib.add(seriesEntry, true);
+    await lib.add(seasonEntry, false);
+    await lib.add(episodeEntry, false);
+
+    await vi.waitFor(() => expect(lib.catalog).toHaveLength(3));
+    expect(lib.items.map((i) => i.entry.id)).toEqual([seriesId]);
+
+    const postedFormats: string[] = [];
+    const serverCatalog = new Map<string, CatalogEntry>();
+    const serverTracking = new Map<string, LibraryEntry>();
+
+    fetchSpy.mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path === '/api/catalog' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as { entry: CatalogEntry; track: boolean };
+        if (body.entry.format === 'season' && !serverCatalog.has(body.entry.metadata.parentId)) {
+          return Response.json({ message: 'Missing parent series.' }, { status: 400 });
+        }
+        if (body.entry.format === 'episode' && !serverCatalog.has(body.entry.metadata.parentId)) {
+          return Response.json({ message: 'Missing parent season.' }, { status: 400 });
+        }
+        postedFormats.push(body.entry.format);
+        serverCatalog.set(body.entry.id, body.entry);
+        const library = body.track
+          ? { entry: body.entry, tracking: { ...newTracking(body.entry, Date.now()), version: 1 } }
+          : null;
+        if (library) serverTracking.set(body.entry.id, library);
+        return Response.json({ entry: body.entry, library });
+      }
+      if (path === '/api/tracking') return Response.json([...serverTracking.values()]);
+      if (path === '/api/catalog') return Response.json([...serverCatalog.values()]);
+      throw new Error(`Unexpected fetch: ${path}`);
+    });
+
+    setOnline(true);
+    await lib.sync();
+
+    expect(postedFormats).toEqual(['series', 'season', 'episode']);
+    expect(lib.catalogErrors).toEqual([]);
+    expect(lib.pending).toEqual([]);
   });
 });

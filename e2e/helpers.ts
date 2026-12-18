@@ -128,8 +128,8 @@ export async function waitForServiceWorkerReady(page: Page) {
 }
 
 export async function addManualMovie(page: Page, input: ManualMovieInput, track = true) {
-  await page.getByRole('button', { name: 'Add movie', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'Add movie' });
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add media' });
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: 'Add manually' }).click();
 

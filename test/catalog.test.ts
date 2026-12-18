@@ -282,6 +282,65 @@ test('catalog entries and candidates reject unknown fields and invalid part or e
   expect(catalogEntrySchema.safeParse(valid).success).toBe(false);
 });
 
+test('validates TV series, season, and episode metadata fields and rejects invalid values', () => {
+  const validSeries = {
+    ...common,
+    format: 'series',
+    metadata: {
+      seriesStatus: 'ongoing',
+      refreshedAt: '2026-04-01T12:00:00.000Z'
+    }
+  };
+  const validSeason = {
+    ...common,
+    format: 'season',
+    metadata: {
+      parentId: seriesId,
+      number: 1,
+      airDate: '2026-01-15',
+      episodeCount: 10
+    }
+  };
+  const validEpisode = {
+    ...common,
+    format: 'episode',
+    metadata: {
+      parentId: seasonId,
+      number: 1,
+      runtime: 48,
+      airDate: '2026-01-15'
+    }
+  };
+
+  for (const input of [
+    validSeries,
+    { ...validSeries, metadata: { seriesStatus: 'ended', refreshedAt: null } },
+    { ...validSeries, metadata: { seriesStatus: 'canceled' } },
+    { ...validSeries, metadata: { seriesStatus: 'unknown' } },
+    { ...validSeries, metadata: {} },
+    validSeason,
+    { ...validSeason, metadata: { parentId: seriesId, number: 2, airDate: null, episodeCount: 0 } },
+    validEpisode,
+    { ...validEpisode, metadata: { parentId: seasonId, number: 2, airDate: null } }
+  ]) {
+    expect(catalogCandidateSchema.safeParse(input).success).toBe(true);
+    expect(catalogEntrySchema.safeParse({ ...input, id: newId }).success).toBe(true);
+  }
+
+  for (const invalid of [
+    { ...validSeries, metadata: { seriesStatus: 'returning' } },
+    { ...validSeries, metadata: { refreshedAt: '2026-04-01' } },
+    { ...validSeason, metadata: { parentId: seriesId, number: 1, airDate: '2026-13-01' } },
+    { ...validSeason, metadata: { parentId: seriesId, number: 1, episodeCount: -1 } },
+    { ...validSeason, metadata: { parentId: seriesId, number: 1, episodeCount: 1.5 } },
+    { ...validEpisode, metadata: { parentId: seasonId, number: 1, airDate: 'not-a-date' } },
+    { ...validEpisode, metadata: { parentId: seasonId, number: 1, episodeCount: 3 } }
+  ]) {
+    expect(catalogCandidateSchema.safeParse(invalid).success).toBe(false);
+    expect(catalogEntrySchema.safeParse({ ...invalid, id: newId }).success).toBe(false);
+  }
+});
+
 test('requires a direct parent of the correct format and a supplemental volume of the same series', () => {
   const root = manualSeries();
   const season = catalogEntrySchema.parse({

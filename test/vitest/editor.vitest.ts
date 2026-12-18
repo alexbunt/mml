@@ -49,6 +49,21 @@ function makeLibrary(
   const request = vi.fn<Library['request']>();
   const save = vi.fn<Library['save']>().mockResolvedValue(undefined);
   const add = vi.fn<Library['add']>().mockResolvedValue(undefined);
+  const importTmdbSeries = vi.fn<Library['importTmdbSeries']>().mockResolvedValue({
+    entry: {
+      id: crypto.randomUUID(),
+      format: 'series',
+      title: 'Severance',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { seriesStatus: 'ongoing' }
+    },
+    seasons: [],
+    library: null
+  });
   const items = overrides.items ?? [];
   const isInLibrary = (candidate: Pick<CatalogEntry, 'id' | 'references'>) => {
     const keys = new Set(candidate.references.map(providerReferenceKey));
@@ -64,9 +79,10 @@ function makeLibrary(
     isInLibrary,
     request,
     save,
-    add
+    add,
+    importTmdbSeries
   };
-  return { library, request, save, add };
+  return { library, request, save, add, importTmdbSeries };
 }
 
 describe('Editor.svelte', () => {
@@ -263,18 +279,19 @@ describe('Editor.svelte', () => {
     const close = vi.fn();
     render(Editor, { library, initial: null, close });
 
-    await fireEvent.input(screen.getByLabelText('Search movies'), {
+    await fireEvent.input(screen.getByLabelText('Search movies and TV'), {
       target: { value: ' ARRIVAL ' }
     });
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Search' }).disabled).toBe(true);
     expect(screen.getByText('TMDB search requires a connection.')).toBeTruthy();
     expect(
-      screen.getByRole<HTMLButtonElement>('button', { name: 'Arrival 2016 In library' }).disabled
+      screen.getByRole<HTMLButtonElement>('button', { name: /Arrival 2016 Movie In library/ })
+        .disabled
     ).toBe(true);
     expect(screen.queryByRole('button', { name: /Alien/ })).toBeNull();
 
     await fireEvent.click(
-      screen.getByRole('button', { name: 'The First Arrival 1996 Add to library' })
+      screen.getByRole('button', { name: /The First Arrival 1996 Movie In catalog · Add to library/ })
     );
     expect(add).toHaveBeenCalledExactlyOnceWith(available, true);
     expect(save).not.toHaveBeenCalled();
@@ -299,22 +316,39 @@ describe('Editor.svelte', () => {
     expect(save).not.toHaveBeenCalled();
   });
 
-  it('excludes series from movie search and manual title matching', async () => {
+  it('filters unified catalog search by All / Movies / TV and scopes manual match warnings by format', async () => {
     const movie = makeEntry({ title: 'Arrival Again', references: [] });
     const series: CatalogEntry = {
       ...makeEntry({ year: null, references: [] }),
       format: 'series',
-      metadata: {}
+      metadata: { seriesStatus: 'ongoing' }
     };
     const { library, add } = makeLibrary({ catalog: [series, movie] });
     render(Editor, { library, initial: null, close: vi.fn() });
 
-    await fireEvent.input(screen.getByLabelText('Search movies'), {
+    await fireEvent.input(screen.getByLabelText('Search movies and TV'), {
       target: { value: 'Arrival' }
     });
-    expect(screen.getByRole('button', { name: 'Arrival Again 2016 Add to library' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Arrival Add to library' })).toBeNull();
+    // All shows both Movie and TV with format badges.
+    expect(
+      screen.getByRole('button', { name: /Arrival Again 2016 Movie In catalog · Add to library/ })
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: /Arrival TV In catalog · Add to library/ })
+    ).toBeTruthy();
 
+    // Movies filter hides TV series.
+    await fireEvent.click(screen.getByRole('button', { name: 'Movies' }));
+    expect(screen.getByRole('button', { name: /Arrival Again 2016 Movie/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Arrival TV/ })).toBeNull();
+
+    // TV filter hides movies.
+    await fireEvent.click(screen.getByRole('button', { name: 'TV' }));
+    expect(screen.queryByRole('button', { name: /Arrival Again/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /Arrival TV/ })).toBeTruthy();
+
+    // Back to Movies: manual movie does not warn against same-title TV series.
+    await fireEvent.click(screen.getByRole('button', { name: 'Movies' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Add manually' }));
     expect(screen.queryByText(/Matches Arrival/)).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Add to library' }));
@@ -379,17 +413,24 @@ describe('Editor.svelte', () => {
       const close = vi.fn();
       render(Editor, { library, initial: null, close });
 
-      await fireEvent.input(screen.getByLabelText('Search movies'), { target: { value: 'Alien' } });
+      await fireEvent.input(screen.getByLabelText('Search movies and TV'), {
+        target: { value: 'Alien' }
+      });
       await fireEvent.click(screen.getByRole('button', { name: 'Search' }));
 
-      const newBtn = await screen.findByRole<HTMLButtonElement>('button', { name: 'Aliens 1986' });
-      expect(screen.getByRole('button', { name: 'Aliens 1986 Add to library' })).toBeTruthy();
-      expect(screen.queryByRole('button', { name: 'Alien 1979' })).toBeNull();
-      expect(screen.queryByRole('button', { name: /Alien Series/ })).toBeNull();
+      const newBtn = await screen.findByRole<HTMLButtonElement>('button', {
+        name: 'Aliens 1986 Movie'
+      });
+      expect(
+        screen.getByRole('button', { name: /Aliens 1986 Movie In catalog · Add to library/ })
+      ).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Alien 1979 Movie' })).toBeNull();
+      // Unified search includes TV series results alongside movies with a TV badge.
+      expect(screen.getByRole('button', { name: 'Alien Series 1986 TV' })).toBeTruthy();
       expect(add).not.toHaveBeenCalled();
       expect(save).not.toHaveBeenCalled();
       const existing = screen.getByRole<HTMLButtonElement>('button', {
-        name: 'Xenomorph 1979 Add to library'
+        name: /Xenomorph 1979 Movie In catalog · Add to library/
       });
       expect(existing.disabled).toBe(false);
 
@@ -483,7 +524,7 @@ describe('Editor.svelte', () => {
       const close = vi.fn();
       render(Editor, { library, initial: null, close });
 
-      await fireEvent.input(screen.getByLabelText('Search movies'), {
+      await fireEvent.input(screen.getByLabelText('Search movies and TV'), {
         target: { value: 'solaris' }
       });
       await fireEvent.click(screen.getByRole('button', { name: 'Add manually' }));
@@ -584,5 +625,136 @@ describe('Editor.svelte', () => {
     await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     expect(save).toHaveBeenCalledWith({ ...initial.tracking, deleted: true });
     expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('imports a TMDB TV series via unified search and calls importTmdbSeries', async () => {
+    const tvCandidate: CatalogCandidate = {
+      format: 'series',
+      title: 'Severance',
+      year: 2022,
+      poster: null,
+      overview: 'Office mystery.',
+      metadata: {},
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv', externalId: '95396' }]
+    };
+    const { library, request, importTmdbSeries, add } = makeLibrary();
+    request
+      .mockResolvedValueOnce(Response.json([tvCandidate]))
+      .mockResolvedValueOnce(
+        Response.json({
+          series: { ...tvCandidate, metadata: { seriesStatus: 'ongoing' } },
+          seasons: [
+            { number: 1, title: 'Season 1', episodeCount: 9 },
+            { number: 2, title: 'Season 2', episodeCount: 10 }
+          ]
+        })
+      );
+    const close = vi.fn();
+    render(Editor, { library, initial: null, close });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'TV' }));
+    await fireEvent.input(screen.getByLabelText('Search movies and TV'), {
+      target: { value: 'Severance' }
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+
+    const resultBtn = await screen.findByRole('button', { name: 'Severance 2022 TV' });
+    await fireEvent.click(resultBtn);
+
+    expect(await screen.findByRole('heading', { name: 'Severance 2022' })).toBeTruthy();
+    expect(screen.getByText(/TV series · Ongoing · 2 seasons/)).toBeTruthy();
+    expect(request).toHaveBeenNthCalledWith(1, 'search?q=Severance&format=tv');
+    expect(request).toHaveBeenNthCalledWith(2, 'search/95396?format=tv');
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Add to library' }));
+    await vi.waitFor(() => expect(importTmdbSeries).toHaveBeenCalledExactlyOnceWith(95396, true));
+    expect(add).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('creates a manual TV series with airing status and adds manual seasons and episodes offline', async () => {
+    const { library, add } = makeLibrary({ offline: true });
+    const close = vi.fn();
+    render(Editor, { library, initial: null, close });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Add manually' }));
+    await fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'series' } });
+    await fireEvent.input(screen.getByLabelText('Title'), { target: { value: 'Indie Anthology' } });
+    await fireEvent.input(screen.getByLabelText('Year'), { target: { value: '2026' } });
+    await fireEvent.change(screen.getByLabelText('Airing status'), { target: { value: 'ended' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Add to library' }));
+
+    await vi.waitFor(() => expect(add).toHaveBeenCalledTimes(1));
+    const createdSeries = add.mock.calls[0][0] as CatalogEntry;
+    expect(createdSeries).toEqual({
+      id: expect.any(String),
+      format: 'series',
+      title: 'Indie Anthology',
+      year: 2026,
+      poster: null,
+      overview: '',
+      metadata: { seriesStatus: 'ended' },
+      classifications: [],
+      references: []
+    });
+    expect(add.mock.calls[0][1]).toBe(true);
+    cleanup();
+
+    // Open the series in Editor and add a manual season and episode.
+    const season1Id = await partId(createdSeries.id, 'season', 1);
+    const existingSeason: CatalogEntry = {
+      id: season1Id,
+      format: 'season',
+      title: 'Season 1',
+      year: 2026,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { parentId: createdSeries.id, number: 1, airDate: '2026-01-10' }
+    };
+    const { library: editLib, add: editAdd } = makeLibrary({
+      offline: true,
+      catalog: [createdSeries, existingSeason]
+    });
+    render(Editor, {
+      library: editLib,
+      initial: trackEntry(createdSeries, 1024),
+      close: vi.fn()
+    });
+
+    // Add Season 2
+    await fireEvent.input(screen.getByLabelText('Season title'), { target: { value: 'Season Two' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Add season' }));
+    await vi.waitFor(() => expect(editAdd).toHaveBeenCalledTimes(1));
+    expect(editAdd.mock.calls[0][0]).toEqual({
+      id: await partId(createdSeries.id, 'season', 2),
+      format: 'season',
+      title: 'Season Two',
+      year: null,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { parentId: createdSeries.id, number: 2, airDate: null }
+    });
+
+    // Add Episode 1 to Season 1
+    await fireEvent.input(screen.getByLabelText('Episode title'), { target: { value: 'Pilot' } });
+    await fireEvent.input(screen.getByLabelText('Episode runtime (min)'), { target: { value: '45' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Add episode' }));
+    await vi.waitFor(() => expect(editAdd).toHaveBeenCalledTimes(2));
+    expect(editAdd.mock.calls[1][0]).toEqual({
+      id: await partId(season1Id, 'episode', 1),
+      format: 'episode',
+      title: 'Pilot',
+      year: null,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { parentId: season1Id, number: 1, runtime: 45, airDate: null }
+    });
   });
 });

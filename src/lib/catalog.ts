@@ -61,15 +61,32 @@ function catalogVariant<Format extends string, Metadata extends z.ZodType>(
   return z.strictObject({ ...sharedCandidate, format: z.literal(format), metadata });
 }
 
+export const seriesStatusSchema = z.enum(['ongoing', 'ended', 'canceled', 'unknown']);
+export type SeriesStatus = z.infer<typeof seriesStatusSchema>;
+
+const airDate = z.iso.date().nullable().optional();
 const partAddress = { parentId: uuid, number: z.int().nonnegative() };
 const printedPart = { ...partAddress, pages: positiveCount.nullable().optional() };
 const groupedPart = z.strictObject({ ...printedPart, volumeId: uuid.optional() });
 const movie = catalogVariant('movie', z.strictObject({ runtime }));
-const series = catalogVariant('series', z.strictObject({}));
-const season = catalogVariant('season', z.strictObject(partAddress));
+const series = catalogVariant(
+  'series',
+  z.strictObject({
+    seriesStatus: seriesStatusSchema.optional(),
+    refreshedAt: z.iso.datetime().nullable().optional()
+  })
+);
+const season = catalogVariant(
+  'season',
+  z.strictObject({
+    ...partAddress,
+    airDate,
+    episodeCount: z.int32().nonnegative().optional()
+  })
+);
 const episode = catalogVariant(
   'episode',
-  z.strictObject({ ...partAddress, runtime: runtime.optional() })
+  z.strictObject({ ...partAddress, runtime: runtime.optional(), airDate })
 );
 const volume = catalogVariant('volume', z.strictObject(printedPart));
 const chapter = catalogVariant('chapter', groupedPart);

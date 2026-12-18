@@ -40,9 +40,9 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     await expect(page.getByRole('heading', { name: 'My library' })).toBeVisible();
     await expect(page.locator('header').getByText('Offline')).toBeVisible();
 
-    await page.getByRole('button', { name: 'Add movie', exact: true }).click();
-    const addDialog = page.getByRole('dialog', { name: 'Add movie' });
-    await addDialog.getByLabel('Search movies').fill(savedTitle);
+    await page.getByRole('button', { name: 'Add', exact: true }).click();
+    const addDialog = page.getByRole('dialog', { name: 'Add media' });
+    await addDialog.getByLabel('Search movies and TV').fill(savedTitle);
     await expect(addDialog.getByRole('button', { name: 'Search', exact: true })).toBeDisabled();
     await addDialog.getByRole('button', { name: /2000.*Add to library$/ }).click();
     await expect(addDialog).toBeHidden();
@@ -75,8 +75,8 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     await expect(cards.filter({ hasText: savedTitle })).toContainText('2000 · Backlog');
     await expect(cards.filter({ hasText: duneTitle })).toHaveCount(1);
     await expect(cards.filter({ hasText: duneTitle })).toContainText('2021 · Backlog');
-    await page.getByRole('button', { name: 'Add movie', exact: true }).click();
-    await addDialog.getByLabel('Search movies').fill(duneTitle);
+    await page.getByRole('button', { name: 'Add', exact: true }).click();
+    await addDialog.getByLabel('Search movies and TV').fill(duneTitle);
     await expect(addDialog.getByRole('button', { name: /1984.*Add to library$/ })).toBeEnabled();
     await expect(addDialog.getByRole('button', { name: /2021.*In library$/ })).toBeDisabled();
     await addDialog.getByRole('button', { name: 'Close' }).click();
@@ -108,9 +108,9 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
       await expect(secondDialog.getByLabel('Tags')).toHaveValue('offline');
       await secondDialog.getByRole('button', { name: 'Close' }).click();
 
-      await secondPage.getByRole('button', { name: 'Add movie', exact: true }).click();
-      const secondAdd = secondPage.getByRole('dialog', { name: 'Add movie' });
-      await secondAdd.getByLabel('Search movies').fill(duneTitle);
+      await secondPage.getByRole('button', { name: 'Add', exact: true }).click();
+      const secondAdd = secondPage.getByRole('dialog', { name: 'Add media' });
+      await secondAdd.getByLabel('Search movies and TV').fill(duneTitle);
       await expect(secondAdd.getByRole('button', { name: /1984.*Add to library$/ })).toBeEnabled();
       await expect(secondAdd.getByRole('button', { name: /2021.*In library$/ })).toBeDisabled();
       await secondAdd.getByRole('button', { name: 'Close' }).click();
@@ -268,9 +268,9 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     });
 
     // Browse manual entry, then return to search and add The Matrix via TMDB.
-    await page.getByRole('button', { name: 'Add movie', exact: true }).click();
-    const addDialog = page.getByRole('dialog', { name: 'Add movie' });
-    const search = addDialog.getByLabel('Search movies');
+    await page.getByRole('button', { name: 'Add', exact: true }).click();
+    const addDialog = page.getByRole('dialog', { name: 'Add media' });
+    const search = addDialog.getByLabel('Search movies and TV');
     const matrixResult = addDialog.getByRole('button', {
       name: new RegExp(`${matrix.title}.*1999`)
     });
@@ -300,7 +300,7 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     await waitForSynced(page);
 
     // An existing title appears only as the shared catalog result, marked In library.
-    await page.getByRole('button', { name: 'Add movie', exact: true }).click();
+    await page.getByRole('button', { name: 'Add', exact: true }).click();
     await search.fill(suffix);
     await addDialog.getByRole('button', { name: 'Search', exact: true }).click();
 
@@ -324,7 +324,7 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     await expect(page.locator('header').getByText('1 pending')).toBeVisible();
 
     // Collect again while the delete is still pending locally.
-    await page.getByRole('button', { name: 'Add movie', exact: true }).click();
+    await page.getByRole('button', { name: 'Add', exact: true }).click();
     await search.fill(suffix);
     await matrixResult.click();
     await expect(addDialog).toBeHidden();
