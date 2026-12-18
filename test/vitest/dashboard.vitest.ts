@@ -532,7 +532,7 @@ describe('Dashboard.svelte', () => {
       );
 
       await screen.findByRole('button', { name: /Severance.*TV/ });
-      expect(screen.queryByRole('button', { name: /Hello, Ms\. Cobel/ })).toBeNull();
+      expect(screen.queryByRole('heading', { name: episode.title })).toBeNull();
 
       await fireEvent.input(screen.getByRole('searchbox', { name: 'Search library' }), {
         target: { value: '  cobel  ' }
@@ -568,6 +568,104 @@ describe('Dashboard.svelte', () => {
       expect(screen.getByRole('dialog', { name: 'Edit TV series' })).toBeTruthy();
     }
   );
+
+  it.each([false, true])('derives series status and filters from episodes (parent tracked: %s)', async (tracked) => {
+    const { entry: movie } = makeLibraryEntry();
+    const series: CatalogEntry = {
+      ...movie, format: 'series', title: 'Rollup series', metadata: { seriesStatus: 'ongoing' }
+    };
+    const season: CatalogEntry = {
+      ...series, id: await partId(series.id, 'season', 1), format: 'season',
+      title: 'Season 1', metadata: { parentId: series.id, number: 1, episodeCount: 1 }
+    };
+    const episode: CatalogEntry = {
+      ...series, id: await partId(season.id, 'episode', 1), format: 'episode',
+      title: 'Episode one', metadata: { parentId: season.id, number: 1, airDate: '2020-01-01' }
+    };
+    const watched = trackEntry(episode, 1024);
+    watched.tracking.status = 'completed';
+    const items = [watched, ...(tracked ? [trackEntry(series, 2048)] : [])];
+    renderDashboard(items, undefined, () => [series, season, episode]);
+
+    const card = await screen.findByRole('button', { name: /Rollup series.*Caught up/ });
+    expect(card.textContent).toContain('1 / 1 episodes watched');
+    expect(screen.queryByRole('button', { name: 'Mark series completed' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    await fireEvent.change(screen.getByLabelText('Filter by status'), { target: { value: 'caught-up' } });
+    expect(screen.getByRole('button', { name: /Rollup series.*Caught up/ })).toBeTruthy();
+    expect(fetchSpy.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
+  });
+
+  it('shows released progress and next episode while respecting an explicit parent status', async () => {
+    const { entry: movie } = makeLibraryEntry();
+    const series: CatalogEntry = {
+      ...movie, format: 'series', title: 'Paused series', metadata: { seriesStatus: 'ongoing' }
+    };
+    const season: CatalogEntry = {
+      ...series, id: await partId(series.id, 'season', 1), format: 'season',
+      title: 'Season 1', metadata: { parentId: series.id, number: 1, episodeCount: 2 }
+    };
+    const first: CatalogEntry = {
+      ...series, id: await partId(season.id, 'episode', 1), format: 'episode',
+      title: 'First', metadata: { parentId: season.id, number: 1, airDate: '2020-01-01' }
+    };
+    const second: CatalogEntry = {
+      ...first, id: await partId(season.id, 'episode', 2), title: 'Second',
+      metadata: { parentId: season.id, number: 2, airDate: '2020-01-08' }
+    };
+    const parent = trackEntry(series, 1024);
+    parent.tracking.status = 'on-hold';
+    const watched = trackEntry(first, 2048);
+    watched.tracking.status = 'completed';
+    renderDashboard([parent, watched], undefined, () => [series, season, first, second]);
+
+    const card = await screen.findByRole('button', { name: /Paused series.*On hold/ });
+    expect(card.textContent).toContain('1 / 2 episodes watched');
+    expect(card.textContent).toContain('Next: S1E2 · Second');
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    await fireEvent.change(screen.getByLabelText('Filter by status'), { target: { value: 'in-progress' } });
+    expect(screen.queryByRole('button', { name: /Paused series/ })).toBeNull();
+    await fireEvent.change(screen.getByLabelText('Filter by status'), { target: { value: 'on-hold' } });
+    expect(screen.getByRole('button', { name: /Paused series.*On hold/ })).toBeTruthy();
+  });
+
+  it('completes an ended series only after an explicit, confirmed save', async () => {
+    const { entry: movie } = makeLibraryEntry();
+    const series: CatalogEntry = {
+      ...movie, format: 'series', title: 'Ended series', metadata: { seriesStatus: 'ended' }
+    };
+    const season: CatalogEntry = {
+      ...series, id: await partId(series.id, 'season', 1), format: 'season',
+      title: 'Season 1', metadata: { parentId: series.id, number: 1, episodeCount: 1 }
+    };
+    const episode: CatalogEntry = {
+      ...series, id: await partId(season.id, 'episode', 1), format: 'episode',
+      title: 'Finale', metadata: { parentId: season.id, number: 1, airDate: '2020-01-01' }
+    };
+    const parent = trackEntry(series, 1024);
+    const watched = trackEntry(episode, 2048);
+    watched.tracking.status = 'completed';
+    const { promise, resolve } = Promise.withResolvers<Response>();
+    let saved: Tracking | undefined;
+    renderDashboard([parent, watched], undefined, () => [series, season, episode], (path, init) => {
+      if (path === '/api/tracking' && init?.method === 'PUT') {
+        saved = JSON.parse(String(init.body)) as Tracking;
+        return promise;
+      }
+    });
+    try {
+      const complete = await screen.findByRole<HTMLButtonElement>('button', { name: 'Mark series completed' });
+      await fireEvent.click(complete);
+      expect(complete.disabled).toBe(true);
+      expect(screen.getByRole('button', { name: /Ended series/ }).textContent).not.toContain('Completed');
+      expect(saved?.status).toBe('completed');
+      resolve(Response.json({ entry: series, tracking: { ...saved!, version: 1 } }));
+      await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Mark series completed' })).toBeNull());
+      expect(screen.getByRole('button', { name: /Ended series/ }).textContent).toContain('Completed');
+    } finally {
+      if (saved) resolve(Response.json({ entry: series, tracking: { ...saved, version: 1 } }));
+    }
+  });
 
   it('displays TV series alongside movies in the Library and opens the TV series editor', async () => {
     const movie = makeLibraryEntry({ title: 'Dune', year: 2021 });
