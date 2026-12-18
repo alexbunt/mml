@@ -98,6 +98,7 @@ function makeLibrary(
     retryableWrite: false,
     retry: vi.fn<Library['retry']>(),
     refresh: vi.fn<Library['refresh']>(),
+    refreshMedia: vi.fn<Library['refreshMedia']>().mockResolvedValue(undefined),
     draftFor: (entry: CatalogEntry) => trackEntry(entry, 1024),
     isInLibrary,
     itemFor,
@@ -129,6 +130,68 @@ describe('Editor.svelte', () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+  });
+
+  it('revalidates a TMDB movie on open and offers manual retry after an outage', async () => {
+    const movie = makeLibraryEntry();
+    const { library } = makeLibrary({ catalog: [movie.entry] });
+    render(Editor, { library, initial: movie, close: vi.fn() });
+    expect(library.refreshMedia).toHaveBeenCalledWith(movie.entry);
+    library.refreshMedia.mockRejectedValueOnce(new Error('TMDB unavailable'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh from TMDB' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('TMDB unavailable');
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh from TMDB' }));
+    expect(library.refreshMedia).toHaveBeenLastCalledWith(movie.entry, true);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('does not offer TMDB refresh for a manual movie', () => {
+    const movie = makeLibraryEntry({ references: [] });
+    const { library } = makeLibrary({ catalog: [movie.entry] });
+    render(Editor, { library, initial: movie, close: vi.fn() });
+    expect(library.refreshMedia).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Refresh from TMDB' })).toBeNull();
+  });
+
+  it('revalidates a TMDB series on open and offers manual retry after an outage', async () => {
+    const series: Extract<CatalogEntry, { format: 'series' }> = {
+      id: crypto.randomUUID(),
+      format: 'series',
+      title: 'Test series',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv', externalId: '42' }],
+      metadata: { seriesStatus: 'ongoing' }
+    };
+    const { library } = makeLibrary({ catalog: [series] });
+    render(Editor, { library, initial: trackEntry(series, 1024), close: vi.fn() });
+    expect(library.refreshMedia).toHaveBeenCalledWith(series);
+    library.refreshMedia.mockRejectedValueOnce(new Error('TMDB unavailable'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh from TMDB' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('TMDB unavailable');
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh from TMDB' }));
+    expect(library.refreshMedia).toHaveBeenLastCalledWith(series, true);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('does not offer TMDB refresh for a manually created series', () => {
+    const series: Extract<CatalogEntry, { format: 'series' }> = {
+      id: crypto.randomUUID(),
+      format: 'series',
+      title: 'Manual series',
+      year: null,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: {}
+    };
+    const { library } = makeLibrary({ catalog: [series] });
+    render(Editor, { library, initial: trackEntry(series, 1024), close: vi.fn() });
+    expect(screen.queryByRole('button', { name: 'Refresh from TMDB' })).toBeNull();
+    expect(library.refreshMedia).not.toHaveBeenCalled();
   });
 
   it('reversibly switches statuses without clobbering manual progress edits', async () => {

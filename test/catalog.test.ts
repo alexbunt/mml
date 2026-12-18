@@ -282,6 +282,23 @@ test('catalog entries and candidates reject unknown fields and invalid part or e
   expect(catalogEntrySchema.safeParse(valid).success).toBe(false);
 });
 
+test('validates movie refresh timestamps without accepting unknown metadata', () => {
+  const movie = { ...common, format: 'movie', metadata: { runtime: 120 } };
+  for (const refreshedAt of [undefined, null, '2026-04-01T12:00:00.000Z']) {
+    const candidate = { ...movie, metadata: { ...movie.metadata, refreshedAt } };
+    expect(catalogCandidateSchema.safeParse(candidate).success).toBe(true);
+    expect(catalogEntrySchema.safeParse({ ...candidate, id: newId }).success).toBe(true);
+  }
+  for (const metadata of [
+    { runtime: 120, refreshedAt: '2026-04-01' },
+    { runtime: 120, refreshedAt: 123 },
+    { runtime: 120, seriesStatus: 'ended' }
+  ]) {
+    expect(catalogCandidateSchema.safeParse({ ...movie, metadata }).success).toBe(false);
+    expect(catalogEntrySchema.safeParse({ ...movie, metadata, id: newId }).success).toBe(false);
+  }
+});
+
 test('validates TV series, season, and episode metadata fields and rejects invalid values', () => {
   const validSeries = {
     ...common,

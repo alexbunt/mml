@@ -68,7 +68,10 @@ const airDate = z.iso.date().nullable().optional();
 const partAddress = { parentId: uuid, number: z.int().nonnegative() };
 const printedPart = { ...partAddress, pages: positiveCount.nullable().optional() };
 const groupedPart = z.strictObject({ ...printedPart, volumeId: uuid.optional() });
-const movie = catalogVariant('movie', z.strictObject({ runtime }));
+const movie = catalogVariant('movie', z.strictObject({
+  runtime,
+  refreshedAt: z.iso.datetime().nullable().optional()
+}));
 const series = catalogVariant(
   'series',
   z.strictObject({

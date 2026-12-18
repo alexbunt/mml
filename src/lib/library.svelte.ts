@@ -22,11 +22,14 @@ import {
 } from './tracking';
 import {
   isTmdbSeason,
+  isMediaRefreshStale,
   releasedSeasonEpisodes,
   seasonEpisodesLoaded,
   sortParts,
   tmdbSeriesId,
-  type EpisodeEntry
+  type EpisodeEntry,
+  type MediaEntry,
+  type SeriesEntry
 } from './tv';
 
 export type Row = { entryId: string; tracking: Tracking };
@@ -48,6 +51,7 @@ export class Library {
   private readGeneration = 0;
   private failedWrite?: () => Promise<unknown>;
   private seasonLoads = new Map<string, Promise<EpisodeEntry[]>>();
+  private catalogRefreshes = new Map<string, Promise<void>>();
   rows = $state.raw<Row[]>([]);
   catalog = $state.raw<CatalogEntry[]>([]);
   ownedEditionIds: ReadonlySet<string> = $state.raw(new Set<string>());
@@ -134,7 +138,7 @@ export class Library {
     return data as T;
   }
 
-  async refresh(): Promise<void> {
+  async refresh(revalidate = true): Promise<void> {
     const read = ++this.readGeneration;
     const generation = this.generation;
     this.syncing = true;
@@ -157,6 +161,13 @@ export class Library {
       this.ownedEditionIds = new Set(owned);
       this.stale = false;
       if (!this.retryableWrite) this.warning = '';
+      if (revalidate) {
+        for (const { root } of groupLibrary(tracking, this.catalog, new Map())) {
+          if (root.format === 'series' || root.format === 'movie') {
+            void this.refreshMedia(root).catch(() => {});
+          }
+        }
+      }
     } catch (error) {
       if (this.active && generation === this.generation && read === this.readGeneration) {
         this.stale = true;
@@ -168,6 +179,40 @@ export class Library {
         this.syncing = false;
       }
     }
+  }
+
+  refreshMedia(entry: MediaEntry, force = false): Promise<void> {
+    if (!force && !isMediaRefreshStale(entry)) return Promise.resolve();
+    return this.refreshCatalogEntry(entry.id, entry.format === 'series' ? 'tv' : 'movie');
+  }
+
+  private refreshCatalogEntry(id: string, format: 'tv' | 'movie'): Promise<void> {
+    const existing = this.catalogRefreshes.get(id);
+    if (existing) return existing;
+    const run = async () => {
+      const path = `catalog/${format}/${id}/refresh`;
+      const job = await this.response<{ jobId: string; status: string }>(
+        await this.request(path, { method: 'POST' }),
+        'Could not refresh from TMDB.'
+      );
+      let status = job.status;
+      while (this.active && (status === 'queued' || status === 'running')) {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        setTimeout(resolve, 1000);
+        await promise;
+        if (!this.active) return;
+        const result = await this.response<{ status: string; message?: string }>(
+          await this.request(`${path}?jobId=${encodeURIComponent(job.jobId)}`),
+          'Could not check TMDB refresh.'
+        );
+        status = result.status;
+        if (status === 'failed') throw new Error(result.message || 'Could not refresh from TMDB.');
+      }
+      if (this.active && status === 'completed') await this.refresh(false);
+    };
+    const promise = run().finally(() => this.catalogRefreshes.delete(id));
+    this.catalogRefreshes.set(id, promise);
+    return promise;
   }
 
   async retry(): Promise<unknown> {
