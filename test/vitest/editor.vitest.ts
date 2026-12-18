@@ -46,7 +46,9 @@ function makeLibrary(
   }> = {}
 ) {
   const request = vi.fn<Library['request']>();
-  const add = vi.fn<Library['add']>().mockResolvedValue(undefined);
+  const add = vi
+    .fn<Library['add']>()
+    .mockImplementation(async (entry) => ({ entry, library: null }));
   const importTmdbSeries = vi.fn<Library['importTmdbSeries']>().mockResolvedValue({
     entry: {
       id: crypto.randomUUID(),
@@ -72,10 +74,13 @@ function makeLibrary(
       _entry: CatalogEntry,
       tracking: Tracking,
       _draft?: { base: Tracking; tracked: boolean }
-    ) => ({
-      ...tracking,
-      updatedAt: new Date(Date.parse(tracking.updatedAt) + 1).toISOString()
-    })
+    ) => {
+      void _draft;
+      return {
+        ...tracking,
+        updatedAt: new Date(Date.parse(tracking.updatedAt) + 1).toISOString()
+      };
+    }
   );
   const itemFor = (catalogId: string) => items.find((item) => item.entry.id === catalogId);
   const isInLibrary = (candidate: Pick<CatalogEntry, 'id' | 'references'>) => {
@@ -710,7 +715,7 @@ describe('Editor.svelte', () => {
     async ({ label, track }) => {
       const match = makeEntry({ title: 'Solaris', year: 1972, references: [] });
       const { library, add, saveEntryTracking } = makeLibrary({ catalog: [match] });
-      const attempt = Promise.withResolvers<void>();
+      const attempt = Promise.withResolvers<Awaited<ReturnType<Library['add']>>>();
       add.mockReturnValueOnce(attempt.promise);
       const close = vi.fn();
       render(Editor, { library, initial: null, close });

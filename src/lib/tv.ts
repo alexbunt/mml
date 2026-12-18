@@ -68,7 +68,8 @@ export function seriesRollup(
       (loaded !== undefined
         ? seasonEpisodesLoaded(season, episodes)
         : !isTmdbSeason(season) && season.metadata.episodeCount !== undefined) &&
-      (season.metadata.episodeCount === undefined || episodes.length >= season.metadata.episodeCount);
+      (season.metadata.episodeCount === undefined ||
+        episodes.length >= season.metadata.episodeCount);
     if (seasonReleased && !seasonComplete) complete = false;
     let released = 0;
     for (const episode of episodes) {
@@ -116,7 +117,8 @@ export function seriesRollup(
     total,
     next,
     status,
-    allWatched: (seriesStatus === 'ended' || seriesStatus === 'canceled') && finished && !hasUpcoming,
+    allWatched:
+      (seriesStatus === 'ended' || seriesStatus === 'canceled') && finished && !hasUpcoming,
     complete
   };
 }

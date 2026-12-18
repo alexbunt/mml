@@ -105,10 +105,20 @@ const issue = {
 test('series roll-up orders released regular episodes and excludes specials and unrelated entries', () => {
   const show = { ...anime, metadata: { seriesStatus: 'ongoing' as const } };
   const s1 = { ...season, metadata: { ...season.metadata, episodeCount: 2 } };
-  const s2 = { ...season, id: catalogFields(10, '').id, metadata: { parentId: show.id, number: 2, episodeCount: 2 } };
-  const specials = { ...season, id: catalogFields(11, '').id, metadata: { parentId: show.id, number: 0, episodeCount: 1 } };
+  const s2 = {
+    ...season,
+    id: catalogFields(10, '').id,
+    metadata: { parentId: show.id, number: 2, episodeCount: 2 }
+  };
+  const specials = {
+    ...season,
+    id: catalogFields(11, '').id,
+    metadata: { parentId: show.id, number: 0, episodeCount: 1 }
+  };
   const ep = (id: number, parentId: string, number: number, airDate?: string | null) => ({
-    ...episode, id: catalogFields(id, '').id, metadata: { parentId, number, airDate }
+    ...episode,
+    id: catalogFields(id, '').id,
+    metadata: { parentId, number, airDate }
   });
   const first = ep(12, s1.id, 1, null);
   const second = ep(13, s1.id, 2, '2026-01-01');
@@ -123,16 +133,32 @@ test('series roll-up orders released regular episodes and excludes specials and 
   const catalog = [show, s2, third, future, specials, special, s1, second, first];
   const later = watched(third);
   expect(seriesRollup(show, catalog, [later, watched(special)], '2026-01-02')).toEqual({
-    watched: 1, total: 3, next: first, status: 'in-progress', allWatched: false, complete: true
+    watched: 1,
+    total: 3,
+    next: first,
+    status: 'in-progress',
+    allWatched: false,
+    complete: true
   });
   const all = [watched(first), watched(second), later];
   expect(seriesRollup(show, catalog, all, '2026-01-02')).toEqual({
-    watched: 3, total: 3, next: null, status: 'caught-up', allWatched: false, complete: true
+    watched: 3,
+    total: 3,
+    next: null,
+    status: 'caught-up',
+    allWatched: false,
+    complete: true
   });
   expect(seriesRollup(show, catalog, all, '2026-02-01')).toMatchObject({
-    watched: 3, total: 4, next: future, status: 'in-progress'
+    watched: 3,
+    total: 4,
+    next: future,
+    status: 'in-progress'
   });
-  expect(seriesRollup({ ...show, metadata: { seriesStatus: 'ended' } }, catalog, all, '2026-01-02').allWatched).toBe(false);
+  expect(
+    seriesRollup({ ...show, metadata: { seriesStatus: 'ended' } }, catalog, all, '2026-01-02')
+      .allWatched
+  ).toBe(false);
 });
 
 test('series roll-up requires complete released metadata and respects explicit parent status', () => {
@@ -144,20 +170,43 @@ test('series roll-up requires complete released metadata and respects explicit p
   const parent = trackEntry(show, 2);
   const catalog = [show, s, first];
   expect(seriesRollup(show, catalog, [item], '2026-01-01')).toEqual({
-    watched: 1, total: 2, next: null, status: 'in-progress', allWatched: false, complete: false
+    watched: 1,
+    total: 2,
+    next: null,
+    status: 'in-progress',
+    allWatched: false,
+    complete: false
   });
-  const second = { ...first, id: catalogFields(20, '').id, metadata: { ...first.metadata, number: 2 } };
+  const second = {
+    ...first,
+    id: catalogFields(20, '').id,
+    metadata: { ...first.metadata, number: 2 }
+  };
   const other = trackEntry(second, 1);
   other.tracking.status = 'completed';
   for (const status of ['on-hold', 'dropped', 'completed'] as const) {
     parent.tracking.status = status;
-    expect(seriesRollup(show, [...catalog, second], [item, other, parent], '2026-01-01')).toMatchObject({
-      status, allWatched: true, complete: true
+    expect(
+      seriesRollup(show, [...catalog, second], [item, other, parent], '2026-01-01')
+    ).toMatchObject({
+      status,
+      allWatched: true,
+      complete: true
     });
   }
-  expect(seriesRollup({ ...show, metadata: { seriesStatus: 'canceled' } }, [...catalog, second], [item, other], '2026-01-01').allWatched).toBe(true);
+  expect(
+    seriesRollup(
+      { ...show, metadata: { seriesStatus: 'canceled' } },
+      [...catalog, second],
+      [item, other],
+      '2026-01-01'
+    ).allWatched
+  ).toBe(true);
   expect(seriesRollup(show, [show], [], '2026-01-01')).toMatchObject({
-    total: 0, status: null, complete: false, allWatched: false
+    total: 0,
+    status: null,
+    complete: false,
+    allWatched: false
   });
 });
 
@@ -172,32 +221,66 @@ test('series roll-up handles partial imports, future seasons, and in-progress tr
     ...episode,
     references: [{ provider: 'tmdb' as const, mediaType: 'tv-episode' as const, externalId: '1' }]
   };
-  const futureSeason = { ...season, id: catalogFields(21, '').id, metadata: { parentId: show.id, number: 2, airDate: '2026-02-01', episodeCount: 10 } };
+  const futureSeason = {
+    ...season,
+    id: catalogFields(21, '').id,
+    metadata: { parentId: show.id, number: 2, airDate: '2026-02-01', episodeCount: 10 }
+  };
   const item = trackEntry(first, 1);
   item.tracking.status = 'in-progress';
   const parent = trackEntry(show, 2);
   parent.tracking.status = 'queued';
-  expect(seriesRollup(show, [show, s, first, futureSeason], [item, parent], '2026-01-01')).toMatchObject({
-    watched: 0, total: 2, next: first, status: 'in-progress', complete: false
+  expect(
+    seriesRollup(show, [show, s, first, futureSeason], [item, parent], '2026-01-01')
+  ).toMatchObject({
+    watched: 0,
+    total: 2,
+    next: first,
+    status: 'in-progress',
+    complete: false
   });
   item.tracking.deleted = true;
-  expect(seriesRollup(show, [show, s, first, futureSeason], [item, parent], '2026-01-01').status).toBe('queued');
+  expect(
+    seriesRollup(show, [show, s, first, futureSeason], [item, parent], '2026-01-01').status
+  ).toBe('queued');
 
-  const missingMarker = { ...s, metadata: { ...s.metadata, episodeCount: 1, loadedEpisodeNumbers: undefined } };
+  const missingMarker = {
+    ...s,
+    metadata: { ...s.metadata, episodeCount: 1, loadedEpisodeNumbers: undefined }
+  };
   expect(seriesRollup(show, [show, missingMarker, first], [], '2026-01-01').complete).toBe(false);
-  const imported = { ...s, metadata: { ...s.metadata, episodeCount: 1, loadedEpisodeNumbers: [1] } };
+  const imported = {
+    ...s,
+    metadata: { ...s.metadata, episodeCount: 1, loadedEpisodeNumbers: [1] }
+  };
   item.tracking.deleted = false;
   item.tracking.status = 'completed';
-  expect(seriesRollup(show, [show, imported, first, futureSeason], [item], '2026-01-01')).toMatchObject({
-    watched: 1, total: 1, status: 'caught-up', complete: true
+  expect(
+    seriesRollup(show, [show, imported, first, futureSeason], [item], '2026-01-01')
+  ).toMatchObject({
+    watched: 1,
+    total: 1,
+    status: 'caught-up',
+    complete: true
   });
   const futureSeasonEpisode = {
     ...first,
     id: catalogFields(22, '').id,
     metadata: { parentId: futureSeason.id, number: 1, airDate: null }
   };
-  expect(seriesRollup(show, [show, imported, first, futureSeason, futureSeasonEpisode], [item], '2026-01-01')).toMatchObject({
-    watched: 1, total: 2, next: futureSeasonEpisode, status: 'in-progress', complete: true
+  expect(
+    seriesRollup(
+      show,
+      [show, imported, first, futureSeason, futureSeasonEpisode],
+      [item],
+      '2026-01-01'
+    )
+  ).toMatchObject({
+    watched: 1,
+    total: 2,
+    next: futureSeasonEpisode,
+    status: 'in-progress',
+    complete: true
   });
 });
 

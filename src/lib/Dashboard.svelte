@@ -108,7 +108,11 @@
     const candidates = [...source];
     if (tab === 'Library' && status) {
       for (const { root } of library.groups) {
-        if (root.format === 'series' && rollups.get(root.id)?.status === status && !library.itemFor(root.id)) {
+        if (
+          root.format === 'series' &&
+          rollups.get(root.id)?.status === status &&
+          !library.itemFor(root.id)
+        ) {
           candidates.push(library.draftFor(root));
         }
       }
@@ -291,7 +295,11 @@
     </p>
     {#if item.entry.format === 'series' && rollups.has(item.entry.id)}
       {@const rollup = rollups.get(item.entry.id)!}
-      <p>{rollup.watched} / {rollup.total} episodes watched{rollup.complete ? '' : ' · Incomplete episode data'}</p>
+      <p>
+        {rollup.watched} / {rollup.total} episodes watched{rollup.complete
+          ? ''
+          : ' · Incomplete episode data'}
+      </p>
       {#if rollup.next}<p>Next: {partLabel(rollup.next)} · {rollup.next.title}</p>{/if}
     {/if}
   </div>
@@ -549,9 +557,9 @@
     {#if filters}
       <div class="toolbar">
         <select bind:value={status} aria-label="Filter by status">
-          <option value="">
-            All statuses
-          </option>{#if hasNonMovies}<option value="caught-up">Caught up</option>{/if}{#each Object.entries(hasNonMovies ? genericStatusLabels : movieStatusLabels) as [id, text] (id)}<option
+          <option value=""> All statuses </option>{#if hasNonMovies}<option value="caught-up">
+              Caught up
+            </option>{/if}{#each Object.entries(hasNonMovies ? genericStatusLabels : movieStatusLabels) as [id, text] (id)}<option
               value={id}
             >
               {text}
@@ -612,7 +620,9 @@
                   disabled={library.pending}
                   aria-busy={library.pending}
                   onclick={() => completeSeries(root)}
-                >Mark series completed</button>
+                >
+                  Mark series completed
+                </button>
               {/if}
             </div>
           {:else if items.length === 1 && items[0].entry.format === root.format && root.format !== 'series'}

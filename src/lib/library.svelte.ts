@@ -170,7 +170,7 @@ export class Library {
     }
   }
 
-  async retry(): Promise<any> {
+  async retry(): Promise<unknown> {
     if (this.failedWrite) {
       const result = await this.failedWrite();
       await this.refresh();
@@ -179,17 +179,17 @@ export class Library {
     return this.refresh();
   }
 
-  private async write<T>(
+  private async write<T, R>(
     path: string,
     method: 'POST' | 'PUT',
     body: unknown,
-    apply: (data: T) => unknown,
+    apply: (data: T) => R,
     reloadOnFailure = false
-  ): Promise<any> {
+  ): Promise<R> {
     if (this.pending) throw new Error('Another save is in progress.');
     const key = crypto.randomUUID();
     const payload = JSON.stringify(body);
-    const send = async (): Promise<any> => {
+    const send = async (): Promise<R> => {
       if (this.pending) throw new Error('Another save is in progress.');
       this.pending = true;
       this.warning = '';
@@ -241,7 +241,7 @@ export class Library {
 
   async setOwned(editionId: string, owned: boolean) {
     editionId = editionId.toLowerCase();
-    return this.write<{ editionId: string; owned: boolean }>(
+    return this.write<{ editionId: string; owned: boolean }, void>(
       'ownership',
       'PUT',
       { editionId, owned },
@@ -255,11 +255,10 @@ export class Library {
   }
 
   async importTmdbSeries(tmdbId: number, track: boolean) {
-    return this.write<{
-      entry: CatalogEntry;
-      seasons: CatalogEntry[];
-      library: LibraryEntry | null;
-    }>('catalog/tv', 'POST', { tmdbId, track }, (data) => {
+    return this.write<
+      { entry: CatalogEntry; seasons: CatalogEntry[]; library: LibraryEntry | null },
+      { entry: CatalogEntry; seasons: CatalogEntry[]; library: LibraryEntry | null }
+    >('catalog/tv', 'POST', { tmdbId, track }, (data) => {
       const entries = new Map(this.catalog.map((entry) => [entry.id, entry]));
       for (const entry of [data.entry, ...data.seasons]) entries.set(entry.id, entry);
       this.catalog = [...entries.values()];
@@ -316,7 +315,7 @@ export class Library {
   }
 
   private async saveTracking(tracking: Tracking): Promise<Tracking> {
-    return this.write<LibraryEntry>('tracking', 'PUT', tracking, (item) => {
+    return this.write<LibraryEntry, Tracking>('tracking', 'PUT', tracking, (item) => {
       this.applyItems([item]);
       return item.tracking;
     });
@@ -387,7 +386,7 @@ export class Library {
       items.push(item.tracking);
     }
     if (!items.length) return 0;
-    return this.write<LibraryEntry[]>(
+    return this.write<LibraryEntry[], number>(
       'tracking',
       'POST',
       {
@@ -434,18 +433,16 @@ export class Library {
       ? await partId(input.metadata.parentId, input.format, input.metadata.number)
       : input.id;
     const entry = { ...input, id, references: sortReferences(input.references) };
-    return this.write<{ entry: CatalogEntry; library: LibraryEntry | null }>(
-      'catalog',
-      'POST',
-      { entry, track },
-      (result) => {
-        const entries = new Map(this.catalog.map((item) => [item.id, item]));
-        entries.set(result.entry.id, result.entry);
-        this.catalog = [...entries.values()];
-        if (result.library) this.applyItems([result.library]);
-        return result;
-      }
-    );
+    return this.write<
+      { entry: CatalogEntry; library: LibraryEntry | null },
+      { entry: CatalogEntry; library: LibraryEntry | null }
+    >('catalog', 'POST', { entry, track }, (result) => {
+      const entries = new Map(this.catalog.map((item) => [item.id, item]));
+      entries.set(result.entry.id, result.entry);
+      this.catalog = [...entries.values()];
+      if (result.library) this.applyItems([result.library]);
+      return result;
+    });
   }
 
   async save(item: Tracking): Promise<void> {
@@ -466,7 +463,7 @@ export class Library {
     const order = sortQueue(
       queue.map((item) => ({ ...item, queueOrder: changed.get(item.id) ?? item.queueOrder }))
     ).map((item) => item.id);
-    await this.write<LibraryEntry[]>(
+    await this.write<LibraryEntry[], void>(
       'tracking',
       'POST',
       {

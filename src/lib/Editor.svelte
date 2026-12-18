@@ -762,7 +762,7 @@
     {#if data.poster}<img src={data.poster} alt="" width="92" />{/if}
     <div>
       <h3 tabindex="-1" {@attach focusHeading && focus}>
-        {data.title}{#if data.format !== 'series' && data.year}{' '}{data.year}{/if}
+        {data.title}{data.format !== 'series' && data.year ? ` ${data.year}` : ''}
       </h3>
       {#if data.format === 'movie' && data.metadata.runtime !== null}
         <p class="text-sm">{data.metadata.runtime} min</p>

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { eq, inArray } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import {
   partId,
   type CatalogEntry,

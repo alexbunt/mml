@@ -287,15 +287,13 @@ export const POST: RequestHandler = async ({ request, locals }) => {
           .set({ ...values, version: item.version + 1, lastMutationId: key.data })
           .where(and(eq(tracking.userId, userId), eq(tracking.entryId, item.entryId)));
       else
-        await tx
-          .insert(tracking)
-          .values({
-            ...values,
-            userId,
-            entryId: item.entryId,
-            version: 1,
-            lastMutationId: key.data
-          });
+        await tx.insert(tracking).values({
+          ...values,
+          userId,
+          entryId: item.entryId,
+          version: 1,
+          lastMutationId: key.data
+        });
     }
     await saveReceipt(tx, userId, key.data, operation.kind, payload, ids);
     return Response.json(await currentRows(tx, userId, ids));
