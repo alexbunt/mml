@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
   import {
     ArrowLeft,
     Heart,
@@ -28,7 +29,6 @@
   import {
     changeStatus,
     libraryEntrySchema,
-    movieStatusLabels,
     priorities,
     statusLabels,
     today,
@@ -37,6 +37,7 @@
     type LibraryEntry,
     type HistoryEntry,
     type MovieProgress,
+    type Progress,
     type Tracking,
     type TrackingStatus
   } from './tracking';
@@ -47,8 +48,8 @@
   type EditableEntry = MovieEntry | SeriesEntry | SeasonEntry | EpisodeEntry;
   type MediaCandidate = Extract<CatalogCandidate, { format: 'movie' | 'series' }>;
   type SearchFormat = 'all' | 'movie' | 'tv';
-  type EpisodeProgress = { format: 'episode'; minutes: number };
-  type SeasonProgress = { format: 'season'; percentage: number };
+  type EpisodeProgress = Extract<Progress, { format: 'episode' }>;
+  type SeasonProgress = Extract<Progress, { percentage: number }>;
   type MovieItem = {
     entry: MovieEntry;
     tracking: Tracking & { progress: MovieProgress };
@@ -72,6 +73,13 @@
     ended: 'Ended',
     canceled: 'Canceled',
     unknown: 'Unknown'
+  };
+
+  const formatMeta: Record<EditableEntry['format'], { heading: string; remove: string }> = {
+    movie: { heading: 'Edit movie', remove: 'Remove movie' },
+    series: { heading: 'Edit TV series', remove: 'Remove series' },
+    season: { heading: 'Edit season', remove: 'Remove season' },
+    episode: { heading: 'Edit episode', remove: 'Remove episode' }
   };
 
   const searchResultsSchema = catalogCandidateSchema.array();
@@ -109,8 +117,19 @@
     return isMovieItem(data) || isSeriesItem(data) || isSeasonItem(data) || isEpisodeItem(data);
   }
 
-  function hasMinuteProgress(data: EditableItem): data is MovieItem | EpisodeItem {
+  function hasMinuteProgress(data: LibraryEntry): data is MovieItem | EpisodeItem {
     return isMovieItem(data) || isEpisodeItem(data);
+  }
+
+  function progressValueOf(data: EditableItem): number | null {
+    if (hasMinuteProgress(data)) return data.tracking.progress.minutes;
+    if (isSeasonItem(data)) return data.tracking.progress.percentage;
+    return null;
+  }
+
+  function setProgressValue(data: EditableItem, value: number) {
+    if (hasMinuteProgress(data)) data.tracking.progress.minutes = value;
+    else if (isSeasonItem(data)) data.tracking.progress.percentage = value;
   }
 
   function isMediaCandidate(candidate: CatalogCandidate): candidate is MediaCandidate {
@@ -121,32 +140,17 @@
     return filter === 'all' || (filter === 'movie' ? format === 'movie' : format === 'series');
   }
 
-  function editorHeading(current: EditableItem | undefined): string {
-    if (!current) return 'Add media';
-    switch (current.entry.format) {
-      case 'series':
-        return 'Edit TV series';
-      case 'season':
-        return 'Edit season';
-      case 'episode':
-        return 'Edit episode';
-      case 'movie':
-        return 'Edit movie';
-    }
-  }
-
-  function removeLabel(format: EditableEntry['format']): string {
-    switch (format) {
-      case 'series':
-        return 'Remove series';
-      case 'season':
-        return 'Remove season';
-      case 'episode':
-        return 'Remove episode';
-      case 'movie':
-        return 'Remove movie';
-    }
-  }
+  type StashedSeries = {
+    canonicalSeries: SeriesEntry;
+    item: SeriesItem;
+    sourceItem: SeriesItem;
+    isUntracked: boolean;
+    tags: string;
+    originalStatus: TrackingStatus | undefined;
+    originalHistory: HistoryEntry[];
+    autoHistory: boolean;
+    historyOpen: boolean;
+  };
 
   let {
     library,
@@ -170,16 +174,19 @@
       | 'markSeasonWatched'
       | 'markEpisodesUpTo'
       | 'saveEntryTracking'
-    >;
+    > &
+      Partial<Pick<Library, 'canonicalIdOf' | 'readEntryItem'>>;
     initial: LibraryEntry | null;
-    untracked?: SeriesEntry | SeasonEntry | EpisodeEntry | null;
+    untracked?: SeriesEntry | null;
     close: () => void;
   } = $props();
   let dialog: HTMLDialogElement;
   let item = $state<EditableItem>();
   let sourceItem = $state.raw<EditableItem>();
   let isUntracked = $state(false);
-  let returnToSeries = $state.raw<SeriesEntry | null>(null);
+  let stashedSeries = $state.raw<StashedSeries | null>(null);
+  const expandedSeasons = new SvelteSet<string>();
+  const loadedEmptySeasons = new SvelteSet<string>();
   let entry = $state<MediaEntry>();
   let previewSeasonCount = $state<number | null>(null);
   let query = $state('');
@@ -193,9 +200,22 @@
   let message = $state('');
   let confirmDelete = $state(false);
   let originalStatus = $state<TrackingStatus>();
-  let history = $state<HistoryEntry[]>([]);
+  let originalHistory = $state<HistoryEntry[]>([]);
+  let autoHistory = $state(false);
+  let historyOpen = $state(false);
   let originalProgress = $state(0);
   let autoProgress = $state(false);
+
+  let canonicalSeries = $derived.by((): SeriesEntry | undefined => {
+    if (!item || item.entry.format !== 'series') return undefined;
+    const canonicalId = library.canonicalIdOf?.(item.entry.id) ?? item.entry.id;
+    if (canonicalId === item.entry.id) return item.entry;
+    const resolved = library.catalog.find(
+      (candidate): candidate is SeriesEntry =>
+        candidate.format === 'series' && candidate.id === canonicalId
+    );
+    return resolved ?? { ...item.entry, id: canonicalId };
+  });
 
   let searchableCatalog = $derived(
     library.catalog.filter(
@@ -239,36 +259,55 @@
     isUntracked = targetUntracked;
     tags = target.tracking.tags.join(', ');
     originalStatus = target.tracking.status;
-    originalProgress = hasMinuteProgress(target) ? target.tracking.progress.minutes : 0;
+    originalProgress = progressValueOf(target) ?? 0;
     autoProgress = false;
-    history = structuredClone(target.tracking.history);
+    originalHistory = structuredClone(target.tracking.history);
+    autoHistory = false;
+    historyOpen = target.tracking.history.length === 1;
     confirmDelete = false;
     message = '';
     return true;
   }
 
-  function openPartEditor(part: SeasonEntry | EpisodeEntry) {
-    if (item?.entry.format === 'series') {
-      returnToSeries = item.entry;
+  function loadCatalogEntry(target: SeriesEntry | SeasonEntry | EpisodeEntry, existing?: LibraryEntry) {
+    return loadEditable(existing ?? trackEntry(target, Date.now()), !existing);
+  }
+
+  async function openPartEditor(part: SeasonEntry | EpisodeEntry) {
+    if (item && isSeriesItem(item) && sourceItem && isSeriesItem(sourceItem) && canonicalSeries) {
+      stashedSeries = {
+        canonicalSeries,
+        item: $state.snapshot(item) as SeriesItem,
+        sourceItem: structuredClone(sourceItem),
+        isUntracked,
+        tags,
+        originalStatus,
+        originalHistory: $state.snapshot(originalHistory),
+        autoHistory,
+        historyOpen
+      };
     }
-    const existing = library.itemFor(part.id);
-    if (existing) {
-      loadEditable(existing, false);
-    } else {
-      loadEditable(trackEntry(part, Date.now()), true);
-    }
+    const existing =
+      (await library.readEntryItem?.(part.id)) ?? library.itemFor(part.id);
+    loadCatalogEntry(part, existing);
   }
 
   function backToSeries() {
-    if (!returnToSeries) return;
-    const seriesEntry = returnToSeries;
-    returnToSeries = null;
-    const existing = library.itemFor(seriesEntry.id);
-    if (existing) {
-      loadEditable(existing, false);
-    } else {
-      loadEditable(trackEntry(seriesEntry, Date.now()), true);
-    }
+    if (!stashedSeries) return;
+    const saved = stashedSeries;
+    stashedSeries = null;
+    item = structuredClone(saved.item);
+    sourceItem = structuredClone(saved.sourceItem);
+    isUntracked = saved.isUntracked;
+    tags = saved.tags;
+    originalStatus = saved.originalStatus;
+    originalHistory = structuredClone(saved.originalHistory);
+    autoHistory = saved.autoHistory;
+    historyOpen = saved.historyOpen;
+    originalProgress = 0;
+    autoProgress = false;
+    confirmDelete = false;
+    message = '';
   }
 
   onMount(() => {
@@ -278,8 +317,7 @@
         return;
       }
     } else if (untracked) {
-      const existing = library.itemFor(untracked.id);
-      if (!loadEditable(existing ?? trackEntry(untracked, Date.now()), !existing)) {
+      if (!loadCatalogEntry(untracked, library.itemFor(untracked.id))) {
         close();
         return;
       }
@@ -345,19 +383,41 @@
     input.select();
   }
 
+  function appendViewing() {
+    if (!item) return;
+    item.tracking.history.push({ started: null, finished: today() });
+    autoHistory = false;
+    historyOpen = true;
+  }
+
+  function removeViewing(index: number) {
+    if (!item) return;
+    item.tracking.history.splice(index, 1);
+    autoHistory = false;
+  }
+
   function setStatus(status: TrackingStatus) {
     if (!item || !originalStatus) return;
-    if (hasMinuteProgress(item)) {
+    const currentProgress = progressValueOf(item);
+    if (currentProgress !== null) {
       // Undo only automatic changes from a previous selection in this dialog.
-      if (autoProgress) item.tracking.progress.minutes = originalProgress;
-      else originalProgress = item.tracking.progress.minutes;
+      if (autoProgress) setProgressValue(item, originalProgress);
+      else originalProgress = currentProgress;
     }
-    if (item.tracking.status === originalStatus) history = $state.snapshot(item.tracking.history);
-    item.tracking.history = $state.snapshot(history);
+    if (autoHistory) {
+      item.tracking.history = $state.snapshot(originalHistory);
+    } else {
+      originalHistory = $state.snapshot(item.tracking.history);
+    }
     item.tracking.status = originalStatus;
-    const before = hasMinuteProgress(item) ? item.tracking.progress.minutes : 0;
+    const beforeProgress = progressValueOf(item);
+    const beforeHistory = JSON.stringify(item.tracking.history);
     changeStatus(item, status, today());
-    autoProgress = hasMinuteProgress(item) && item.tracking.progress.minutes !== before;
+    autoProgress = beforeProgress !== null && progressValueOf(item) !== beforeProgress;
+    autoHistory = JSON.stringify(item.tracking.history) !== beforeHistory;
+    if (item.tracking.history.length === 1 && beforeHistory === '[]') {
+      historyOpen = true;
+    }
   }
 
   async function search(target?: { externalId: string; format: 'movie' | 'series' }) {
@@ -459,10 +519,7 @@
               .filter(Boolean)
           )
         ];
-        if (
-          (draft.entry.format === 'movie' && draft.tracking.progress.format === 'movie') ||
-          (draft.entry.format === 'episode' && draft.tracking.progress.format === 'episode')
-        ) {
+        if (hasMinuteProgress(draft)) {
           const runtime = draft.entry.metadata.runtime ?? null;
           if (runtime && draft.tracking.status === 'completed')
             draft.tracking.progress.minutes = runtime;
@@ -480,7 +537,7 @@
       } else {
         await library.save(parsed.data.tracking);
       }
-      if (returnToSeries) {
+      if (stashedSeries) {
         backToSeries();
       } else {
         close();
@@ -565,7 +622,7 @@
   aria-labelledby="editor-title"
 >
   <div class="between mb-6">
-    <h2 id="editor-title">{editorHeading(item)}</h2>
+    <h2 id="editor-title">{item ? formatMeta[item.entry.format].heading : 'Add media'}</h2>
     <button class="icon" aria-label="Close" disabled={busy} onclick={close}><X size={20} /></button>
   </div>
   {#if !item && !entry}
@@ -780,13 +837,12 @@
         {#if pending === 'remove'}
           <LoaderCircle size={18} class="motion-safe:animate-spin" />Removing…
         {:else}
-          {removeLabel(item.entry.format)}
+          {formatMeta[item.entry.format].remove}
         {/if}
       </button>
     </div>
   {:else if item}
-    {@const labels =
-      item.entry.format === 'movie' ? movieStatusLabels : statusLabels(item.entry.format)}
+    {@const labels = statusLabels(item.entry.format)}
     <form
       class="grid gap-5"
       onsubmit={(e) => {
@@ -794,9 +850,9 @@
         void save();
       }}
     >
-      {#if returnToSeries}
+      {#if stashedSeries}
         <button type="button" class="link justify-self-start" disabled={busy} onclick={backToSeries}>
-          <ArrowLeft size={15} />Back to {returnToSeries.title}
+          <ArrowLeft size={15} />Back to {stashedSeries.canonicalSeries.title}
         </button>
       {/if}
       {@render preview(item.entry)}
@@ -820,7 +876,7 @@
               </option>{/each}
           </select>
         </label>
-        {#if (item.entry.format === 'movie' && item.tracking.progress.format === 'movie') || (item.entry.format === 'episode' && item.tracking.progress.format === 'episode')}
+        {#if hasMinuteProgress(item)}
           <label>
             Progress (min)<input
               type="number"
@@ -832,7 +888,7 @@
               oninput={() => (autoProgress = false)}
             />
           </label>
-        {:else if item.entry.format === 'season' && item.tracking.progress.format === 'season'}
+        {:else if isSeasonItem(item)}
           <label>
             Progress (%)<input
               type="number"
@@ -842,6 +898,7 @@
               step="1"
               disabled={busy}
               bind:value={item.tracking.progress.percentage}
+              oninput={() => (autoProgress = false)}
             />
           </label>
         {/if}
@@ -880,33 +937,36 @@
             type="button"
             class="link"
             disabled={busy}
-            onclick={() => {
-              if (item) item.tracking.history.push({ started: null, finished: today() });
-            }}
+            onclick={appendViewing}
           >
             <RotateCcw size={15} />Watch again
           </button>{/if}
       </div>
-      {#if item.entry.format === 'series'}
+      {#if canonicalSeries}
         <SeasonBrowser
           {library}
-          series={item.entry}
+          series={canonicalSeries}
           {busy}
-          onEditEntry={openPartEditor}
+          expanded={expandedSeasons}
+          loadedEmpty={loadedEmptySeasons}
+          onEditEntry={(part) => void openPartEditor(part)}
           onError={(err) => (message = err)}
         />
       {/if}
       {#if item.tracking.history.length}
-        <details open={item.tracking.history.length === 1}>
+        <details bind:open={historyOpen}>
           <summary>Viewing history ({item.tracking.history.length})</summary>
-          {#each item.tracking.history as view, i (i)}
+          {#each item.tracking.history as view, i (view)}
             <div class="history-row mt-3">
               <label>
                 Started<input
                   type="date"
                   value={view.started ?? ''}
                   readonly={busy}
-                  onchange={(e) => (view.started = e.currentTarget.value || null)}
+                  onchange={(e) => {
+                    view.started = e.currentTarget.value || null;
+                    autoHistory = false;
+                  }}
                 />
               </label>
               <label>
@@ -914,7 +974,10 @@
                   type="date"
                   value={view.finished ?? ''}
                   readonly={busy}
-                  onchange={(e) => (view.finished = e.currentTarget.value || null)}
+                  onchange={(e) => {
+                    view.finished = e.currentTarget.value || null;
+                    autoHistory = false;
+                  }}
                 />
               </label>
               <button
@@ -922,29 +985,19 @@
                 class="icon danger self-end mb-1"
                 aria-label={`Remove viewing ${i + 1}`}
                 disabled={busy}
-                onclick={() => item?.tracking.history.splice(i, 1)}
+                onclick={() => removeViewing(i)}
               >
                 <Trash2 size={15} />
               </button>
             </div>
           {/each}
-          <button
-            type="button"
-            class="link mt-2"
-            disabled={busy}
-            onclick={() => item?.tracking.history.push({ started: null, finished: today() })}
-          >
+          <button type="button" class="link mt-2" disabled={busy} onclick={appendViewing}>
             <Plus size={15} />Add viewing
           </button>
         </details>
       {:else if item.entry.format === 'episode' || item.entry.format === 'season'}
         <div>
-          <button
-            type="button"
-            class="link"
-            disabled={busy}
-            onclick={() => item?.tracking.history.push({ started: null, finished: today() })}
-          >
+          <button type="button" class="link" disabled={busy} onclick={appendViewing}>
             <Plus size={15} />Add viewing
           </button>
         </div>
@@ -964,7 +1017,7 @@
           <button
             type="button"
             class="icon danger"
-            aria-label={removeLabel(item.entry.format)}
+            aria-label={formatMeta[item.entry.format].remove}
             disabled={busy}
             onclick={() => {
               confirmDelete = true;

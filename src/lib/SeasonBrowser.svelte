@@ -15,9 +15,10 @@
   import type { Library } from './library.svelte';
   import { today } from './tracking';
   import {
+    hasTmdbEpisodes,
     isReleased,
-    sortEpisodes,
-    sortSeasons,
+    isTmdbSeason,
+    sortParts,
     tmdbSeriesId,
     type EpisodeEntry,
     type SeasonEntry,
@@ -28,6 +29,8 @@
     library,
     series,
     busy = false,
+    expanded = new SvelteSet<string>(),
+    loadedEmpty = new SvelteSet<string>(),
     onEditEntry,
     onError
   }: {
@@ -45,19 +48,19 @@
     >;
     series: SeriesEntry;
     busy?: boolean;
+    expanded?: SvelteSet<string>;
+    loadedEmpty?: SvelteSet<string>;
     onEditEntry: (entry: SeasonEntry | EpisodeEntry) => void;
     onError?: (message: string) => void;
   } = $props();
 
-  const expanded = new SvelteSet<string>();
   const loadingSeasons = new SvelteSet<string>();
-  const loadedEmpty = new SvelteSet<string>();
   const seasonErrors = new SvelteMap<string, string>();
   let pendingAction = $state<string>();
   let actionBusy = $derived(busy || pendingAction !== undefined);
 
   let seasons = $derived(
-    sortSeasons(
+    sortParts(
       library.catalog.filter(
         (candidate): candidate is SeasonEntry =>
           candidate.format === 'season' && candidate.metadata.parentId === series.id
@@ -75,18 +78,23 @@
       map.set(candidate.metadata.parentId, list);
     }
     for (const [seasonId, list] of map) {
-      map.set(seasonId, sortEpisodes(list));
+      map.set(seasonId, sortParts(list));
     }
     return map;
   });
   let isTmdb = $derived(tmdbSeriesId(series) !== null);
-  let currentDay = $derived(today());
+  const currentDay = today();
 
-  // Writable derived defaults for manual season/episode creation.
+  // Writable derived defaults for manual season/episode creation; preserve selected season across catalog updates.
   let seasonNumber = $derived(seasons.reduce((max, s) => Math.max(max, s.metadata.number), 0) + 1);
   let seasonTitle = $state('');
   let seasonAirDate = $state('');
-  let episodeSeasonId = $derived(seasons[0]?.id ?? '');
+  let selectedEpisodeSeasonId = $state('');
+  let episodeSeasonId = $derived(
+    seasons.some((season) => season.id === selectedEpisodeSeasonId)
+      ? selectedEpisodeSeasonId
+      : (seasons[0]?.id ?? '')
+  );
   let episodeNumber = $derived.by(() => {
     const eps = episodesBySeason.get(episodeSeasonId) ?? [];
     return eps.reduce((max, ep) => Math.max(max, ep.metadata.number), 0) + 1;
@@ -121,18 +129,19 @@
     }
     expanded.add(season.id);
     const cached = episodesBySeason.get(season.id) ?? [];
-    if (!cached.length && isTmdb && !loadedEmpty.has(season.id)) {
+    if (isTmdb && isTmdbSeason(season) && !hasTmdbEpisodes(cached) && !loadedEmpty.has(season.id)) {
       void loadSeason(season);
     }
   }
 
-  async function runAction(key: string, fn: () => Promise<unknown>) {
+  async function runAction(key: string, fn: () => Promise<unknown>, onFailure?: () => void) {
     if (actionBusy) return;
     onError?.('');
     pendingAction = key;
     try {
       await fn();
     } catch (e) {
+      onFailure?.();
       reportError(e);
     } finally {
       pendingAction = undefined;
@@ -146,8 +155,18 @@
     });
   }
 
-  function handleToggleEpisode(episode: EpisodeEntry) {
-    void runAction(`ep-toggle:${episode.id}`, () => library.toggleEpisodeWatched(episode.id));
+  function handleToggleEpisode(
+    episode: EpisodeEntry,
+    checkbox: HTMLInputElement,
+    previousWatched: boolean
+  ) {
+    void runAction(
+      `ep-toggle:${episode.id}`,
+      () => library.toggleEpisodeWatched(episode.id),
+      () => {
+        checkbox.checked = previousWatched;
+      }
+    );
   }
 
   function handleWatchAgain(episode: EpisodeEntry) {
@@ -189,7 +208,7 @@
       seasonTitle = '';
       seasonAirDate = '';
       seasonNumber = num + 1;
-      if (!episodeSeasonId) episodeSeasonId = id;
+      if (!selectedEpisodeSeasonId) selectedEpisodeSeasonId = id;
     });
   }
 
@@ -334,7 +353,7 @@
                         checked={watched}
                         disabled={actionBusy}
                         aria-label={`Mark ${episode.title} watched`}
-                        onchange={() => handleToggleEpisode(episode)}
+                        onchange={(e) => handleToggleEpisode(episode, e.currentTarget, watched)}
                       />
                       <button
                         type="button"
@@ -434,7 +453,11 @@
     <div class="grid gap-3 mt-3 pt-3 border-t border-[var(--line)]">
       <div class="grid grid-cols-2 gap-2">
         <label>
-          Season<select bind:value={episodeSeasonId} disabled={actionBusy}>
+          Season<select
+            value={episodeSeasonId}
+            disabled={actionBusy}
+            onchange={(e) => (selectedEpisodeSeasonId = e.currentTarget.value)}
+          >
             {#each seasons as season (season.id)}
               <option value={season.id}>{season.title}</option>
             {/each}

@@ -386,6 +386,25 @@ export function changeStatus(
   target.status = status as LegacyStatus;
 }
 
+export function markEpisodeWatched(item: TrackableEntry, currentDay = today()): void {
+  changeStatus(item, 'completed', currentDay);
+}
+
+export function markEpisodeUnwatched(item: TrackableEntry): void {
+  item.tracking.status = 'backlog';
+  item.tracking.progress = initialProgress(item.entry.format);
+}
+
+export function watchEpisodeAgain(item: TrackableEntry, currentDay = today()): void {
+  if (item.tracking.status !== 'completed') {
+    changeStatus(item, 'completed', currentDay);
+    return;
+  }
+  const bound = progressBound(item.entry);
+  if (bound !== null) item.tracking.progress = progressAt(item.entry.format, bound);
+  item.tracking.history.push({ started: null, finished: currentDay });
+}
+
 export function today() {
   const date = new Date();
   return new Date(+date - date.getTimezoneOffset() * 60000).toISOString().slice(0, 10);

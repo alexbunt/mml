@@ -17,6 +17,9 @@ import {
   statusLabels,
   progressEquals,
   groupLibrary,
+  markEpisodeUnwatched,
+  markEpisodeWatched,
+  watchEpisodeAgain,
   type LibraryEntry,
   type Progress,
   type TrackingStatus
@@ -24,14 +27,12 @@ import {
 import { movieSchema } from '../src/lib/movie';
 import { film } from '../src/lib/server/tmdb';
 import {
+  hasTmdbEpisodes,
   isReleased,
-  markEpisodeUnwatched,
-  markEpisodeWatched,
+  isTmdbSeason,
   releasedSeasonEpisodes,
-  sortEpisodes,
-  sortSeasons,
-  tmdbSeriesId,
-  watchEpisodeAgain
+  sortParts,
+  tmdbSeriesId
 } from '../src/lib/tv';
 
 const create = (position = 1) =>
@@ -767,7 +768,14 @@ test('TV release filtering and canonical season/episode sorting skip upcoming ep
     title: 'Season 2',
     metadata: { parentId: anime.id, number: 2 }
   };
-  expect(sortSeasons([s2, season]).map((s) => s.metadata.number)).toEqual([1, 2]);
+  expect(sortParts([s2, season]).map((s) => s.metadata.number)).toEqual([1, 2]);
+  expect(isTmdbSeason(season)).toBe(false);
+  expect(
+    isTmdbSeason({
+      ...season,
+      references: [{ provider: 'tmdb', mediaType: 'tv-season', externalId: '2001' }]
+    })
+  ).toBe(true);
 
   const ep1 = {
     ...episode,
@@ -794,7 +802,14 @@ test('TV release filtering and canonical season/episode sorting skip upcoming ep
     metadata: { parentId: season.id, number: 4, runtime: 24, airDate: '2026-04-20' }
   };
 
-  expect(sortEpisodes([ep4, ep2, ep3, ep1]).map((e) => e.metadata.number)).toEqual([1, 2, 3, 4]);
+  expect(sortParts([ep4, ep2, ep3, ep1]).map((e) => e.metadata.number)).toEqual([1, 2, 3, 4]);
+  expect(hasTmdbEpisodes([ep1])).toBe(false);
+  expect(
+    hasTmdbEpisodes([
+      ep1,
+      { ...ep2, references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: '3002' }] }
+    ])
+  ).toBe(true);
   expect(releasedSeasonEpisodes([ep4, ep2, ep3, ep1], '2026-04-10').map((e) => e.metadata.number)).toEqual([
     1, 2, 3
   ]);

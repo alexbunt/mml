@@ -2,7 +2,14 @@ import type { RequestHandler } from '@sveltejs/kit';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { partId, type CatalogEntry } from '#lib/catalog.ts';
-import { sortEpisodes, tmdbSeriesId, type EpisodeEntry, type SeasonEntry } from '#lib/tv.ts';
+import {
+  hasTmdbEpisodes,
+  isTmdbSeason,
+  sortParts,
+  tmdbSeriesId,
+  type EpisodeEntry,
+  type SeasonEntry
+} from '#lib/tv.ts';
 import { catalogEntryColumns, importTmdbTvSeason } from '#lib/server/catalog.ts';
 import { db } from '#lib/server/db.ts';
 import { catalog } from '#lib/server/movie-schema.ts';
@@ -48,8 +55,11 @@ export const POST: RequestHandler = async ({ params }) => {
   if (!season || season.format !== 'season' || season.metadata.parentId !== series.id) {
     return Response.json({ message: 'Season not found.' }, { status: 404 });
   }
+  if (!isTmdbSeason(season)) {
+    return Response.json({ message: 'Season is not linked to TMDB.' }, { status: 400 });
+  }
 
-  const existingEpisodes = sortEpisodes(
+  const existingEpisodes = sortParts(
     (await db
       .select(catalogEntryColumns)
       .from(catalog)
@@ -57,11 +67,7 @@ export const POST: RequestHandler = async ({ params }) => {
         and(eq(catalog.parentId, seasonId), eq(catalog.format, 'episode'))
       )) as EpisodeEntry[]
   );
-  if (
-    existingEpisodes.some((ep) =>
-      ep.references.some((ref) => ref.provider === 'tmdb' && ref.mediaType === 'tv-episode')
-    )
-  ) {
+  if (hasTmdbEpisodes(existingEpisodes)) {
     return Response.json({ season: season as SeasonEntry, episodes: existingEpisodes });
   }
 

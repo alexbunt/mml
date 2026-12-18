@@ -2600,4 +2600,182 @@ describe('Library sync engine & offline store', () => {
       version: 2
     });
   });
+
+  it('skips TMDB fetch for manual seasons, fetches TMDB seasons with only manual episodes, and preserves server queueOrder on non-queued saveEntryTracking', async () => {
+    const owner = `tv-edge-${crypto.randomUUID()}`;
+    const seriesId = crypto.randomUUID();
+    const tmdbSeasonId = await partId(seriesId, 'season', 1);
+    const manualSeasonId = await partId(seriesId, 'season', 2);
+    const manualEp1Id = await partId(tmdbSeasonId, 'episode', 1);
+    const tmdbEp2Id = await partId(tmdbSeasonId, 'episode', 2);
+    const manualSeasonEpId = await partId(manualSeasonId, 'episode', 1);
+
+    const seriesEntry: CatalogEntry = {
+      id: seriesId,
+      format: 'series',
+      title: 'Andor',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv', externalId: '83867' }],
+      metadata: { seriesStatus: 'ongoing' }
+    };
+    const tmdbSeason: CatalogEntry = {
+      id: tmdbSeasonId,
+      format: 'season',
+      title: 'Season 1',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-season', externalId: '4001' }],
+      metadata: { parentId: seriesId, number: 1, airDate: '2022-09-21', episodeCount: 2 }
+    };
+    const manualSeason: CatalogEntry = {
+      id: manualSeasonId,
+      format: 'season',
+      title: 'Bonus Season',
+      year: 2026,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { parentId: seriesId, number: 2, airDate: '2026-01-01' }
+    };
+    const manualEp1: CatalogEntry = {
+      id: manualEp1Id,
+      format: 'episode',
+      title: 'Manual Ep 1',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { parentId: tmdbSeasonId, number: 1, runtime: 40, airDate: '2022-09-21' }
+    };
+    const tmdbEp1: CatalogEntry = {
+      ...manualEp1,
+      title: 'Kassa',
+      references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: '5001' }]
+    };
+    const tmdbEp2: CatalogEntry = {
+      id: tmdbEp2Id,
+      format: 'episode',
+      title: 'That Would Be Me',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: '5002' }],
+      metadata: { parentId: tmdbSeasonId, number: 2, runtime: 38, airDate: '2022-09-21' }
+    };
+    const manualSeasonEp: CatalogEntry = {
+      id: manualSeasonEpId,
+      format: 'episode',
+      title: 'Manual Bonus',
+      year: 2026,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { parentId: manualSeasonId, number: 1, runtime: 30, airDate: '2026-01-01' }
+    };
+
+    const serverCatalog = new Map<string, CatalogEntry>([
+      [seriesId, seriesEntry],
+      [tmdbSeasonId, tmdbSeason],
+      [manualSeasonId, manualSeason],
+      [manualEp1Id, manualEp1],
+      [manualSeasonEpId, manualSeasonEp]
+    ]);
+    // Server already has manualSeason tracked & queued at queueOrder 777 on another device.
+    const serverTracking = new Map<string, LibraryEntry>([
+      [
+        manualSeasonId,
+        {
+          entry: manualSeason,
+          tracking: {
+            ...newTracking(manualSeason, 777),
+            status: 'queued',
+            version: 2
+          }
+        }
+      ]
+    ]);
+    const fetchedSeasons: number[] = [];
+
+    fetchSpy.mockImplementation(async (input, init) => {
+      const path = String(input);
+      const match = path.match(/^\/api\/catalog\/tv\/[^/]+\/seasons\/(\d+)$/);
+      if (match && init?.method === 'POST') {
+        const num = Number(match[1]);
+        fetchedSeasons.push(num);
+        if (num === 1) {
+          serverCatalog.set(manualEp1Id, tmdbEp1);
+          serverCatalog.set(tmdbEp2Id, tmdbEp2);
+          return Response.json({ season: tmdbSeason, episodes: [tmdbEp1, tmdbEp2] });
+        }
+        return Response.json({ message: 'Should not fetch manual season' }, { status: 502 });
+      }
+      if (path === '/api/catalog' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as { entry: CatalogEntry; track: boolean };
+        const entry = serverCatalog.get(body.entry.id) ?? body.entry;
+        serverCatalog.set(entry.id, entry);
+        let tracked = serverTracking.get(entry.id) ?? null;
+        if (body.track && !tracked) {
+          tracked = { entry, tracking: { ...newTracking(entry, Date.now()), version: 1 } };
+          serverTracking.set(entry.id, tracked);
+        }
+        return Response.json({ entry, library: body.track ? tracked : null });
+      }
+      if (path === '/api/tracking' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as Tracking;
+        const current = serverTracking.get(body.entryId)!;
+        const updated: LibraryEntry = {
+          entry: current.entry,
+          tracking: { ...body, version: body.version + 1 }
+        };
+        serverTracking.set(body.entryId, updated);
+        return Response.json(updated);
+      }
+      // Do not return manualSeason in initial pull to simulate offline edit before pull saw it.
+      if (path === '/api/tracking') return Response.json([]);
+      if (path === '/api/catalog') return Response.json([...serverCatalog.values()]);
+      throw new Error(`Unexpected fetch: ${path}`);
+    });
+
+    const { lib } = createLibrary(owner);
+    await vi.waitFor(() => expect(lib.catalog).toHaveLength(5));
+
+    // Manual season on TMDB series marks its local episode without calling TMDB.
+    expect(await lib.markSeasonWatched(seriesId, manualSeasonId, '2026-04-10')).toBe(1);
+    expect(fetchedSeasons).toEqual([]);
+
+    // TMDB season with only a manual episode STILL lazily fetches TMDB episodes and marks both.
+    expect(await lib.markSeasonWatched(seriesId, tmdbSeasonId, '2026-04-10')).toBe(2);
+    expect(fetchedSeasons).toEqual([1]);
+    await vi.waitFor(() => {
+      expect(serverTracking.get(manualEp1Id)?.tracking.status).toBe('completed');
+      expect(serverTracking.get(tmdbEp2Id)?.tracking.status).toBe('completed');
+      expect(lib.syncing).toBe(false);
+    });
+
+    // Saving only rating/notes on untracked manualSeason offline must NOT clobber server queueOrder (777).
+    setOnline(false);
+    const seasonDraft = newTracking(manualSeason, 999999);
+    seasonDraft.rating = 8.5;
+    seasonDraft.notes = 'Solid';
+    await lib.saveEntryTracking(manualSeason, seasonDraft);
+
+    setOnline(true);
+    await lib.sync();
+
+    expect(serverTracking.get(manualSeasonId)?.tracking).toMatchObject({
+      rating: 8.5,
+      notes: 'Solid',
+      queueOrder: 777,
+      version: 3
+    });
+  });
 });

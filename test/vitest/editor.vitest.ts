@@ -1034,4 +1034,111 @@ describe('Editor.svelte', () => {
       progress: { format: 'season', percentage: 0 }
     });
   });
+
+  it('preserves manual history edits across status changes, rolls back season progress, and restores failed checkboxes', async () => {
+    const seriesId = crypto.randomUUID();
+    const season1Id = await partId(seriesId, 'season', 1);
+    const manualSeasonId = await partId(seriesId, 'season', 2);
+    const ep1Id = await partId(season1Id, 'episode', 1);
+
+    const series: CatalogEntry = {
+      id: seriesId,
+      format: 'series',
+      title: 'Severance',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv', externalId: '95396' }],
+      metadata: { seriesStatus: 'ongoing' }
+    };
+    const season1: CatalogEntry = {
+      id: season1Id,
+      format: 'season',
+      title: 'Season 1',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-season', externalId: '2001' }],
+      metadata: { parentId: seriesId, number: 1 }
+    };
+    const manualSeason: CatalogEntry = {
+      id: manualSeasonId,
+      format: 'season',
+      title: 'Manual Season',
+      year: 2026,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { parentId: seriesId, number: 2 }
+    };
+    const manualEp1: CatalogEntry = {
+      id: ep1Id,
+      format: 'episode',
+      title: 'Manual Ep 1',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { parentId: season1Id, number: 1, runtime: 50, airDate: '2022-02-18' }
+    };
+
+    const { library, loadSeasonEpisodes, toggleEpisodeWatched, saveEntryTracking } = makeLibrary({
+      catalog: [series, season1, manualSeason, manualEp1],
+      items: [trackEntry(series, 1024)]
+    });
+    toggleEpisodeWatched.mockRejectedValueOnce(new Error('Resolve the sync conflict before editing this entry.'));
+
+    render(Editor, { library, initial: trackEntry(series, 1024), close: vi.fn() });
+
+    // Expanding manual season on a TMDB series does NOT hit TMDB.
+    await fireEvent.click(screen.getByRole('button', { name: /^Manual Season/ }));
+    expect(loadSeasonEpisodes).not.toHaveBeenCalled();
+
+    // Expanding TMDB season with only a manual episode DOES lazily fetch TMDB.
+    await fireEvent.click(screen.getByRole('button', { name: /^Season 1/ }));
+    await vi.waitFor(() => expect(loadSeasonEpisodes).toHaveBeenCalledExactlyOnceWith(seriesId, 1));
+
+    // Failed checkbox toggle reverts the DOM checkbox back to unchecked.
+    const checkbox = screen.getByRole('checkbox', { name: /Manual Ep 1/ }) as HTMLInputElement;
+    expect(checkbox.checked).toBe(false);
+    await fireEvent.click(checkbox);
+    await vi.waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    expect(checkbox.checked).toBe(false);
+
+    // Unsaved series notes survive drilling into Season 1 and returning.
+    await fireEvent.input(screen.getByLabelText('Private notes'), { target: { value: 'Series draft' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit Season 1' }));
+
+    // Season progress reverts from 100 when switching Completed -> Backlog.
+    const progressPct = screen.getByLabelText('Progress (%)') as HTMLInputElement;
+    await fireEvent.input(progressPct, { target: { value: '40' } });
+    await fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'completed' } });
+    expect(progressPct.value).toBe('100');
+    await fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'backlog' } });
+    expect(progressPct.value).toBe('40');
+
+    // Manual history edits survive subsequent status changes and details stays open on 2nd viewing.
+    await fireEvent.click(screen.getByRole('button', { name: 'Add viewing' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add viewing' }));
+    const detailsEl = screen.getByText('Viewing history (2)').closest('details')!;
+    expect(detailsEl.open).toBe(true);
+    await fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'queued' } });
+    expect(screen.getByText('Viewing history (2)')).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await vi.waitFor(() => expect(saveEntryTracking).toHaveBeenCalledTimes(1));
+    expect(saveEntryTracking.mock.calls[0][1].history).toHaveLength(2);
+
+    // Returning to series keeps unsaved series notes and keeps Season 1 expanded.
+    expect((await screen.findByLabelText('Private notes') as HTMLTextAreaElement).value).toBe(
+      'Series draft'
+    );
+    expect(screen.getByRole('button', { name: /^Season 1/ }).getAttribute('aria-expanded')).toBe(
+      'true'
+    );
+  });
 });

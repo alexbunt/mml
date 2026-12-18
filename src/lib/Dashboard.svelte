@@ -26,7 +26,7 @@
   } from '@lucide/svelte';
   import { authClient, loginProvider, type Session } from './auth-client';
   import type { CatalogEntry } from './catalog';
-  import type { EpisodeEntry, SeasonEntry, SeriesEntry } from './tv';
+  import type { SeriesEntry } from './tv';
   import { Library, type PendingRow } from './library.svelte';
   import Administrators from './Administrators.svelte';
   import Editor from './Editor.svelte';
@@ -57,7 +57,7 @@
   let filters = $state(false);
   let grid = $state(true);
   let editing = $state.raw<LibraryEntry | null | undefined>();
-  let editingUntracked = $state.raw<SeriesEntry | SeasonEntry | EpisodeEntry | null>(null);
+  let editingUntracked = $state.raw<SeriesEntry | null>(null);
   let account: HTMLDialogElement;
   let closeAccount: HTMLButtonElement;
   let message = $state('');
@@ -130,7 +130,9 @@
     );
   }
   function openSeriesGroup(root: SeriesEntry, items: readonly LibraryEntry[]) {
-    const trackedSeries = items.find((item) => item.entry.id === root.id) ?? library.itemFor(root.id);
+    const trackedSeries =
+      items.find((item) => library.canonicalIdOf(item.entry.id) === root.id) ??
+      library.itemFor(root.id);
     if (trackedSeries) {
       editingUntracked = null;
       editing = trackedSeries;
@@ -552,13 +554,14 @@
       {:else if tab === 'Library'}
         {#each groups as { root, items } (root.id)}
           {#if root.format === 'series' && !seriesWithNonTvParts.has(root.id)}
-            {@const seriesItem = items.find((item) => item.entry.id === root.id)}
+            {@const seriesItem = items.find(
+              (item) => library.canonicalIdOf(item.entry.id) === root.id
+            )}
             {#if seriesItem}
               {@render itemCard(seriesItem)}
             {:else}
               <button
-                class:row={!grid}
-                class:card={grid}
+                class={grid ? 'card' : 'row'}
                 onclick={() => openSeriesGroup(root, items)}
               >
                 {@render poster(root)}
