@@ -396,7 +396,10 @@ describe('server search handlers & TMDB error handling', () => {
         title: 'Severance',
         metadata: { seriesStatus: 'ongoing' }
       },
-      seasons: [{ number: 1, title: 'Season 1', episodeCount: 9 }]
+      seasons: [
+        { number: 0, title: 'Specials', episodeCount: 2 },
+        { number: 1, title: 'Season 1', episodeCount: 9 }
+      ]
     });
   });
 

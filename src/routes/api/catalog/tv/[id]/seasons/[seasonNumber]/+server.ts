@@ -15,14 +15,14 @@ import { catalog } from '#lib/server/movie-schema.ts';
 import { loadAndImportTmdbSeason } from '#lib/server/tmdb-season-handler.ts';
 
 const uuidSchema = z.uuid().toLowerCase();
-const positiveIntParam = /^[1-9]\d*$/;
+const seasonNumberParam = /^(0|[1-9]\d*)$/;
 
 export const POST: RequestHandler = async ({ params }) => {
   const idParsed = uuidSchema.safeParse(params.id);
   if (!idParsed.success) {
     return Response.json({ message: 'Invalid series ID.' }, { status: 400 });
   }
-  if (!params.seasonNumber || !positiveIntParam.test(params.seasonNumber)) {
+  if (!params.seasonNumber || !seasonNumberParam.test(params.seasonNumber)) {
     return Response.json({ message: 'Invalid season number.' }, { status: 400 });
   }
   const seasonNumber = Number(params.seasonNumber);

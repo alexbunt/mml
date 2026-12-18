@@ -99,7 +99,7 @@ test('multiSearch keeps movies and TV series while ignoring people and other med
   });
 });
 
-test('tvSeriesDetail parses series status and non-zero seasons while omitting Season 0 Specials', () => {
+test('tvSeriesDetail parses series status and includes Season 0 Specials', () => {
   const detail = tvSeriesDetail.parse({
     id: 95396,
     name: 'Severance',
@@ -150,6 +150,16 @@ test('tvSeriesDetail parses series status and non-zero seasons while omitting Se
   });
 
   expect(detail.seasons).toEqual([
+    {
+      number: 0,
+      title: 'Specials',
+      year: 2022,
+      overview: 'Behind the scenes',
+      poster: 'https://image.tmdb.org/t/p/w500/specials.jpg',
+      airDate: '2022-02-01',
+      episodeCount: 3,
+      references: [{ provider: 'tmdb', mediaType: 'tv-season', externalId: '1000' }]
+    },
     {
       number: 1,
       title: 'Season 1',
@@ -290,10 +300,10 @@ test('reconcileTmdbSeason converges by deterministic partId and refuses to move 
   });
 });
 
-test('tvSeasonDetail parses episodes with airDate, runtime, still poster, and TMDB references', () => {
+test('tvSeasonDetail parses Specials episodes with airDate, runtime, still poster, and TMDB references', () => {
   const parsed = tvSeasonDetail.parse({
-    id: 2001,
-    season_number: 1,
+    id: 2000,
+    season_number: 0,
     episodes: [
       {
         id: 3002,
@@ -331,8 +341,8 @@ test('tvSeasonDetail parses episodes with airDate, runtime, still poster, and TM
   });
 
   expect(parsed).toEqual({
-    seasonId: 2001,
-    seasonNumber: 1,
+    seasonId: 2000,
+    seasonNumber: 0,
     episodes: [
       {
         number: 1,

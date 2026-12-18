@@ -5,7 +5,7 @@
 <h1 align="center">mml — My Media List</h1>
 
 <p align="center">
-  An offline-first, self-hosted movie tracker for managing your library, watch queue, ratings, and viewing history.
+  An offline-first, self-hosted tracker for movies and TV, with a personal library, watch queue, ratings, and viewing history.
 </p>
 
 <p align="center">
@@ -33,18 +33,18 @@
 
 ## Features
 
-- **Offline-first PWA & sync**: Local per-user IndexedDB storage (`Dexie`) and an app-shell Service Worker let you browse, add, edit, reorder, and delete movies offline. Changes sync automatically on reconnect with idempotent retries, ETag conditional fetches, soft-deletes, cross-tab locking (`navigator.locks`), and interactive conflict resolution (_Keep local_ vs. _Use server_).
-- **Complete movie tracking**: Track movies across `Backlog`, `Queued`, `Watching` (with runtime progress bars and a _Continue watching_ shelf), `On hold`, `Dropped`, and `Watched`. Record half-step ratings (`1.0`–`10.0`), favourites, custom tags, private notes, and multi-viewing rewatch history with start/finish dates.
-- **Ordered watch queue**: Reorder queued movies up and down with midpoint queue ordering that syncs cleanly across devices.
-- **Shared movie catalog**: Find and add movies already on your instance to your library, import titles and metadata using optional TMDB search, or add movies manually. Each account tracks its own library.
+- **Offline-first PWA & sync**: Local per-user IndexedDB storage (`Dexie`) and an app-shell Service Worker let you browse, add, edit, reorder, and delete entries offline. Changes sync automatically on reconnect with idempotent retries, ETag conditional fetches, soft-deletes, cross-tab locking (`navigator.locks`), and interactive conflict resolution (_Keep local_ vs. _Use server_).
+- **Movie and TV tracking**: Track titles across `Backlog`, `Queued`, `Watching` (with runtime progress bars and a _Continue watching_ shelf), `On hold`, `Dropped`, and `Watched`. Record half-step ratings (`1.0`–`10.0`), favourites, custom tags, private notes, and repeat viewings with start/finish dates. Browse TV seasons, track individual episodes, and see what to watch next.
+- **Ordered watch queue**: Reorder queued titles; your saved order is available on other devices.
+- **Shared media catalog**: Find titles already on your instance, import titles using optional TMDB search, or add titles manually. Each account tracks its own library.
 - **Flexible self-hosted auth**: Powered by Better Auth with email/password login, GitHub OAuth, and generic OpenID Connect (OIDC), registration controls, explicit account linking, encrypted OAuth tokens, and strict `X-MML-User` tenant isolation.
 - **Data portability**: Export your full library to JSON (`mml-library.json`) in one click.
 
 ## Using the catalog
 
-Open **Add movie** to search the shared catalog. **Add to library** adds an existing entry to **My library**; it starts in Backlog. For a new movie, use TMDB search or **Add manually**. **Add to catalog** shares the entry without tracking it; **Add to library** does both. Your status, ratings, tags, notes, and viewing history stay private.
+Open **Add media** to search the shared catalog. **Add to library** adds an existing entry to **My library**; it starts in Backlog. For new titles, use TMDB search or **Add manually**. **Add to catalog** shares the entry without tracking it; **Add to library** does both. Importing a TMDB show adds every season and its episodes, including specials, to the shared catalog even if nobody tracks the show. Your status, ratings, tags, notes, and viewing history stay private.
 
-Offline, you can search and add entries to your library from the catalog already synced to your device, add movies manually, and edit your library. Pending changes sync on reconnect. TMDB search and administrator management require a connection.
+Offline, you can search and add entries to your library from the catalog already synced to your device, add titles manually, and edit your library. Pending changes sync on reconnect. TMDB search and administrator management require a connection.
 
 ## Quick Start
 
@@ -126,7 +126,7 @@ bun run start
 | `AUTH_REGISTRATION_ENABLED`                             | No         | `true`  | Allow new user sign-ups (applies to password and OAuth providers).                                  |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET`             | No         | —       | Enable GitHub sign-in. Callback URL: `<origin>/api/auth/callback/github`.                           |
 | `OIDC_ISSUER` / `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | No         | —       | Enable generic OIDC sign-in. Callback URL: `<origin>/api/auth/callback/oidc`.                       |
-| `TMDB_TOKEN`                                            | No         | —       | TMDB API v4 read access token. When unset, manual movie entry still works normally.                 |
+| `TMDB_TOKEN`                                            | No         | —       | TMDB API v4 read access token. When unset, manual entry still works normally.                       |
 
 > At least one sign-in method (`AUTH_PASSWORD_ENABLED=true`, GitHub, or OIDC) must be enabled.
 

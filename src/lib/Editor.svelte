@@ -224,6 +224,7 @@
     return `${stars} ${stars === 1 ? 'star' : 'stars'}`;
   }
   let saveStatus = $state('');
+  let saveError = $state('');
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   let saving: Promise<boolean> | undefined;
 
@@ -578,7 +579,10 @@
     const tracking = draftTracking();
     const baseline = sourceItem?.tracking;
     clearTimeout(saveTimer);
-    if (!tracking || !baseline || JSON.stringify(tracking) === JSON.stringify(baseline)) return;
+    if (!tracking || !baseline || JSON.stringify(tracking) === JSON.stringify(baseline)) {
+      saveError = '';
+      return;
+    }
     saveStatus = '';
     saveTimer = setTimeout(() => void flushChanges(), 250);
     return () => clearTimeout(saveTimer);
@@ -623,7 +627,6 @@
         item.tracking = structuredClone(saved);
         sourceItem = $state.snapshot(item);
         isUntracked = false;
-        tags = saved.tags.join(', ');
         originalStatus = saved.status;
         originalHistory = structuredClone(saved.history);
         originalProgress = progressValueOf(item) ?? 0;
@@ -632,7 +635,7 @@
         saveStatus = 'Changes saved';
         return true;
       } catch (error) {
-        message = error instanceof Error ? error.message : 'Could not save changes.';
+        saveError = (error instanceof Error && error.message) || 'Could not save changes.';
         saveStatus = '';
         return false;
       } finally {
@@ -646,6 +649,11 @@
 
   async function requestClose() {
     if (!busy && (await flushChanges())) close();
+  }
+
+  function discardAndClose() {
+    clearTimeout(saveTimer);
+    close();
   }
 
   async function remove() {
@@ -1252,6 +1260,17 @@
     </form>
   {/if}
   {#if message}<p role="alert" class="mt-3">{message}</p>{/if}
+  {#if saveError}
+    <p role="alert" class="mt-3">{saveError}</p>
+    <div class="line mt-3">
+      <button type="button" class="secondary" disabled={busy} onclick={() => void flushChanges()}>
+        Retry save
+      </button>
+      <button type="button" class="danger" disabled={busy} onclick={discardAndClose}>
+        Discard changes and close
+      </button>
+    </div>
+  {/if}
 </dialog>
 
 <style>

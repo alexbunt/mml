@@ -1,5 +1,5 @@
 import type { RequestHandler } from '@sveltejs/kit';
-import { and, asc, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { withAdministrator, type AdminTransaction } from '#lib/server/admin.ts';
 import {
@@ -205,11 +205,19 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         break;
       }
       case 'cancel_job': {
-        const deleted = await tx
+        const [deleted] = await tx
           .delete(fetchJobs)
-          .where(eq(fetchJobs.id, input.id))
+          .where(and(eq(fetchJobs.id, input.id), ne(fetchJobs.status, 'running')))
           .returning({ id: fetchJobs.id });
-        if (!deleted.length) return Response.json({ message: 'Job not found.' }, { status: 404 });
+        if (!deleted) {
+          const [job] = await tx
+            .select({ id: fetchJobs.id })
+            .from(fetchJobs)
+            .where(eq(fetchJobs.id, input.id));
+          return job
+            ? Response.json({ message: 'Running jobs cannot be cancelled.' }, { status: 409 })
+            : Response.json({ message: 'Job not found.' }, { status: 404 });
+        }
         break;
       }
       case 'retry_failed': {
@@ -251,6 +259,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
   });
 
   if (response.ok) {
+    if (input.action === 'resume_provider') upstreamLimiter.clearCooldown(input.provider);
     if (kickProvider) kickFetchQueue(kickProvider);
     else if (shouldKickAll) kickFetchQueue();
   }

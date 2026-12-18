@@ -11,4 +11,5 @@
 
 - Explicit parent statuses (`on-hold`, `dropped`, `completed`) always take precedence over derived roll-up in **Library** views and filters. Otherwise, watched or in-progress child parts derive an **In progress** or **Caught up** display state without mutating the parent’s stored **Tracking**.
 - Watching every released episode of an ongoing series derives **Caught up** and never completes the series; watching every episode of an ended series offers an explicit user action to mark the series completed.
-- Because seasons’ episodes are loaded lazily, roll-up never treats a series as **Caught up** while a released season’s episodes remain unfetched.
+- Import and refresh populate episodes for every season in the shared **Catalog** (see **ADR 0003**). Roll-up does not depend on opening a season and never shows **Caught up** if known released regular-season metadata is incomplete.
+- Season 0 (Specials) is cataloged but excluded from default series counts, completion, and next-unwatched suggestions.

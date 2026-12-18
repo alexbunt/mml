@@ -43,7 +43,7 @@ type TokenBucket = {
 type Waiter = {
   lane: RequestLane;
   endpoint: string;
-  resolve: () => void;
+  resolve: (lane: RequestLane) => void;
   reject: (err: unknown) => void;
   cleanup?: () => void;
 };
@@ -313,7 +313,7 @@ export class UpstreamLimiter {
         state.waiters.splice(i, 1);
         waiter.cleanup?.();
         this.claimSlot(state, waiter.lane, waiter.endpoint, nowMs);
-        waiter.resolve();
+        waiter.resolve(waiter.lane);
         continue;
       }
       if (check.waitMs !== null) {
@@ -326,7 +326,7 @@ export class UpstreamLimiter {
       state.timer = setTimeout(() => {
         state.timer = undefined;
         this.pump(provider);
-      }, Math.max(1, soonestWait));
+      }, Math.min(2_147_483_647, Math.max(1, soonestWait)));
       state.timer.unref?.();
     }
   }
@@ -336,11 +336,11 @@ export class UpstreamLimiter {
     endpoint: string,
     lane: RequestLane,
     fn: () => Promise<T>,
-    options?: { signal?: AbortSignal }
+    options?: { signal?: AbortSignal; promote?: AbortSignal }
   ): Promise<T> {
-    if (options?.signal?.aborted) {
-      throw options.signal.reason ?? new DOMException('Aborted', 'AbortError');
-    }
+    const { signal, promote } = options ?? {};
+    signal?.throwIfAborted();
+    if (promote?.aborted) lane = 'interactive';
 
     const state = this.getState(provider);
     const nowMs = this.now();
@@ -350,31 +350,40 @@ export class UpstreamLimiter {
     if (immediate.ok) {
       this.claimSlot(state, lane, endpoint, nowMs);
     } else {
-      await new Promise<void>((resolve, reject) => {
-        const waiter: Waiter = { lane, endpoint, resolve, reject };
-        const signal = options?.signal;
-        if (signal) {
-          const onAbort = () => {
-            const idx = state.waiters.indexOf(waiter);
-            if (idx >= 0) state.waiters.splice(idx, 1);
-            reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
-            this.pump(provider);
-          };
-          signal.addEventListener('abort', onAbort, { once: true });
-          waiter.cleanup = () => signal.removeEventListener('abort', onAbort);
-        }
-        if (lane === 'interactive') {
-          const firstBg = state.waiters.findIndex((w) => w.lane === 'background');
-          if (firstBg === -1) state.waiters.push(waiter);
-          else state.waiters.splice(firstBg, 0, waiter);
-        } else {
-          state.waiters.push(waiter);
-        }
+      const { promise, resolve, reject } = Promise.withResolvers<RequestLane>();
+      const waiter: Waiter = { lane, endpoint, resolve, reject };
+      const enqueue = () => {
+        const firstBg = waiter.lane === 'interactive'
+          ? state.waiters.findIndex((w) => w.lane === 'background')
+          : -1;
+        if (firstBg === -1) state.waiters.push(waiter);
+        else state.waiters.splice(firstBg, 0, waiter);
+      };
+      const onAbort = () => {
+        state.waiters.splice(state.waiters.indexOf(waiter), 1);
+        waiter.cleanup?.();
+        reject(signal?.reason);
         this.pump(provider);
-      });
+      };
+      const onPromote = () => {
+        state.waiters.splice(state.waiters.indexOf(waiter), 1);
+        waiter.lane = 'interactive';
+        enqueue();
+        this.pump(provider);
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      if (lane === 'background') promote?.addEventListener('abort', onPromote, { once: true });
+      waiter.cleanup = () => {
+        signal?.removeEventListener('abort', onAbort);
+        promote?.removeEventListener('abort', onPromote);
+      };
+      enqueue();
+      this.pump(provider);
+      lane = await promise;
     }
 
     try {
+      signal?.throwIfAborted();
       return await fn();
     } finally {
       this.releaseSlot(provider, lane, endpoint);

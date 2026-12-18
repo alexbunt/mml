@@ -605,7 +605,8 @@ export function reconcileTmdbEpisode(
 export async function importTmdbTvSeason(
   tx: Executor,
   seasonId: string,
-  episodes: readonly TmdbEpisodeDetail[]
+  episodes: readonly TmdbEpisodeDetail[],
+  expectedRevision?: number
 ) {
   const normalizedSeasonId = seasonId.toLowerCase();
   const episodeIds = await Promise.all(
@@ -613,6 +614,20 @@ export async function importTmdbTvSeason(
   );
   const allRefs = episodes.flatMap((episode) => episode.references);
   await lockCatalogClaims(tx, [normalizedSeasonId, ...episodeIds], allRefs);
+
+  if (expectedRevision !== undefined) {
+    const [current] = await tx
+      .select({ revision: catalog.revision })
+      .from(catalog)
+      .where(eq(catalog.id, normalizedSeasonId));
+    if (current && current.revision !== expectedRevision) {
+      return {
+        message: 'Season changed while episodes were loading. Try again.',
+        kind: 'stale',
+        status: 409
+      } as const;
+    }
+  }
 
   const claims = await findCatalogClaims(tx, [normalizedSeasonId, ...episodeIds], allRefs);
   const season = claims.find((claim) => claim.id === normalizedSeasonId);

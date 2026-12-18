@@ -8,8 +8,9 @@ import {
   registerFetchHandler,
   type FetchHandlerResult
 } from './fetch-queue';
-import { catalog, fetchJobs } from './movie-schema';
+import { catalog } from './movie-schema';
 import {
+  TMDB_INTERACTIVE_TIMEOUT_MS,
   tmdbSafe,
   tvSeasonDetail,
   type TmdbFetchResult,
@@ -19,15 +20,11 @@ import type { RequestLane } from './upstream-limiter';
 
 export const TMDB_TV_SEASON_KIND = 'tmdb.tv_season';
 
-export function tmdbSeasonDedupeKey(seasonId: string): string {
-  return `tmdb:tv-season:${seasonId.toLowerCase()}`;
-}
-
 export const tmdbSeasonPayloadSchema = z.strictObject({
   seasonId: z.uuid().toLowerCase(),
   seriesId: z.uuid().toLowerCase(),
   tmdbSeriesId: z.int().positive(),
-  seasonNumber: z.int().positive()
+  seasonNumber: z.int().nonnegative()
 });
 
 export type SeasonImportOutcome =
@@ -35,7 +32,7 @@ export type SeasonImportOutcome =
   | {
       ok: false;
       status: 400 | 404 | 409 | 502 | 503;
-      kind?: 'unconfigured' | 'not_found' | 'rate_limited' | 'upstream' | 'invalid' | 'conflict';
+      kind?: 'unconfigured' | 'not_found' | 'rate_limited' | 'upstream' | 'invalid' | 'conflict' | 'stale';
       retryAfterMs?: number;
       message: string;
     };
@@ -44,7 +41,8 @@ export type SeasonFetcher = (
   tmdbSeriesId: number,
   seasonNumber: number,
   season: SeasonEntry,
-  lane: RequestLane
+  lane: RequestLane,
+  promote?: AbortSignal
 ) => Promise<TmdbFetchResult<TmdbSeasonEpisodesDetail>>;
 
 export function tvSeasonSchemaFor(season: SeasonEntry, seasonNumber: number) {
@@ -60,29 +58,51 @@ export function tvSeasonSchemaFor(season: SeasonEntry, seasonNumber: number) {
   );
 }
 
-const defaultFetchSeason: SeasonFetcher = (tmdbSeriesId, seasonNumber, season, lane) =>
+const defaultFetchSeason: SeasonFetcher = (tmdbSeriesId, seasonNumber, season, lane, promote) =>
   tmdbSafe(`tv/${tmdbSeriesId}/season/${seasonNumber}`, tvSeasonSchemaFor(season, seasonNumber), {
     lane,
-    endpoint: 'tv-season'
+    endpoint: 'tv-season',
+    promote
   });
 
 async function readSeasonState(seasonId: string, database = db) {
   const [seasonRow] = await database
-    .select(catalogEntryColumns)
+    .select({ ...catalogEntryColumns, revision: catalog.revision })
     .from(catalog)
     .where(eq(catalog.id, seasonId));
-  const season = seasonRow as CatalogEntry | undefined;
-  if (!season || season.format !== 'season') return null;
+  if (!seasonRow) return null;
+  const { revision, ...entry } = seasonRow;
+  const season = entry as CatalogEntry;
+  if (season.format !== 'season') return null;
   const episodes = sortParts(
     (await database
       .select(catalogEntryColumns)
       .from(catalog)
       .where(and(eq(catalog.parentId, seasonId), eq(catalog.format, 'episode')))) as EpisodeEntry[]
   );
-  return { season, episodes };
+  return { season, episodes, revision };
 }
 
-const inFlightSeasons = new Map<string, Promise<SeasonImportOutcome>>();
+const inFlightSeasons = new Map<
+  string,
+  { promise: Promise<SeasonImportOutcome>; promote?: AbortController }
+>();
+
+function joinBackgroundSeason(promise: Promise<SeasonImportOutcome>) {
+  const timeout = AbortSignal.timeout(TMDB_INTERACTIVE_TIMEOUT_MS);
+  const { promise: limit, resolve } = Promise.withResolvers<SeasonImportOutcome>();
+  const onTimeout = () =>
+    resolve({
+      ok: false,
+      status: 502,
+      kind: 'upstream',
+      message: 'TMDB did not respond in time. Try again later.'
+    });
+  timeout.addEventListener('abort', onTimeout, { once: true });
+  return Promise.race([promise, limit]).finally(() =>
+    timeout.removeEventListener('abort', onTimeout)
+  );
+}
 
 export function loadAndImportTmdbSeason(
   seasonId: string,
@@ -94,25 +114,30 @@ export function loadAndImportTmdbSeason(
 ): Promise<SeasonImportOutcome> {
   const normalizedId = seasonId.toLowerCase();
   const existing = inFlightSeasons.get(normalizedId);
-  if (existing) return existing;
+  if (existing) {
+    if (lane === 'interactive' && existing.promote) {
+      existing.promote.abort();
+      return joinBackgroundSeason(existing.promise);
+    }
+    return existing.promise;
+  }
 
+  const promote = lane === 'background' ? new AbortController() : undefined;
   const promise = (async (): Promise<SeasonImportOutcome> => {
     try {
       const state = await readSeasonState(normalizedId, database);
       if (!state) return { ok: false, status: 404, kind: 'not_found', message: 'Season not found.' };
       if (seasonEpisodesLoaded(state.season, state.episodes)) {
-        await database
-          .delete(fetchJobs)
-          .where(
-            and(
-              eq(fetchJobs.dedupeKey, tmdbSeasonDedupeKey(normalizedId)),
-              eq(fetchJobs.status, 'queued')
-            )
-          );
         return { ok: true, season: state.season, episodes: state.episodes };
       }
 
-      const fetched = await fetchSeason(externalSeriesId, seasonNumber, state.season, lane);
+      const fetched = await fetchSeason(
+        externalSeriesId,
+        seasonNumber,
+        state.season,
+        lane,
+        promote?.signal
+      );
       if (!fetched.ok) {
         return {
           ok: false,
@@ -124,13 +149,13 @@ export function loadAndImportTmdbSeason(
       }
 
       const saved = await database.transaction((tx) =>
-        importTmdbTvSeason(tx, normalizedId, fetched.data.episodes)
+        importTmdbTvSeason(tx, normalizedId, fetched.data.episodes, state.revision)
       );
       if ('status' in saved && saved.status !== undefined) {
         return {
           ok: false,
           status: saved.status,
-          kind: saved.status === 409 ? 'conflict' : 'not_found',
+          kind: 'kind' in saved ? saved.kind : saved.status === 409 ? 'conflict' : 'not_found',
           message: saved.message ?? 'Could not import season.'
         };
       }
@@ -140,7 +165,7 @@ export function loadAndImportTmdbSeason(
     }
   })();
 
-  inFlightSeasons.set(normalizedId, promise);
+  inFlightSeasons.set(normalizedId, { promise, promote });
   return promise;
 }
 

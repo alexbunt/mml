@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { inArray } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import {
   partId,
   type CatalogEntry,
@@ -13,6 +13,7 @@ import {
   importTmdbTvSeries,
   writeCatalogEntry
 } from '../src/lib/server/catalog';
+import { user } from '../src/lib/server/auth-schema';
 import { db } from '../src/lib/server/db';
 import { fetchJobs, fetchProviders } from '../src/lib/server/movie-schema';
 import {
@@ -25,6 +26,7 @@ import {
   tmdbSeasonPayloadSchema
 } from '../src/lib/server/tmdb-season-handler';
 import { tvSeasonDetail, tvSeriesDetail } from '../src/lib/server/tmdb';
+import { upstreamLimiter } from '../src/lib/server/upstream-limiter';
 import { trackEntry, type LibraryEntry, type Tracking } from '../src/lib/tracking';
 
 const origin = process.env.MML_TEST_ORIGIN ?? 'http://localhost:5173';
@@ -872,7 +874,7 @@ test.skipIf(!integration)(
 );
 
 test.skipIf(!integration)(
-  'TMDB TV series import creates non-zero seasons, converges on re-import, and rejects claimed season conflicts',
+  'TMDB TV series import includes Specials, converges on re-import, and rejects claimed season conflicts',
   async () => {
     const tmdbId = 900000 + Math.floor(Math.random() * 90000);
     const season1TmdbId = tmdbId * 10 + 1;
@@ -914,9 +916,9 @@ test.skipIf(!integration)(
     expect('entry' in first).toBe(true);
     if (!('entry' in first)) throw new Error('expected import success');
     expect(first.entry.metadata).toEqual({ seriesStatus: 'ongoing', refreshedAt: firstRefresh });
-    expect(first.seasons.map((s) => s.metadata.number)).toEqual([1, 2]);
-    expect(first.seasons[0].id).toBe(await partId(first.entry.id, 'season', 1));
-    expect(first.seasons[0].metadata).toMatchObject({ airDate: '2022-02-18', episodeCount: 9 });
+    expect(first.seasons.map((s) => s.metadata.number)).toEqual([0, 1, 2]);
+    expect(first.seasons[0].id).toBe(await partId(first.entry.id, 'season', 0));
+    expect(first.seasons[1].metadata).toMatchObject({ airDate: '2022-02-18', episodeCount: 9 });
 
     // Re-importing converges on the same series and season UUIDs and updates status/refreshedAt.
     const secondRefresh = '2026-04-02T10:00:00.000Z';
@@ -928,6 +930,13 @@ test.skipIf(!integration)(
       poster_path: null,
       status: 'Ended',
       seasons: [
+        {
+          id: tmdbId * 10,
+          season_number: 0,
+          name: 'Specials',
+          air_date: '2022-02-01',
+          episode_count: 2
+        },
         {
           id: season1TmdbId,
           season_number: 1,
@@ -1133,7 +1142,7 @@ test.skipIf(!integration)(
 );
 
 test.skipIf(!integration)(
-  'lazy season endpoint serves persisted episodes and episode tracking enforces optimistic locking and runtime bounds',
+  'season endpoint serves persisted episodes and episode tracking enforces optimistic locking and runtime bounds',
   async () => {
     const account = await registerUser();
     const baseId = 700_000 + Math.floor(Math.random() * 100_000);
@@ -1146,6 +1155,11 @@ test.skipIf(!integration)(
           first_air_date: '2023-05-05',
           status: 'Returning Series',
           seasons: [
+            {
+              id: baseId + 3,
+              season_number: 0,
+              name: 'Specials'
+            },
             {
               id: baseId + 1,
               season_number: 1,
@@ -1163,7 +1177,7 @@ test.skipIf(!integration)(
       )
     );
     if (!('entry' in seriesImport)) throw new Error('expected series import');
-    const season1 = seriesImport.seasons[0];
+    const [specials, season1] = seriesImport.seasons;
     const seasonImport = await db.transaction((tx) =>
       importTmdbTvSeason(tx, season1.id, [
         {
@@ -1193,19 +1207,18 @@ test.skipIf(!integration)(
     expect(seasonData.episodes).toEqual([episode1]);
     expect(seasonData.season.metadata).toMatchObject({ loadedEpisodeNumbers: [1] });
 
-    const season2 = seriesImport.seasons[1];
-    await db.transaction((tx) => importTmdbTvSeason(tx, season2.id, []));
-    const empty = await fetch(`${origin}/api/catalog/tv/${seriesImport.entry.id}/seasons/2`, {
+    await db.transaction((tx) => importTmdbTvSeason(tx, specials.id, []));
+    const empty = await fetch(`${origin}/api/catalog/tv/${seriesImport.entry.id}/seasons/0`, {
       method: 'POST',
       headers: { cookie: account.cookie, origin, 'X-MML-User': account.id }
     });
     expect(await json(empty)).toMatchObject({
-      season: { id: season2.id, metadata: { loadedEpisodeNumbers: [] } },
+      season: { id: specials.id, metadata: { loadedEpisodeNumbers: [] } },
       episodes: []
     });
 
     // Invalid params return 400; unknown season returns 404.
-    const badSeason = await fetch(`${origin}/api/catalog/tv/${seriesImport.entry.id}/seasons/0`, {
+    const badSeason = await fetch(`${origin}/api/catalog/tv/${seriesImport.entry.id}/seasons/-1`, {
       method: 'POST',
       headers: { cookie: account.cookie, origin, 'X-MML-User': account.id }
     });
@@ -1278,188 +1291,209 @@ test.skipIf(!integration)(
 );
 
 test.skipIf(!integration)(
-  'server season fetch queue enqueues on TV series import, deduplicates on-demand loads, and backs off on failures',
+  'eager season jobs include Specials, promote shared on-demand loads, and reject stale season imports',
   async () => {
     const baseId = 800_000 + Math.floor(Math.random() * 100_000);
+    const detail = tvSeriesDetail.parse({
+      id: baseId,
+      name: 'Foundation',
+      seasons: [
+        { id: baseId + 1, season_number: 0, name: 'Specials', episode_count: 1 },
+        { id: baseId + 2, season_number: 1, name: 'Season 1', episode_count: 1 }
+      ]
+    });
     const seriesImport = await db.transaction((tx) =>
-      importTmdbTvSeries(
-        tx,
-        tvSeriesDetail.parse({
-          id: baseId,
-          name: 'Foundation',
-          first_air_date: '2021-09-24',
-          status: 'Returning Series',
-          seasons: [
-            {
-              id: baseId + 1,
-              season_number: 1,
-              name: 'Season 1',
-              air_date: '2021-09-24',
-              episode_count: 1
-            },
-            {
-              id: baseId + 2,
-              season_number: 2,
-              name: 'Season 2',
-              air_date: '2023-07-14',
-              episode_count: 1
-            }
-          ]
-        }),
-        '2026-04-01T12:00:00.000Z'
-      )
+      importTmdbTvSeries(tx, detail, '2026-04-01T12:00:00.000Z')
     );
-    if ('status' in seriesImport) throw new Error('expected series import');
-    const [season1, season2] = seriesImport.seasons;
-    const seasonIds = [season1.id, season2.id];
+    if (!('entry' in seriesImport)) throw new Error('expected series import');
+    const [specials, season] = seriesImport.seasons;
+    const seriesId = seriesImport.entry.id;
+    const queued = () => db.select().from(fetchJobs).where(eq(fetchJobs.parentId, seriesId));
 
-    // Both seasons are queued immediately in PostgreSQL.
-    const initialQueue = await db
-      .select()
-      .from(fetchJobs)
-      .where(inArray(fetchJobs.subjectId, seasonIds));
     expect(
-      initialQueue
-        .map((row) => tmdbSeasonPayloadSchema.parse(row.payload).seasonNumber)
-        .sort()
-    ).toEqual([1, 2]);
+      (await queued()).map((row) => tmdbSeasonPayloadSchema.parse(row.payload).seasonNumber).sort()
+    ).toEqual([0, 1]);
 
-    // If Season 2 is fetched on demand concurrently, deduplication shares one TMDB call and removes its queued job.
-    let s2FetchCount = 0;
-    const [s2CallA, s2CallB] = await Promise.all([
-      loadAndImportTmdbSeason(season2.id, baseId, 2, db, async () => {
-        s2FetchCount++;
-        return {
-          ok: true,
-          data: {
-            seasonId: baseId + 2,
-            seasonNumber: 2,
-            episodes: [
-              {
-                number: 1,
-                title: "In Seldon's Shadow",
-                year: 2023,
-                overview: '',
-                poster: null,
-                runtime: 55,
-                airDate: '2023-07-14',
-                references: [
-                  { provider: 'tmdb', mediaType: 'tv-episode', externalId: String(baseId + 201) }
-                ]
-              }
-            ]
-          }
-        };
-      }),
-      loadAndImportTmdbSeason(season2.id, baseId, 2, db)
-    ]);
-    expect(s2FetchCount).toBe(1);
-    expect(s2CallA.ok && s2CallB.ok).toBe(true);
-
-    // Only Season 1 remains queued.
-    const afterDemand = await db
-      .select()
-      .from(fetchJobs)
-      .where(inArray(fetchJobs.subjectId, seasonIds));
-    expect(
-      afterDemand.map((row) => tmdbSeasonPayloadSchema.parse(row.payload).seasonNumber)
-    ).toEqual([1]);
-
-    // 429 rate-limit backs off Season 1 using Retry-After and records provider cooldown without dropping it.
-    let nowMs = Date.now() + 120_000;
-    const retryStep = await processNextFetchJob({
-      database: db,
-      provider: 'tmdb',
-      parentId: seriesImport.entry.id,
-      now: () => nowMs,
-      runJob: async () => ({
-        kind: 'rate_limited',
-        retryAfterMs: 45_000,
-        message: 'TMDB rate limit exceeded.'
-      })
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    let promoted = false;
+    const specialDetail = tvSeasonDetail.parse({
+      id: baseId + 1,
+      season_number: 0,
+      episodes: [{ id: baseId + 100, episode_number: 1, name: 'Special' }]
     });
-    expect(retryStep.kind).toBe('retry');
+    const background = loadAndImportTmdbSeason(
+      specials.id,
+      baseId,
+      0,
+      db,
+      async (_id, number, _season, _lane, promote) => {
+        expect(number).toBe(0);
+        started.resolve();
+        await finish.promise;
+        promoted = promote?.aborted === true;
+        return { ok: true, data: specialDetail };
+      },
+      'background'
+    );
+    await started.promise;
+    const interactive = loadAndImportTmdbSeason(specials.id, baseId, 0, db, async () => {
+      throw new Error('Interactive load must reuse the pending request.');
+    });
+    finish.resolve();
+    const [loaded, joined] = await Promise.all([background, interactive]);
+    expect(loaded).toMatchObject({ ok: true, season: { metadata: { loadedEpisodeNumbers: [1] } } });
+    expect(joined).toEqual(loaded);
+    expect(promoted).toBe(true);
+    expect((await queued()).map((row) => row.subjectId)).toEqual([season.id]);
 
-    // Before cooldown elapses, Season 1 is not claimed; after cooldown elapses, worker imports it.
-    const earlyStep = await processNextFetchJob({
+    const episode1 = { id: baseId + 101, episode_number: 1, name: "The Emperor's Peace" };
+    const staleDetail = tvSeasonDetail.parse({
+      id: baseId + 2, season_number: 1, episodes: [episode1]
+    });
+    const staleStep = await processNextFetchJob({
       database: db,
       provider: 'tmdb',
-      parentId: seriesImport.entry.id,
-      now: () => nowMs + 10_000,
+      parentId: seriesId,
       runJob: async () => {
-        throw new Error('Should not fetch before Retry-After');
-      }
-    });
-    expect(earlyStep.kind).toBe('empty');
-
-    nowMs += 60_000;
-    // Re-enqueuing while a job is running increments generation so completion re-queues instead of dropping.
-    const requeuedStep = await processNextFetchJob({
-      database: db,
-      provider: 'tmdb',
-      parentId: seriesImport.entry.id,
-      now: () => nowMs,
-      runJob: async (job) => {
-        const payload = tmdbSeasonPayloadSchema.parse(job.payload);
-        await enqueueFetchJob(db, {
-          dedupeKey: job.dedupeKey,
-          provider: job.provider,
-          endpoint: job.endpoint,
-          kind: job.kind,
-          subjectId: job.subjectId,
-          parentId: job.parentId,
-          label: job.label,
-          payload
+        const outcome = await loadAndImportTmdbSeason(season.id, baseId, 1, db, async () => {
+          const refreshed = await db.transaction((tx) =>
+            importTmdbTvSeries(
+              tx,
+              { ...detail, seasons: [{ ...detail.seasons[1], episodeCount: 2 }] },
+              '2026-04-02T12:00:00.000Z'
+            )
+          );
+          expect(refreshed).toMatchObject({ seasons: [{ metadata: { episodeCount: 2 } }] });
+          return { ok: true, data: staleDetail };
         });
-        const outcome = await loadAndImportTmdbSeason(
-          payload.seasonId,
-          payload.tmdbSeriesId,
-          payload.seasonNumber,
-          db,
-          async () => ({
-            ok: true,
-            data: {
-              seasonId: baseId + 1,
-              seasonNumber: 1,
-              episodes: [
-                {
-                  number: 1,
-                  title: "The Emperor's Peace",
-                  year: 2021,
-                  overview: '',
-                  poster: null,
-                  runtime: 69,
-                  airDate: '2021-09-24',
-                  references: [
-                    { provider: 'tmdb', mediaType: 'tv-episode', externalId: String(baseId + 101) }
-                  ]
-                }
-              ]
-            }
-          }),
-          'background'
-        );
+        expect(outcome).toMatchObject({ ok: false, kind: 'stale' });
         return seasonOutcomeToFetchResult(outcome);
       }
     });
-    expect(requeuedStep).toMatchObject({ kind: 'completed', requeued: true });
+    expect(staleStep).toMatchObject({ kind: 'completed', requeued: true });
+    const [refreshedSeason] = await findCatalogClaims(db, [season.id], []);
+    expect(refreshedSeason.metadata).toMatchObject({ episodeCount: 2 });
+    expect(refreshedSeason.metadata).not.toHaveProperty('loadedEpisodeNumbers');
+    expect(await findCatalogClaims(db, [await partId(season.id, 'episode', 1)], [])).toEqual([]);
 
-    // Second pass completes cleanly and deletes the job.
+    const latestDetail = tvSeasonDetail.parse({
+      id: baseId + 2,
+      season_number: 1,
+      episodes: [episode1, { id: baseId + 102, episode_number: 2, name: 'Preparing to Live' }]
+    });
     const finalStep = await processNextFetchJob({
       database: db,
       provider: 'tmdb',
-      parentId: seriesImport.entry.id,
-      now: () => nowMs + 1000,
-      runJob: async () => ({ kind: 'ok' })
+      parentId: seriesId,
+      runJob: async () =>
+        seasonOutcomeToFetchResult(
+          await loadAndImportTmdbSeason(season.id, baseId, 1, db, async () => ({
+            ok: true,
+            data: latestDetail
+          }))
+        )
     });
-    expect(finalStep).toMatchObject({ kind: 'completed', requeued: false });
-
-    const remainingQueue = await db
-      .select()
-      .from(fetchJobs)
-      .where(inArray(fetchJobs.subjectId, seasonIds));
-    expect(remainingQueue).toEqual([]);
-    await db.delete(fetchProviders);
+    expect(finalStep).toMatchObject({ kind: 'completed', requeued: false, detail: '2 episodes' });
+    expect(await queued()).toEqual([]);
   },
   20000
 );
+
+test.skipIf(!integration)('queue wakes at the earliest claimable job after cooldowns and leases', async () => {
+  const provider = `test-${crypto.randomUUID()}`;
+  let nowMs = Date.now();
+  const due = new Date(nowMs + 75_000);
+  const retryDue = new Date(nowMs + 45_000);
+  const options = { database: db, provider, now: () => nowMs };
+  try {
+    const job = { provider, endpoint: 'fixture', kind: 'fixture', payload: {} };
+    await enqueueFetchJob(db, {
+      ...job,
+      dedupeKey: `${provider}:first`,
+      nextAttemptAt: new Date(nowMs)
+    });
+    await enqueueFetchJob(db, {
+      ...job,
+      dedupeKey: `${provider}:second`,
+      nextAttemptAt: due
+    });
+
+    expect(
+      await processNextFetchJob({
+        ...options,
+        runJob: async () => ({ kind: 'rate_limited', retryAfterMs: 45_000, message: 'Test cooldown' })
+      })
+    ).toMatchObject({ kind: 'retry', nextAttemptAt: retryDue });
+    expect(await processNextFetchJob(options)).toEqual({ kind: 'empty', nextWakeAt: retryDue });
+
+    nowMs += 46_000;
+    const claimed = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const running = processNextFetchJob({
+      ...options,
+      runJob: async () => {
+        claimed.resolve();
+        await finish.promise;
+        return { kind: 'ok' };
+      }
+    });
+    try {
+      await claimed.promise;
+      expect(await processNextFetchJob(options)).toEqual({ kind: 'empty', nextWakeAt: due });
+    } finally {
+      finish.resolve();
+      await running;
+    }
+  } finally {
+    await db.delete(fetchJobs).where(eq(fetchJobs.provider, provider));
+    await db.delete(fetchProviders).where(eq(fetchProviders.provider, provider));
+    upstreamLimiter.clearCooldown(provider);
+  }
+}, 20000);
+
+test.skipIf(!integration)('queue admin cannot cancel a job claimed after its snapshot', async () => {
+  const account = await registerUser();
+  await db.update(user).set({ admin: true }).where(eq(user.id, account.id));
+  const provider = `test-${crypto.randomUUID()}`;
+  try {
+    await enqueueFetchJob(db, {
+      dedupeKey: provider,
+      provider,
+      endpoint: 'fixture',
+      kind: 'fixture',
+      payload: {}
+    });
+    const headers = { cookie: account.cookie, origin, 'X-MML-User': account.id };
+    const [job] = (await json<{ jobs: { id: string }[] }>(
+      await fetch(`${origin}/api/admin/queue?provider=${provider}&status=queued`, { headers })
+    )).jobs;
+    const claimed = Promise.withResolvers<string>();
+    const finish = Promise.withResolvers<void>();
+    const running = processNextFetchJob({
+      provider,
+      runJob: async (job) => {
+        claimed.resolve(job.id);
+        await finish.promise;
+        return { kind: 'ok' };
+      }
+    });
+    try {
+      expect(await claimed.promise).toBe(job.id);
+      const cancel = await fetch(`${origin}/api/admin/queue`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'cancel_job', id: job.id })
+      });
+      expect(cancel.status).toBe(409);
+      const [leased] = await db.select().from(fetchJobs).where(eq(fetchJobs.id, job.id));
+      expect(leased.status).toBe('running');
+    } finally {
+      finish.resolve();
+      await running;
+    }
+  } finally {
+    await db.delete(fetchJobs).where(eq(fetchJobs.provider, provider));
+    await db.delete(user).where(eq(user.id, account.id));
+  }
+}, 20000);

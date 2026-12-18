@@ -217,6 +217,22 @@ describe('Editor.svelte', () => {
     expect(close).not.toHaveBeenCalled();
   });
 
+  it('keeps a trailing tag separator when autosave completes mid-entry', async () => {
+    vi.useFakeTimers();
+    const { library, saveEntryTracking } = makeLibrary();
+    render(Editor, { library, initial: makeLibraryEntry(), close: vi.fn() });
+    const tags = screen.getByLabelText<HTMLInputElement>('Tags');
+
+    await fireEvent.input(tags, { target: { value: 'sci-fi, ' } });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(saveEntryTracking.mock.calls[0][1].tags).toEqual(['sci-fi']);
+    expect(tags.value).toBe('sci-fi, ');
+
+    await fireEvent.input(tags, { target: { value: `${tags.value}noir` } });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(saveEntryTracking.mock.calls[1][1].tags).toEqual(['sci-fi', 'noir']);
+  });
+
   it('flushes the latest draft on close without waiting for the debounce', async () => {
     vi.useFakeTimers();
     const initial = makeLibraryEntry();
@@ -241,6 +257,61 @@ describe('Editor.svelte', () => {
     write.resolve({ ...saved, updatedAt: new Date(Date.parse(saved.updatedAt) + 1).toISOString() });
     await vi.advanceTimersByTimeAsync(0);
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the draft after a failed close and lets the user retry saving it', async () => {
+    const { library, saveEntryTracking } = makeLibrary();
+    saveEntryTracking.mockRejectedValueOnce(new Error('Could not reach the server.'));
+    const close = vi.fn();
+    render(Editor, { library, initial: makeLibraryEntry(), close });
+
+    const notes = screen.getByLabelText<HTMLTextAreaElement>('Private notes');
+    await fireEvent.input(notes, { target: { value: 'Keep this draft' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+    expect(await screen.findByRole('alert')).toHaveProperty(
+      'textContent',
+      'Could not reach the server.'
+    );
+    expect(notes.value).toBe('Keep this draft');
+    expect(close).not.toHaveBeenCalled();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry save' }));
+    expect(await screen.findByText('Changes saved')).toBeTruthy();
+    expect(saveEntryTracking.mock.calls[1][1].notes).toBe('Keep this draft');
+    expect(close).not.toHaveBeenCalled();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('lets the user discard a conflicting draft and reopen the saved version', async () => {
+    const initial = makeLibraryEntry({}, { notes: 'Original notes' });
+    const { library, saveEntryTracking } = makeLibrary();
+    const conflict = 'Resolve the sync conflict before editing this entry.';
+    saveEntryTracking.mockRejectedValue(new Error(conflict));
+    const close = vi.fn();
+    const { unmount } = render(Editor, { library, initial, close });
+
+    const notes = screen.getByLabelText<HTMLTextAreaElement>('Private notes');
+    await fireEvent.input(notes, { target: { value: 'Local draft' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', conflict);
+    expect(notes.value).toBe('Local draft');
+    expect(close).not.toHaveBeenCalled();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Discard changes and close' }));
+    expect(close).toHaveBeenCalledOnce();
+    expect(saveEntryTracking).toHaveBeenCalledOnce();
+    unmount();
+
+    render(Editor, {
+      library,
+      initial: { entry: initial.entry, tracking: { ...initial.tracking, notes: 'Server notes' } },
+      close: vi.fn()
+    });
+    expect(screen.getByLabelText<HTMLTextAreaElement>('Private notes').value).toBe('Server notes');
   });
 
   it('rejects invalid progress and history dates without closing the editor', async () => {
