@@ -196,6 +196,10 @@ test('reconcileTmdbSeries converges on exact (tmdb, tv, id), updates status/refr
   });
 
   const seriesId = '11111111-1111-4111-8111-111111111111';
+  const initial = reconcileTmdbSeries(seriesId, detail.series, undefined, []);
+  expect(initial.kind).toBe('create');
+  if (initial.kind !== 'create') throw new Error('expected create');
+  expect(initial.entry.metadata.refreshedAt).toBeUndefined();
   const created = reconcileTmdbSeries(seriesId, detail.series, refreshedAt, []);
   expect(created.kind).toBe('create');
   if (created.kind !== 'create') throw new Error('expected create');
@@ -219,6 +223,10 @@ test('reconcileTmdbSeries converges on exact (tmdb, tv, id), updates status/refr
   if (converged.kind !== 'update') throw new Error('expected update');
   expect(converged.entry.id).toBe(seriesId);
   expect(converged.entry.metadata).toEqual({ seriesStatus: 'ended', refreshedAt });
+  const partial = reconcileTmdbSeries(seriesId, detail.series, undefined, [existing]);
+  expect(partial.kind === 'update' && partial.entry.metadata.refreshedAt).toBe(
+    '2026-01-01T00:00:00.000Z'
+  );
 
   // A different format claiming the same reference must conflict instead of mutating.
   const wrongFormat = catalogEntrySchema.parse({

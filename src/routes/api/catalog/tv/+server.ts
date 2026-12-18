@@ -78,7 +78,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     }
 
     const freshDetail = detail ?? (await tmdb('tv/' + input.data.tmdbId, tvSeriesDetail));
-    const imported = await importTmdbTvSeries(tx, freshDetail, new Date().toISOString());
+    const imported = await importTmdbTvSeries(tx, freshDetail, undefined);
     if ('status' in imported) return imported;
     const { entry, seasons } = imported;
 

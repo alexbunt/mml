@@ -1,9 +1,35 @@
 import type { CatalogEntry } from './catalog';
 import { today, type LibraryEntry, type TrackingStatus } from './tracking';
 
+export type MovieEntry = Extract<CatalogEntry, { format: 'movie' }>;
 export type SeriesEntry = Extract<CatalogEntry, { format: 'series' }>;
+export type MediaEntry = MovieEntry | SeriesEntry;
 export type SeasonEntry = Extract<CatalogEntry, { format: 'season' }>;
 export type EpisodeEntry = Extract<CatalogEntry, { format: 'episode' }>;
+
+export function hasTmdbMediaReference(entry: MediaEntry): boolean {
+  return (entry.format === 'movie' ? tmdbMovieId(entry) : tmdbSeriesId(entry)) !== null;
+}
+
+export function isMediaRefreshStale(entry: MediaEntry, now = Date.now()): boolean {
+  if (!hasTmdbMediaReference(entry)) return false;
+  const refreshed = entry.metadata.refreshedAt ? Date.parse(entry.metadata.refreshedAt) : NaN;
+  const days =
+    entry.format === 'series' &&
+    entry.metadata.seriesStatus !== 'ended' &&
+    entry.metadata.seriesStatus !== 'canceled'
+      ? 1
+      : 7;
+  return !Number.isFinite(refreshed) || now - refreshed >= days * 24 * 60 * 60 * 1000;
+}
+
+export function tmdbMovieId(entry: Pick<CatalogEntry, 'format' | 'references'>): number | null {
+  if (entry.format !== 'movie') return null;
+  const ref = entry.references.find((r) => r.provider === 'tmdb' && r.mediaType === 'movie');
+  if (!ref) return null;
+  const id = Number(ref.externalId);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
 
 export function isReleased(airDate: string | null | undefined, currentDay = today()): boolean {
   return airDate == null || airDate <= currentDay;

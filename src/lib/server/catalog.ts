@@ -318,12 +318,39 @@ export async function attachVerifiedReferenceInDb(
   });
 }
 
+export async function refreshTmdbMovieInDb(
+  tx: Executor,
+  movieId: string,
+  candidate: Extract<CatalogCandidate, { format: 'movie' }>,
+  refreshedAt: string
+) {
+  await lockCatalogClaims(tx, [movieId], candidate.references);
+  const claims = await findCatalogClaims(tx, [movieId], candidate.references);
+  const match = reconcileCatalogIdentity(
+    { id: movieId, references: candidate.references },
+    claims,
+    (claim) => claim
+  );
+  if (match.kind !== 'reuse' || match.entry.id !== movieId || match.entry.format !== 'movie')
+    return identityConflict;
+  const entry = catalogEntrySchema.parse({
+    ...match.entry,
+    title: candidate.title,
+    year: candidate.year,
+    poster: candidate.poster,
+    overview: candidate.overview,
+    metadata: { ...match.entry.metadata, runtime: candidate.metadata.runtime, refreshedAt }
+  });
+  await persistTmdbEntry(tx, { kind: 'update', entry });
+  return { entry };
+}
+
 type SeriesCandidate = Extract<CatalogCandidate, { format: 'series' }>;
 
 export function reconcileTmdbSeries(
   proposedId: string,
   candidate: SeriesCandidate,
-  refreshedAt: string,
+  refreshedAt: string | undefined,
   claims: readonly CatalogEntry[]
 ) {
   const id = proposedId.toLowerCase();
@@ -346,7 +373,7 @@ export function reconcileTmdbSeries(
         ...(candidate.metadata.seriesStatus !== undefined
           ? { seriesStatus: candidate.metadata.seriesStatus }
           : {}),
-        refreshedAt
+        ...(refreshedAt !== undefined ? { refreshedAt } : {})
       }
     };
     return { kind: 'update', entry } as const;
@@ -354,7 +381,7 @@ export function reconcileTmdbSeries(
   const entry = catalogEntrySchema.parse({
     ...candidate,
     id,
-    metadata: { ...candidate.metadata, refreshedAt }
+    metadata: { ...candidate.metadata, ...(refreshedAt !== undefined ? { refreshedAt } : {}) }
   }) as SeriesEntry;
   return { kind: 'create', entry } as const;
 }
@@ -477,7 +504,8 @@ async function persistTmdbEntry(
 export async function importTmdbTvSeries(
   tx: Executor,
   detail: TmdbSeriesDetail,
-  refreshedAt: string
+  refreshedAt: string | undefined,
+  queueSeasons = true
 ) {
   const proposedSeriesId = crypto.randomUUID().toLowerCase();
   await lockCatalogClaims(tx, [proposedSeriesId], detail.series.references);
@@ -534,7 +562,7 @@ export async function importTmdbTvSeries(
     : [];
   savedSeasons.sort((a, b) => a.metadata.number - b.metadata.number);
   const externalSeriesId = tmdbSeriesId(savedSeries as SeriesEntry);
-  if (externalSeriesId && savedSeasons.length) {
+  if (queueSeasons && externalSeriesId && savedSeasons.length) {
     const existingEpisodes = (await tx
       .select(catalogEntryColumns)
       .from(catalog)

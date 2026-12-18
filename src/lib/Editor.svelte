@@ -12,7 +12,8 @@
     RotateCcw,
     Film,
     Tv,
-    LoaderCircle
+    LoaderCircle,
+    RefreshCw
   } from '@lucide/svelte';
   import { z } from 'zod';
   import {
@@ -44,14 +45,15 @@
   import {
     seasonEpisodesLoaded,
     isTmdbSeason,
+    hasTmdbMediaReference,
     tmdbSeriesId,
     type EpisodeEntry,
+    type MediaEntry,
     type SeasonEntry,
     type SeriesEntry
   } from './tv';
 
   type MovieEntry = Extract<CatalogEntry, { format: 'movie' }>;
-  type MediaEntry = MovieEntry | SeriesEntry;
   type EditableEntry = MovieEntry | SeriesEntry | SeasonEntry | EpisodeEntry;
   type MediaCandidate = Extract<CatalogCandidate, { format: 'movie' | 'series' }>;
   type SearchFormat = 'all' | 'movie' | 'tv';
@@ -172,6 +174,7 @@
       | 'retry'
       | 'retryableWrite'
       | 'refresh'
+      | 'refreshMedia'
       | 'stale'
       | 'syncing'
       | 'draftFor'
@@ -236,16 +239,20 @@
   let saving: Promise<boolean> | undefined;
 
   let seriesTab = $state<'details' | 'seasons'>('seasons');
+  let refreshingCatalog = $state(false);
+  let refreshError = $state('');
   let canonicalSeries = $derived.by((): SeriesEntry | undefined => {
     if (!item || item.entry.format !== 'series') return undefined;
     const canonicalId = library.canonicalIdOf(item.entry.id);
-    if (canonicalId === item.entry.id) return item.entry;
     const resolved = library.catalog.find(
       (candidate): candidate is SeriesEntry =>
         candidate.format === 'series' && candidate.id === canonicalId
     );
     return resolved ?? { ...item.entry, id: canonicalId };
   });
+  let refreshTarget = $derived(
+    canonicalSeries ?? (item?.entry.format === 'movie' ? item.entry : undefined)
+  );
   let seriesSeasonCount = $derived(
     canonicalSeries
       ? library.catalog.filter(
@@ -395,6 +402,9 @@
       }
     }
     dialog.showModal();
+    if (refreshTarget && hasTmdbMediaReference(refreshTarget)) {
+      void library.refreshMedia(refreshTarget).catch(() => {});
+    }
   });
 
   function normalize(text: string) {
@@ -1082,6 +1092,30 @@
           </button>
         {/if}
         {@render preview(item.entry)}
+        {#if refreshTarget && hasTmdbMediaReference(refreshTarget)}
+          <button
+            type="button"
+            class="link justify-self-start"
+            disabled={refreshingCatalog}
+            aria-busy={refreshingCatalog}
+            onclick={async () => {
+              refreshingCatalog = true;
+              refreshError = '';
+              try {
+                if (refreshTarget) await library.refreshMedia(refreshTarget, true);
+              } catch (error) {
+                refreshError =
+                  error instanceof Error ? error.message : 'Could not refresh from TMDB.';
+              } finally {
+                refreshingCatalog = false;
+              }
+            }}
+          >
+            <RefreshCw size={15} class={refreshingCatalog ? 'motion-safe:animate-spin' : ''} />
+            {refreshingCatalog ? 'Refreshing from TMDB…' : 'Refresh from TMDB'}
+          </button>
+          {#if refreshError}<p role="alert">{refreshError}</p>{/if}
+        {/if}
         {#if canonicalSeries}
           <div
             class="format-toggle justify-self-start"
