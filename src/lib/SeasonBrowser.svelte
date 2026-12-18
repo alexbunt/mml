@@ -5,6 +5,7 @@
     ChevronDown,
     ChevronRight,
     Heart,
+    ListChecks,
     LoaderCircle,
     Pencil,
     Plus,
@@ -240,10 +241,9 @@
   }
 </script>
 
-<details open={seasons.length > 0}>
-  <summary>Seasons ({seasons.length})</summary>
+<div class="season-browser">
   {#if seasons.length}
-    <ul class="mt-2 grid gap-2">
+    <ul class="grid gap-2">
       {#each seasons as season (season.id)}
         {@const episodes = episodesBySeason.get(season.id) ?? []}
         {@const isExpanded = expanded.has(season.id)}
@@ -263,22 +263,22 @@
               onclick={() => toggleSeason(season)}
             >
               {#if isExpanded}<ChevronDown size={16} />{:else}<ChevronRight size={16} />{/if}
-              <span class="min-w-0 grow text-left">
+              <span class="min-w-0 grow text-left truncate">
                 <strong>{season.title}</strong>
-                <small class="ml-2">
+                <small class="ml-2 text-[var(--muted)]">
                   {#if episodes.length}
-                    {watchedCount}/{episodes.length} watched
+                    {watchedCount}/{episodes.length}
                   {:else if totalCount !== undefined}
-                    {totalCount} {totalCount === 1 ? 'episode' : 'episodes'}
+                    {totalCount} {totalCount === 1 ? 'ep' : 'eps'}
                   {/if}
-                  {#if season.metadata.airDate}· {season.metadata.airDate}{/if}
+                  {#if season.year}· {season.year}{/if}
                 </small>
               </span>
               {#if seasonTracking?.favourite}
                 <Heart size={13} fill="var(--red)" color="var(--red)" />
               {/if}
               {#if seasonTracking?.rating}
-                <small class="inline-flex items-center gap-0.5">
+                <small class="inline-flex items-center gap-0.5 text-[var(--muted)]">
                   <Star size={12} color="#f9e2af" fill="#f9e2af" />{seasonTracking.rating}
                 </small>
               {/if}
@@ -286,27 +286,28 @@
             <div class="season-actions">
               <button
                 type="button"
-                class="icon"
+                class="icon subtle"
+                title={`Edit ${season.title}`}
                 aria-label={`Edit ${season.title}`}
                 disabled={actionBusy}
                 onclick={() => onEditEntry(season)}
               >
-                <Pencil size={14} />
+                <Pencil size={15} />
               </button>
               <button
                 type="button"
-                class="link text-xs"
+                class="icon subtle"
+                title="Mark season watched"
                 aria-label={`Mark ${season.title} watched`}
                 aria-busy={pendingAction === `season-watch:${season.id}`}
                 disabled={actionBusy || isLoading}
                 onclick={() => handleMarkSeasonWatched(season)}
               >
                 {#if pendingAction === `season-watch:${season.id}`}
-                  <LoaderCircle size={13} class="motion-safe:animate-spin" />
+                  <LoaderCircle size={15} class="motion-safe:animate-spin" />
                 {:else}
-                  <CheckCheck size={14} />
+                  <CheckCheck size={16} />
                 {/if}
-                Mark season watched
               </button>
             </div>
           </div>
@@ -384,22 +385,24 @@
                         {#if watched}
                           <button
                             type="button"
-                            class="link text-xs"
+                            class="icon subtle"
+                            title="Watch again"
                             aria-label={`Watch ${episode.title} again`}
                             disabled={actionBusy}
                             onclick={() => handleWatchAgain(episode)}
                           >
-                            <RotateCcw size={13} />Watch again
+                            <RotateCcw size={14} />
                           </button>
                         {/if}
                         <button
                           type="button"
-                          class="link text-xs"
+                          class="icon subtle"
+                          title="Mark up to here"
                           aria-label={`Mark up to ${episode.title} watched`}
                           disabled={actionBusy || isLoading}
                           onclick={() => handleMarkUpToHere(season, episode)}
                         >
-                          Mark up to here
+                          <ListChecks size={15} />
                         </button>
                       </div>
                     </li>
@@ -413,83 +416,88 @@
         </li>
       {/each}
     </ul>
+  {:else}
+    <p class="text-sm text-[var(--muted)]">No seasons yet.</p>
   {/if}
 
-  <div class="grid gap-3 mt-3 pt-3 border-t border-[var(--line)]">
-    <div class="grid grid-cols-3 gap-2">
-      <label>
-        Season #<input type="number" min="1" bind:value={seasonNumber} readonly={actionBusy} />
-      </label>
-      <label>
-        Season title<input
-          bind:value={seasonTitle}
-          placeholder={`Season ${seasonNumber}`}
-          readonly={actionBusy}
-        />
-      </label>
-      <label>
-        Air date<input type="date" bind:value={seasonAirDate} readonly={actionBusy} />
-      </label>
-    </div>
-    <button
-      type="button"
-      class="secondary"
-      disabled={actionBusy}
-      aria-busy={pendingAction === 'add-season'}
-      onclick={addManualSeason}
-    >
-      <Plus size={16} />Add season
-    </button>
-  </div>
-
-  {#if seasons.length}
-    <div class="grid gap-3 mt-3 pt-3 border-t border-[var(--line)]">
-      <div class="grid grid-cols-2 gap-2">
+  <details class="manual-parts mt-4" open={!isTmdb && seasons.length === 0}>
+    <summary>Add season or episode manually</summary>
+    <div class="grid gap-3 mt-3">
+      <div class="grid grid-cols-3 gap-2">
         <label>
-          Season<select
-            value={episodeSeasonId}
-            disabled={actionBusy}
-            onchange={(e) => (selectedEpisodeSeasonId = e.currentTarget.value)}
-          >
-            {#each seasons as season (season.id)}
-              <option value={season.id}>{season.title}</option>
-            {/each}
-          </select>
+          Season #<input type="number" min="1" bind:value={seasonNumber} readonly={actionBusy} />
         </label>
         <label>
-          Episode #<input type="number" min="1" bind:value={episodeNumber} readonly={actionBusy} />
-        </label>
-        <label>
-          Episode title<input
-            bind:value={episodeTitle}
-            placeholder={`Episode ${episodeNumber}`}
+          Season title<input
+            bind:value={seasonTitle}
+            placeholder={`Season ${seasonNumber}`}
             readonly={actionBusy}
           />
         </label>
         <label>
-          Episode runtime (min)<input
-            type="number"
-            min="1"
-            bind:value={episodeRuntime}
-            readonly={actionBusy}
-          />
-        </label>
-        <label>
-          Episode air date<input type="date" bind:value={episodeAirDate} readonly={actionBusy} />
+          Air date<input type="date" bind:value={seasonAirDate} readonly={actionBusy} />
         </label>
       </div>
       <button
         type="button"
         class="secondary"
         disabled={actionBusy}
-        aria-busy={pendingAction === 'add-episode'}
-        onclick={addManualEpisode}
+        aria-busy={pendingAction === 'add-season'}
+        onclick={addManualSeason}
       >
-        <Plus size={16} />Add episode
+        <Plus size={16} />Add season
       </button>
     </div>
-  {/if}
-</details>
+
+    {#if seasons.length}
+      <div class="grid gap-3 mt-3 pt-3 border-t border-[var(--line)]">
+        <div class="grid grid-cols-2 gap-2">
+          <label>
+            Season<select
+              value={episodeSeasonId}
+              disabled={actionBusy}
+              onchange={(e) => (selectedEpisodeSeasonId = e.currentTarget.value)}
+            >
+              {#each seasons as season (season.id)}
+                <option value={season.id}>{season.title}</option>
+              {/each}
+            </select>
+          </label>
+          <label>
+            Episode #<input type="number" min="1" bind:value={episodeNumber} readonly={actionBusy} />
+          </label>
+          <label>
+            Episode title<input
+              bind:value={episodeTitle}
+              placeholder={`Episode ${episodeNumber}`}
+              readonly={actionBusy}
+            />
+          </label>
+          <label>
+            Episode runtime (min)<input
+              type="number"
+              min="1"
+              bind:value={episodeRuntime}
+              readonly={actionBusy}
+            />
+          </label>
+          <label>
+            Episode air date<input type="date" bind:value={episodeAirDate} readonly={actionBusy} />
+          </label>
+        </div>
+        <button
+          type="button"
+          class="secondary"
+          disabled={actionBusy}
+          aria-busy={pendingAction === 'add-episode'}
+          onclick={addManualEpisode}
+        >
+          <Plus size={16} />Add episode
+        </button>
+      </div>
+    {/if}
+  </details>
+</div>
 
 <style>
   .season-row {
@@ -515,7 +523,7 @@
   .season-actions {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 2px;
     flex-shrink: 0;
   }
   .season-body {
@@ -525,13 +533,17 @@
   }
   .episode-list {
     display: grid;
-    gap: 6px;
+    gap: 2px;
   }
   .episode-row {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 4px 2px;
+    padding: 5px 4px;
+    border-radius: 6px;
+  }
+  .episode-row:hover {
+    background: var(--panel);
   }
   .episode-row input[type='checkbox'] {
     width: auto;
@@ -561,8 +573,16 @@
   .episode-actions {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 2px;
     flex-shrink: 0;
+  }
+  .subtle {
+    color: var(--muted);
+    padding: 5px;
+  }
+  .subtle:hover,
+  .subtle:focus-visible {
+    color: var(--text);
   }
   .upcoming-badge {
     display: inline-block;
@@ -573,8 +593,13 @@
     background: var(--panel);
     color: var(--muted);
   }
+  .manual-parts {
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+  }
   summary {
     cursor: pointer;
+    font-size: 0.85rem;
     color: var(--muted);
   }
 </style>

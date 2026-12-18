@@ -1122,10 +1122,12 @@ describe('Editor.svelte', () => {
     ).toBeTruthy();
     expect(checkbox.checked).toBe(false);
 
-    // Unsaved series notes survive drilling into Season 1 and returning.
+    // Unsaved series notes on the Details tab survive drilling into Season 1 and returning.
+    await fireEvent.click(screen.getByRole('tab', { name: 'Details' }));
     await fireEvent.input(screen.getByLabelText('Private notes'), {
       target: { value: 'Series draft' }
     });
+    await fireEvent.click(screen.getByRole('tab', { name: 'Seasons (2)' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Edit Season 1' }));
 
     // Opening an unloaded season retries the fetch even without expanding it again.
@@ -1151,12 +1153,13 @@ describe('Editor.svelte', () => {
     await vi.waitFor(() => expect(saveEntryTracking).toHaveBeenCalledTimes(1));
     expect(saveEntryTracking.mock.calls[0][1].history).toHaveLength(2);
 
-    // Returning to series keeps unsaved series notes and keeps Season 1 expanded.
-    expect(((await screen.findByLabelText('Private notes')) as HTMLTextAreaElement).value).toBe(
+    // Returning to series keeps Season 1 expanded and preserves unsaved series notes on Details.
+    expect(
+      (await screen.findByRole('button', { name: /^Season 1/ })).getAttribute('aria-expanded')
+    ).toBe('true');
+    await fireEvent.click(screen.getByRole('tab', { name: 'Details' }));
+    expect((screen.getByLabelText('Private notes') as HTMLTextAreaElement).value).toBe(
       'Series draft'
-    );
-    expect(screen.getByRole('button', { name: /^Season 1/ }).getAttribute('aria-expanded')).toBe(
-      'true'
     );
   });
 });

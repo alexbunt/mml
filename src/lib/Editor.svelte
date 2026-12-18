@@ -212,6 +212,7 @@
   let originalProgress = $state(0);
   let autoProgress = $state(false);
 
+  let seriesTab = $state<'seasons' | 'details'>('seasons');
   let canonicalSeries = $derived.by((): SeriesEntry | undefined => {
     if (!item || item.entry.format !== 'series') return undefined;
     const canonicalId = library.canonicalIdOf(item.entry.id);
@@ -222,6 +223,14 @@
     );
     return resolved ?? { ...item.entry, id: canonicalId };
   });
+  let seriesSeasonCount = $derived(
+    canonicalSeries
+      ? library.catalog.filter(
+          (candidate) =>
+            candidate.format === 'season' && candidate.metadata.parentId === canonicalSeries.id
+        ).length
+      : 0
+  );
 
   let searchableCatalog = $derived(
     library.catalog.filter(
@@ -900,93 +909,31 @@
         </button>
       {/if}
       {@render preview(item.entry)}
-      <div class="grid grid-cols-2 gap-4">
-        <label>
-          Status<select
-            {@attach focus}
-            disabled={busy}
-            value={item.tracking.status}
-            onchange={(e) => setStatus(trackingStatusSchema.parse(e.currentTarget.value))}
-          >
-            {#each Object.entries(labels) as [key, label] (key)}<option value={key}>
-                {label}
-              </option>{/each}
-          </select>
-        </label>
-        <label>
-          Priority<select bind:value={item.tracking.priority} disabled={busy}>
-            {#each Object.entries(priorities) as [key, label] (key)}<option value={key}>
-                {label}
-              </option>{/each}
-          </select>
-        </label>
-        {#if hasMinuteProgress(item)}
-          <label>
-            Progress (min)<input
-              type="number"
-              required
-              min="0"
-              disabled={busy ||
-                (item.tracking.status === 'completed' && !!item.entry.metadata.runtime)}
-              bind:value={item.tracking.progress.minutes}
-              oninput={() => (autoProgress = false)}
-            />
-          </label>
-        {:else if isSeasonItem(item)}
-          <label>
-            Progress (%)<input
-              type="number"
-              required
-              min="0"
-              max="100"
-              step="1"
-              disabled={busy}
-              bind:value={item.tracking.progress.percentage}
-              oninput={() => (autoProgress = false)}
-            />
-          </label>
-        {/if}
-        <label>
-          Rating<select bind:value={item.tracking.rating} disabled={busy}>
-            <option value={null}>Unrated</option>
-            {#each Array.from({ length: 19 }, (_, i) => 10 - i / 2) as score (score)}<option
-                value={score}
-              >
-                {score} / 10
-              </option>{/each}
-          </select>
-        </label>
-      </div>
-      <div class="between">
-        <button
-          type="button"
-          class="secondary"
-          class:loved={item.tracking.favourite}
-          disabled={busy}
-          aria-pressed={item.tracking.favourite}
-          onclick={() => {
-            if (item) item.tracking.favourite = !item.tracking.favourite;
-          }}
-        >
-          <Heart size={16} fill={item.tracking.favourite ? 'currentColor' : 'none'} />Favourite
-        </button>
-        {#if item.entry.format === 'movie' && item.tracking.status === 'completed' && originalStatus === 'completed'}<button
-            type="button"
-            class="link"
-            disabled={busy}
-            onclick={() => setStatus('in-progress')}
-          >
-            <RotateCcw size={15} />Rewatch
-          </button>{:else if item.entry.format === 'episode' && item.tracking.status === 'completed'}<button
-            type="button"
-            class="link"
-            disabled={busy}
-            onclick={appendViewing}
-          >
-            <RotateCcw size={15} />Watch again
-          </button>{/if}
-      </div>
       {#if canonicalSeries}
+        <div class="format-toggle justify-self-start" role="tablist" aria-label="TV series sections">
+          <button
+            type="button"
+            role="tab"
+            class={{ active: seriesTab === 'seasons' }}
+            aria-selected={seriesTab === 'seasons'}
+            disabled={busy}
+            onclick={() => (seriesTab = 'seasons')}
+          >
+            Seasons ({seriesSeasonCount})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class={{ active: seriesTab === 'details' }}
+            aria-selected={seriesTab === 'details'}
+            disabled={busy}
+            onclick={() => (seriesTab = 'details')}
+          >
+            Details
+          </button>
+        </div>
+      {/if}
+      {#if canonicalSeries && seriesTab === 'seasons'}
         <SeasonBrowser
           {library}
           series={canonicalSeries}
@@ -995,91 +942,178 @@
           onEditEntry={(part) => void openPartEditor(part)}
           onError={(err) => (message = err)}
         />
-      {/if}
-      {#if item.tracking.history.length}
-        <details bind:open={historyOpen}>
-          <summary>Viewing history ({item.tracking.history.length})</summary>
-          {#each item.tracking.history as view, i (view)}
-            <div class="history-row mt-3">
-              <label>
-                Started<input
-                  type="date"
-                  value={view.started ?? ''}
-                  readonly={busy}
-                  onchange={(e) => {
-                    view.started = e.currentTarget.value || null;
-                    autoHistory = false;
-                  }}
-                />
-              </label>
-              <label>
-                Finished<input
-                  type="date"
-                  value={view.finished ?? ''}
-                  readonly={busy}
-                  onchange={(e) => {
-                    view.finished = e.currentTarget.value || null;
-                    autoHistory = false;
-                  }}
-                />
-              </label>
-              <button
-                type="button"
-                class="icon danger self-end mb-1"
-                aria-label={`Remove viewing ${i + 1}`}
-                disabled={busy}
-                onclick={() => removeViewing(i)}
-              >
-                <Trash2 size={15} />
-              </button>
-            </div>
-          {/each}
-          <button type="button" class="link mt-2" disabled={busy} onclick={appendViewing}>
-            <Plus size={15} />Add viewing
-          </button>
-        </details>
       {:else}
-        <div>
-          <button type="button" class="link" disabled={busy} onclick={appendViewing}>
-            <Plus size={15} />Add viewing
+        <div class="grid grid-cols-2 gap-4">
+          <label>
+            Status<select
+              {@attach focus}
+              disabled={busy}
+              value={item.tracking.status}
+              onchange={(e) => setStatus(trackingStatusSchema.parse(e.currentTarget.value))}
+            >
+              {#each Object.entries(labels) as [key, label] (key)}<option value={key}>
+                  {label}
+                </option>{/each}
+            </select>
+          </label>
+          <label>
+            Priority<select bind:value={item.tracking.priority} disabled={busy}>
+              {#each Object.entries(priorities) as [key, label] (key)}<option value={key}>
+                  {label}
+                </option>{/each}
+            </select>
+          </label>
+          {#if hasMinuteProgress(item)}
+            <label>
+              Progress (min)<input
+                type="number"
+                required
+                min="0"
+                disabled={busy ||
+                  (item.tracking.status === 'completed' && !!item.entry.metadata.runtime)}
+                bind:value={item.tracking.progress.minutes}
+                oninput={() => (autoProgress = false)}
+              />
+            </label>
+          {:else if isSeasonItem(item)}
+            <label>
+              Progress (%)<input
+                type="number"
+                required
+                min="0"
+                max="100"
+                step="1"
+                disabled={busy}
+                bind:value={item.tracking.progress.percentage}
+                oninput={() => (autoProgress = false)}
+              />
+            </label>
+          {/if}
+          <label>
+            Rating<select bind:value={item.tracking.rating} disabled={busy}>
+              <option value={null}>Unrated</option>
+              {#each Array.from({ length: 19 }, (_, i) => 10 - i / 2) as score (score)}<option
+                  value={score}
+                >
+                  {score} / 10
+                </option>{/each}
+            </select>
+          </label>
+        </div>
+        <div class="between">
+          <button
+            type="button"
+            class="secondary"
+            class:loved={item.tracking.favourite}
+            disabled={busy}
+            aria-pressed={item.tracking.favourite}
+            onclick={() => {
+              if (item) item.tracking.favourite = !item.tracking.favourite;
+            }}
+          >
+            <Heart size={16} fill={item.tracking.favourite ? 'currentColor' : 'none'} />Favourite
+          </button>
+          {#if item.entry.format === 'movie' && item.tracking.status === 'completed' && originalStatus === 'completed'}<button
+              type="button"
+              class="link"
+              disabled={busy}
+              onclick={() => setStatus('in-progress')}
+            >
+              <RotateCcw size={15} />Rewatch
+            </button>{:else if item.entry.format === 'episode' && item.tracking.status === 'completed'}<button
+              type="button"
+              class="link"
+              disabled={busy}
+              onclick={appendViewing}
+            >
+              <RotateCcw size={15} />Watch again
+            </button>{/if}
+        </div>
+        {#if item.tracking.history.length}
+          <details bind:open={historyOpen}>
+            <summary>Viewing history ({item.tracking.history.length})</summary>
+            {#each item.tracking.history as view, i (view)}
+              <div class="history-row mt-3">
+                <label>
+                  Started<input
+                    type="date"
+                    value={view.started ?? ''}
+                    readonly={busy}
+                    onchange={(e) => {
+                      view.started = e.currentTarget.value || null;
+                      autoHistory = false;
+                    }}
+                  />
+                </label>
+                <label>
+                  Finished<input
+                    type="date"
+                    value={view.finished ?? ''}
+                    readonly={busy}
+                    onchange={(e) => {
+                      view.finished = e.currentTarget.value || null;
+                      autoHistory = false;
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  class="icon danger self-end mb-1"
+                  aria-label={`Remove viewing ${i + 1}`}
+                  disabled={busy}
+                  onclick={() => removeViewing(i)}
+                >
+                  <Trash2 size={15} />
+                </button>
+              </div>
+            {/each}
+            <button type="button" class="link mt-2" disabled={busy} onclick={appendViewing}>
+              <Plus size={15} />Add viewing
+            </button>
+          </details>
+        {:else}
+          <div>
+            <button type="button" class="link" disabled={busy} onclick={appendViewing}>
+              <Plus size={15} />Add viewing
+            </button>
+          </div>
+        {/if}
+        <label>
+          Tags<input bind:value={tags} placeholder="Separate tags with commas" readonly={busy} />
+        </label>
+        <label>
+          Private notes<textarea
+            bind:value={item.tracking.notes}
+            maxlength="20000"
+            rows="2"
+            readonly={busy}></textarea>
+        </label>
+        <div class="between actions">
+          {#if !isUntracked}
+            <button
+              type="button"
+              class="icon danger"
+              aria-label={formatMeta[item.entry.format].remove}
+              disabled={busy}
+              onclick={() => {
+                confirmDelete = true;
+                message = '';
+              }}
+            >
+              <Trash2 size={18} />
+            </button>
+          {:else}
+            <span></span>
+          {/if}
+          <button disabled={busy} class="primary" aria-busy={pending === 'save'}>
+            {#if pending === 'save'}
+              <LoaderCircle size={18} class="motion-safe:animate-spin" />Saving…
+            {:else}
+              Save changes
+            {/if}
           </button>
         </div>
       {/if}
-      <label>
-        Tags<input bind:value={tags} placeholder="Separate tags with commas" readonly={busy} />
-      </label>
-      <label>
-        Private notes<textarea
-          bind:value={item.tracking.notes}
-          maxlength="20000"
-          rows="2"
-          readonly={busy}></textarea>
-      </label>
-      <div class="between actions">
-        {#if !isUntracked}
-          <button
-            type="button"
-            class="icon danger"
-            aria-label={formatMeta[item.entry.format].remove}
-            disabled={busy}
-            onclick={() => {
-              confirmDelete = true;
-              message = '';
-            }}
-          >
-            <Trash2 size={18} />
-          </button>
-        {:else}
-          <span></span>
-        {/if}
-        <button disabled={busy} class="primary" aria-busy={pending === 'save'}>
-          {#if pending === 'save'}
-            <LoaderCircle size={18} class="motion-safe:animate-spin" />Saving…
-          {:else}
-            Save changes
-          {/if}
-        </button>
-      </div>
     </form>
   {/if}
   {#if message}<p role="alert" class="mt-3">{message}</p>{/if}
