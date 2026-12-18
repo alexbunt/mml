@@ -62,6 +62,9 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     if (previous) {
       const entry = previous.entry as CatalogEntry;
       if (!previous.track) return { entry, library: null };
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${`tracking:${userId}`}, 0))`
+      );
       const [row] = await tx
         .select(trackingColumns)
         .from(tracking)
@@ -88,13 +91,25 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       .values({ userId, id: mutationId, entryId: entry.id, collect: track });
     if (!track) return { entry, library: null };
 
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${`tracking:${userId}`}, 0))`
+    );
     const initial = trackingValues(newTracking(entry, Date.now()));
     const [tracked] = await tx
       .insert(tracking)
       .values({ ...initial, userId, entryId: entry.id, version: 1 })
       .onConflictDoUpdate({
         target: [tracking.userId, tracking.entryId],
-        set: { ...initial, version: sql`${tracking.version} + 1`, lastMutationId: null },
+        set: {
+          deleted: false,
+          queueOrder: sql`case when ${tracking.status} = 'queued' then (
+            select coalesce(max(q.queue_order), 0) + 1
+            from tracking q
+            where q.user_id = ${userId} and q.deleted = false and q.status = 'queued'
+          ) else ${tracking.queueOrder} end`,
+          version: sql`${tracking.version} + 1`,
+          lastMutationId: null
+        },
         setWhere: eq(tracking.deleted, true)
       })
       .returning(trackingColumns);

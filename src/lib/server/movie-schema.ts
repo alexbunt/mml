@@ -142,6 +142,20 @@ export const tracking = pgTable(
   (table) => [primaryKey({ columns: [table.userId, table.entryId] })]
 );
 
+export const trackingMutations = pgTable(
+  'tracking_mutations',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    id: uuid().notNull(),
+    kind: text().notNull(),
+    payload: text().notNull(),
+    entryIds: uuid('entry_ids').array().notNull()
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.id] })]
+);
+
 export const catalogMutations = pgTable(
   'catalog_mutations',
   {

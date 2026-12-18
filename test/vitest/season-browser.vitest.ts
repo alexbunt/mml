@@ -44,7 +44,6 @@ function setup() {
     get catalog() {
       return [series, ...catalog.values()];
     },
-    offline: false,
     itemFor: vi.fn(),
     add: vi.fn(async (entry: CatalogEntry) => {
       catalog.set(entry.id, entry);

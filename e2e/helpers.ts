@@ -38,7 +38,7 @@ export async function signUp(page: Page, user: TestUser) {
   await page.getByLabel('Password').fill(user.password);
   await page.getByRole('button', { name: 'Create account' }).click();
   await expect(page.getByRole('heading', { name: 'My library' })).toBeVisible();
-  await waitForSynced(page);
+  await expect(page.getByText('Loading library…', { exact: true })).toBeHidden();
 }
 
 export async function signIn(page: Page, user: TestUser) {
@@ -48,83 +48,14 @@ export async function signIn(page: Page, user: TestUser) {
   await page.getByLabel('Password').fill(user.password);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page.getByRole('heading', { name: 'My library' })).toBeVisible();
-  await waitForSynced(page);
+  await expect(page.getByText('Loading library…', { exact: true })).toBeHidden();
 }
 
 export async function getSessionUserId(page: Page): Promise<string | null> {
-  return page.evaluate(() => {
-    const raw = localStorage.getItem('mml-session');
-    if (!raw) return null;
-    try {
-      return (JSON.parse(raw) as { user?: { id?: string } }).user?.id ?? null;
-    } catch {
-      return null;
-    }
-  });
-}
-
-export async function getPendingRowCount(page: Page): Promise<number> {
-  return page.evaluate(async () => {
-    const raw = localStorage.getItem('mml-session');
-    if (!raw) return 0;
-    const userId = (JSON.parse(raw) as { user?: { id?: string } }).user?.id;
-    if (!userId) return 0;
-    const dbName = 'mml-' + userId;
-    const dbs = await indexedDB.databases();
-    if (!dbs.some((db) => db.name === dbName)) return 0;
-    return await new Promise<number>((resolve, reject) => {
-      const req = indexedDB.open(dbName);
-      req.onerror = () => reject(req.error);
-      req.onsuccess = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains('tracking')) {
-          db.close();
-          resolve(0);
-          return;
-        }
-        const hasCatalogOps = db.objectStoreNames.contains('catalogOps');
-        const tx = db.transaction(
-          hasCatalogOps ? ['tracking', 'catalogOps'] : ['tracking'],
-          'readonly'
-        );
-        const trackingRows = tx.objectStore('tracking').getAll();
-        const catalogOps = hasCatalogOps ? tx.objectStore('catalogOps').count() : undefined;
-        tx.onabort = () => {
-          db.close();
-          reject(tx.error);
-        };
-        tx.oncomplete = () => {
-          const rows = trackingRows.result as Array<{ pending?: string; collect?: string }>;
-          db.close();
-          resolve(
-            rows.filter((row) => row.pending && !row.collect).length + (catalogOps?.result ?? 0)
-          );
-        };
-      };
-    });
-  });
-}
-
-export async function waitForSynced(page: Page) {
-  await expect(page.getByText('Loading library…', { exact: true })).toBeHidden();
-  await expect.poll(() => getPendingRowCount(page)).toBe(0);
-  await expect(page.getByRole('button', { name: 'Sync library' })).toHaveAttribute(
-    'aria-busy',
-    'false'
-  );
-  await expect(page.locator('header small', { hasText: 'pending' })).toBeHidden();
-}
-
-export async function waitForServiceWorkerReady(page: Page) {
-  await expect
-    .poll(() =>
-      page.evaluate(async () => {
-        if (!('serviceWorker' in navigator)) return false;
-        const reg = await navigator.serviceWorker.ready;
-        return reg.active?.state === 'activated' && navigator.serviceWorker.controller !== null;
-      })
-    )
-    .toBe(true);
+  const response = await page.request.get('/api/session');
+  expect(response.ok()).toBe(true);
+  const session = await response.json();
+  return session.user?.id ?? null;
 }
 
 export async function setRating(editor: Locator, value: number) {

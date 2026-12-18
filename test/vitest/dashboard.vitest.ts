@@ -1,5 +1,4 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
-import Dexie from 'dexie';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '../../src/lib/auth-client';
 import { partId, type CatalogEntry } from '../../src/lib/catalog';
@@ -65,30 +64,18 @@ function getCardTitles(container: HTMLElement): string[] {
 }
 
 describe('Dashboard.svelte', () => {
-  const dbNames: string[] = [];
   let fetchSpy: ReturnType<typeof vi.fn<typeof fetch>>;
 
-  function setOnline(online: boolean) {
-    Object.defineProperty(navigator, 'onLine', { configurable: true, value: online });
-  }
-
   beforeEach(() => {
-    setOnline(true);
     localStorage.clear();
     signOutMock.mockReset().mockResolvedValue({ error: null });
     fetchSpy = vi.fn<typeof fetch>().mockImplementation(async () => Response.json([]));
     vi.stubGlobal('fetch', fetchSpy);
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     cleanup();
-    // Allow any pending microtasks from unmount/sync to settle before deleting IndexedDBs.
-    await new Promise((r) => setTimeout(r, 20));
-    while (dbNames.length) {
-      await Dexie.delete(dbNames.pop()!).catch(() => undefined);
-    }
     vi.unstubAllGlobals();
-    setOnline(true);
     localStorage.clear();
   });
 
@@ -99,7 +86,6 @@ describe('Dashboard.svelte', () => {
     extra?: (path: string, init?: RequestInit) => Response | Promise<Response> | undefined
   ) {
     const userId = `dash-${crypto.randomUUID()}`;
-    dbNames.push('mml-' + userId);
     const session = makeSession(userId);
     const byId = new Map(items.map((item) => [item.entry.id, item]));
     fetchSpy.mockImplementation(async (input, init) => {
@@ -125,7 +111,7 @@ describe('Dashboard.svelte', () => {
     let release: ((response: Response) => void) | undefined;
     const loadTracking = vi.fn(() => new Promise<Response>((resolve) => (release = resolve)));
     const syncButton = () =>
-      screen.getByRole<HTMLButtonElement>('button', { name: 'Sync library' });
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Refresh library' });
 
     renderDashboard(items, loadTracking);
     try {
@@ -418,19 +404,24 @@ describe('Dashboard.svelte', () => {
     );
 
     const serverItems = new Map([first, second, third].map((item) => [item.entry.id, item]));
-    const putBodies: Tracking[] = [];
+    const queueBodies: Array<{
+      kind: string;
+      observed: Array<{ entryId: string; queueOrder: number | null }>;
+      order: string[];
+    }> = [];
     const userId = `queue-${crypto.randomUUID()}`;
-    dbNames.push('mml-' + userId);
     const session = makeSession(userId);
 
     fetchSpy.mockImplementation(async (input, init) => {
-      if (String(input) === '/api/tracking' && init?.method === 'PUT') {
-        const body = JSON.parse(String(init.body)) as Tracking;
-        putBodies.push(body);
-        const entry = serverItems.get(body.entryId)!.entry;
-        const saved: LibraryEntry = { entry, tracking: { ...body, version: body.version + 1 } };
+      if (String(input) === '/api/tracking' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as (typeof queueBodies)[number];
+        queueBodies.push(body);
+        const saved: LibraryEntry = {
+          ...first,
+          tracking: { ...first.tracking, queueOrder: 2560, version: first.tracking.version + 1 }
+        };
         serverItems.set(saved.entry.id, saved);
-        return Response.json(saved);
+        return Response.json([saved]);
       }
       if (String(input) === '/api/tracking') return Response.json([...serverItems.values()]);
       if (String(input) === '/api/catalog')
@@ -458,105 +449,41 @@ describe('Dashboard.svelte', () => {
     // Move Dune down -> should move between Moon (2048) and Solaris (3072) at queueOrder 2560.
     await fireEvent.click(screen.getByRole('button', { name: 'Move Dune down' }));
     await vi.waitFor(() => expect(queueTitles()).toEqual(['Moon', 'Dune', 'Solaris']));
-    await vi.waitFor(() => expect(putBodies).toHaveLength(1));
-    expect(putBodies[0].entryId).toBe(first.entry.id);
-    expect(putBodies[0].queueOrder).toBe(2560);
+    await vi.waitFor(() =>
+      expect(queueBodies).toEqual([
+        {
+          kind: 'queue',
+          observed: [
+            { entryId: first.entry.id, queueOrder: 1024 },
+            { entryId: second.entry.id, queueOrder: 2048 },
+            { entryId: third.entry.id, queueOrder: 3072 }
+          ],
+          order: [second.entry.id, first.entry.id, third.entry.id]
+        }
+      ])
+    );
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh library' }));
+    await vi.waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Refresh library' }).getAttribute('aria-busy')
+      ).toBe('false')
+    );
+    expect(queueTitles()).toEqual(['Moon', 'Dune', 'Solaris']);
   });
 
-  it('warns before signing out when there are unsynced pending edits, and allows forcing sign-out', async () => {
-    const first = makeLibraryEntry({ title: 'Dune' }, { status: 'queued', queueOrder: 1024 });
-    const second = makeLibraryEntry({ title: 'Moon' }, { status: 'queued', queueOrder: 2048 });
-    const userId = `signout-${crypto.randomUUID()}`;
-    dbNames.push('mml-' + userId);
-    const session = makeSession(userId);
-    localStorage.setItem('mml-session', JSON.stringify(session));
+  it('signs out and returns to the welcome page', async () => {
+    const replace = vi.fn();
+    vi.stubGlobal('location', { ...window.location, replace });
+    renderDashboard([]);
 
-    const replaceSpy = vi.fn();
-    vi.stubGlobal('location', { ...window.location, replace: replaceSpy });
-
-    fetchSpy.mockImplementation(async (input, init) => {
-      if (init?.method === 'PUT') return new Response('Offline', { status: 503 });
-      if (String(input) === '/api/tracking') return Response.json([first, second]);
-      if (String(input) === '/api/catalog') return Response.json([first.entry, second.entry]);
-      return Response.json([]);
-    });
-
-    render(Dashboard, { session, user: session.user! });
-    await vi.waitFor(() => expect(screen.getByText('2 movies')).toBeTruthy());
-
-    // Trigger an unsynced local edit via Queue reorder while offline so pending.length === 1.
-    setOnline(false);
-    await fireEvent.click(screen.getByRole('button', { name: 'Queue' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Move Dune down' }));
-    await vi.waitFor(() => expect(screen.getByText('1 pending')).toBeTruthy());
-
-    // Open Account menu -> Account settings dialog and click Sign out -> should show confirmSignOut warning.
-    await fireEvent.click(screen.getByRole('button', { name: 'Account menu' }));
-    await fireEvent.click(screen.getByRole('menuitem', { name: 'Account settings' }));
-    const dialog = screen.getByRole('dialog', { name: 'Account settings' });
-    await fireEvent.click(within(dialog).getByRole('button', { name: /Sign out/i }));
-
-    expect(
-      within(dialog).getByText(
-        /You have 1 unsynced local edit\. Signing out removes this device’s local copy\./i
-      )
-    ).toBeTruthy();
-    expect(signOutMock).not.toHaveBeenCalled();
-
-    // Cancel returns to standard account actions.
-    await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
-    expect(within(dialog).queryByText(/unsynced local edit/i)).toBeNull();
-
-    // Confirm "Sign out anyway" executes signOut, clears cache, and navigates to '/'.
-    await fireEvent.click(within(dialog).getByRole('button', { name: /Sign out/i }));
-    await fireEvent.click(within(dialog).getByRole('button', { name: 'Sign out anyway' }));
-
-    await vi.waitFor(() => expect(signOutMock).toHaveBeenCalledTimes(1));
-    await vi.waitFor(() => expect(replaceSpy).toHaveBeenCalledWith('/'));
-    expect(localStorage.getItem('mml-session')).toBeNull();
-  });
-
-  it('counts an offline catalog-only add before sign-out and lets the user discard it if rejected', async () => {
-    setOnline(false);
-    const userId = `catalog-${crypto.randomUUID()}`;
-    dbNames.push('mml-' + userId);
-    const session = makeSession(userId);
-    fetchSpy.mockImplementation(async (input, init) => {
-      if (String(input) === '/api/catalog' && init?.method === 'POST') {
-        return Response.json({ message: 'Catalog entry rejected.' }, { status: 422 });
-      }
-      return Response.json([]);
-    });
-
-    render(Dashboard, { session, user: session.user! });
     await screen.findByRole('heading', { name: 'Start your library' });
-    await fireEvent.click(screen.getByRole('button', { name: 'Add' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Add manually' }));
-    await fireEvent.input(screen.getByRole('textbox', { name: 'Title' }), {
-      target: { value: 'Uncollected movie' }
-    });
-    await fireEvent.click(screen.getByRole('button', { name: 'Add to catalog' }));
-
-    await screen.findByText('1 pending');
-    expect(screen.getByRole('heading', { name: 'Start your library' })).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'Account menu' }));
     await fireEvent.click(screen.getByRole('menuitem', { name: 'Account settings' }));
     const account = within(screen.getByRole('dialog', { name: 'Account settings' }));
     await fireEvent.click(account.getByRole('button', { name: 'Sign out' }));
-    expect(account.getByText(/1 unsynced local edit/)).toBeTruthy();
-    expect(signOutMock).not.toHaveBeenCalled();
-    await fireEvent.click(account.getByRole('button', { name: 'Close' }));
 
-    setOnline(true);
-    await fireEvent.click(screen.getByRole('button', { name: 'Sync library' }));
-    expect((await screen.findByRole('alert')).textContent).toContain(
-      'Uncollected movie · Catalog entry rejected.'
-    );
-    await fireEvent.click(screen.getByRole('button', { name: 'Discard catalog change' }));
-    await vi.waitFor(() => {
-      expect(screen.queryByText('1 pending')).toBeNull();
-      expect(screen.queryByRole('alert')).toBeNull();
-    });
+    await vi.waitFor(() => expect(signOutMock).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(replace).toHaveBeenCalledWith('/'));
   });
 
   it.each([false, true])(
@@ -773,7 +700,6 @@ describe('Dashboard.svelte', () => {
 
   it('hides account data when administrator requests return invalid data or reject access', async () => {
     const userId = `roles-${crypto.randomUUID()}`;
-    dbNames.push('mml-' + userId);
     const session = makeSession(userId);
     const admin = { ...session.user!, admin: true };
     const accountRow = { id: admin.id, name: admin.name, email: admin.email, admin: true };
@@ -822,7 +748,6 @@ describe('Dashboard.svelte', () => {
 
   it('opens Admin panel from the user dropdown with Queue controls and Manage users sub-page', async () => {
     const userId = `admin-queue-${crypto.randomUUID()}`;
-    dbNames.push('mml-' + userId);
     const session = makeSession(userId);
     const admin = { ...session.user!, admin: true };
     const jobId = crypto.randomUUID();
@@ -951,61 +876,29 @@ describe('Dashboard.svelte', () => {
   });
 });
 
-describe('+page.svelte offline session cache & recovery', () => {
-  const dbNames: string[] = [];
+describe('+page.svelte session recovery', () => {
   let fetchSpy: ReturnType<typeof vi.fn<typeof fetch>>;
 
   beforeEach(() => {
-    localStorage.clear();
     fetchSpy = vi.fn<typeof fetch>();
     vi.stubGlobal('fetch', fetchSpy);
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     cleanup();
-    await new Promise((r) => setTimeout(r, 20));
-    while (dbNames.length) {
-      await Dexie.delete(dbNames.pop()!).catch(() => undefined);
-    }
     vi.unstubAllGlobals();
-    localStorage.clear();
   });
 
-  it('falls back to a valid cached session in localStorage when /api/session is unreachable', async () => {
-    const userId = `offline-${crypto.randomUUID()}`;
-    dbNames.push('mml-' + userId);
-    const cached = makeSession(userId);
-    localStorage.setItem('mml-session', JSON.stringify(cached));
-
-    fetchSpy.mockImplementation(async (input) => {
-      if (String(input) === '/api/session') throw new TypeError('Network unreachable');
-      return Response.json([]);
-    });
-
-    render(Page);
-
-    expect(await screen.findByRole('heading', { name: 'My library' })).toBeTruthy();
-    await vi.waitFor(() =>
-      expect(fetchSpy).toHaveBeenCalledWith('/api/tracking', expect.anything())
-    );
-    expect(localStorage.getItem('mml-session')).toBe(JSON.stringify(cached));
-  });
-
-  it('clears corrupt JSON in localStorage mml-session and recovers on Retry', async () => {
-    localStorage.setItem('mml-session', '{corrupt-json');
+  it('recovers from an unreachable session service on Retry', async () => {
     fetchSpy.mockRejectedValueOnce(new TypeError('Offline'));
 
     render(Page);
 
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toBe('Connect to the server to sign in.');
-    expect(localStorage.getItem('mml-session')).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'My library' })).toBeNull();
 
-    // Server becomes reachable -> Retry fetches fresh session and mounts Dashboard.
-    const userId = `recovered-${crypto.randomUUID()}`;
-    dbNames.push('mml-' + userId);
-    const freshSession = makeSession(userId);
-
+    const freshSession = makeSession(`recovered-${crypto.randomUUID()}`);
     fetchSpy.mockImplementation(async (input) => {
       if (String(input) === '/api/session') return Response.json(freshSession);
       return Response.json([]);
@@ -1016,31 +909,5 @@ describe('+page.svelte offline session cache & recovery', () => {
     await vi.waitFor(() =>
       expect(fetchSpy).toHaveBeenCalledWith('/api/tracking', expect.anything())
     );
-    expect(localStorage.getItem('mml-session')).toBe(JSON.stringify(freshSession));
   });
-
-  it.each([
-    ['missing user.id', JSON.stringify({ user: { name: 'Alice' }, providers: [], linked: [] })],
-    [
-      'non-array providers',
-      JSON.stringify({ user: { id: 'u1', name: 'Alice' }, providers: 'github', linked: [] })
-    ],
-    [
-      'non-array linked',
-      JSON.stringify({ user: { id: 'u1', name: 'Alice' }, providers: [], linked: null })
-    ],
-    ['primitive JSON', JSON.stringify('hello')]
-  ])(
-    'clears invalid cached session shape (%s) and shows offline sign-in message',
-    async (_label, raw) => {
-      localStorage.setItem('mml-session', raw);
-      fetchSpy.mockResolvedValueOnce(new Response('Service Unavailable', { status: 503 }));
-
-      render(Page);
-
-      const alert = await screen.findByRole('alert');
-      expect(alert.textContent).toBe('Connect to the server to sign in.');
-      expect(localStorage.getItem('mml-session')).toBeNull();
-    }
-  );
 });

@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
-import { addManualMovie, closeEditor, signUp, uniqueUser, waitForSynced } from './helpers';
+import { addManualMovie, closeEditor, getSessionUserId, signUp, uniqueUser } from './helpers';
 
 test.describe('Library CRUD, tracking, queue, filtering & export', () => {
   test('tracks a movie from Backlog to Watching, Watched, History, and Rewatch', async ({
@@ -10,7 +10,6 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await signUp(page, user);
 
     await addManualMovie(page, { title: 'Inception', year: 2010, runtime: 148 });
-    await waitForSynced(page);
 
     const libraryCard = page.locator('section.cards button.card', { hasText: 'Inception' });
     await expect(libraryCard).toBeVisible();
@@ -27,9 +26,8 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await editDialog.getByLabel('Status').selectOption('in-progress');
     await editDialog.getByLabel('Progress (min)').fill('60');
     const watchingCard = page.locator('.watching button', { hasText: 'Inception' });
-    await expect(watchingCard).toContainText('60 / 148 min');
     await closeEditor(editDialog);
-    await waitForSynced(page);
+    await expect(watchingCard).toContainText('60 / 148 min');
 
     // Appears in Continue watching with progress bar.
     await expect(page.getByRole('heading', { name: 'Continue watching' })).toBeVisible();
@@ -45,7 +43,6 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await expect(progressInput).toHaveValue('148');
     await expect(progressInput).toBeDisabled();
     await closeEditor(editDialog);
-    await waitForSynced(page);
 
     await expect(page.getByRole('heading', { name: 'Continue watching' })).toBeHidden();
 
@@ -69,7 +66,6 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await expect(editDialog.getByLabel('Progress (min)')).toHaveValue('0');
     await expect(editDialog.getByText('Viewing history (2)')).toBeVisible();
     await closeEditor(editDialog);
-    await waitForSynced(page);
     await page.reload();
     await page
       .getByRole('navigation', { name: 'Library views' })
@@ -102,7 +98,7 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
       year: 2022,
       status: 'in-progress',
       priority: 'urgent',
-      rating: 8.5,
+      rating: 8,
       tags: ['sci-fi', 'drama']
     });
     await addManualMovie(page, {
@@ -110,7 +106,7 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
       year: 2021,
       status: 'backlog',
       priority: 'low',
-      rating: 9.5,
+      rating: 9,
       tags: ['sci-fi', 'space']
     });
     await addManualMovie(page, {
@@ -122,7 +118,6 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
       favourite: true,
       tags: ['action']
     });
-    await waitForSynced(page);
 
     const cardTitles = () => page.locator('section.cards button.card h3').allTextContents();
     await expect(page.getByText('3 movies')).toBeVisible();
@@ -196,7 +191,6 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await addManualMovie(page, { title: 'Queue First', status: 'queued' });
     await addManualMovie(page, { title: 'Queue Second', status: 'queued' });
     await addManualMovie(page, { title: 'Queue Third', status: 'queued' });
-    await waitForSynced(page);
 
     const nav = page.getByRole('navigation', { name: 'Library views' });
     await nav.getByRole('button', { name: 'Queue' }).click();
@@ -212,8 +206,6 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await page.getByRole('button', { name: 'Move Queue First down' }).click();
     await expect.poll(queueTitles).toEqual(['Queue Third', 'Queue First', 'Queue Second']);
 
-    await waitForSynced(page);
-
     // Reload and verify the server-persisted queue order.
     await page.reload();
     await expect(page.getByRole('heading', { name: 'My library' })).toBeVisible();
@@ -227,7 +219,6 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
 
     await addManualMovie(page, { title: 'Export One', year: 2020, rating: 8 });
     await addManualMovie(page, { title: 'Export Two', year: 2024, favourite: true });
-    await waitForSynced(page);
 
     await page.getByRole('button', { name: 'Account menu' }).click();
     await page.getByRole('menuitem', { name: 'Account settings' }).click();
@@ -252,14 +243,13 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     expect(parsed.find((item) => item.entry.title === 'Export Two')?.tracking.favourite).toBe(true);
   });
 
-  test('soft-deletes a movie via confirmation dialog and stays deleted after reload', async ({
+  test('removes a movie from the library while retaining its tracking history', async ({
     page
   }) => {
     const user = uniqueUser('lib-delete');
     await signUp(page, user);
 
-    await addManualMovie(page, { title: 'Disposable Film', year: 2018 });
-    await waitForSynced(page);
+    await addManualMovie(page, { title: 'Disposable Film', year: 2018, status: 'completed' });
 
     await page.locator('section.cards button.card', { hasText: 'Disposable Film' }).click();
     const editDialog = page.getByRole('dialog', { name: 'Edit movie' });
@@ -267,12 +257,14 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
 
     await editDialog.getByRole('button', { name: 'Remove movie' }).click();
     await expect(
-      editDialog.getByText('Remove Disposable Film and its viewing history from your library?')
+      editDialog.getByText(
+        'Remove Disposable Film from your library? Its tracking and viewing history will be retained.'
+      )
     ).toBeVisible();
 
     // Cancel returns to editing without deleting.
     await editDialog.getByRole('button', { name: 'Cancel' }).click();
-    await expect(editDialog.getByLabel('Status')).toHaveValue('backlog');
+    await expect(editDialog.getByLabel('Status')).toHaveValue('completed');
 
     // Confirm deletion.
     await editDialog.getByRole('button', { name: 'Remove movie' }).click();
@@ -280,10 +272,21 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await expect(editDialog).toBeHidden();
 
     await expect(page.getByRole('heading', { name: 'Start your library' })).toBeVisible();
-    await waitForSynced(page);
 
     // Reload confirms soft-delete persisted on the server.
     await page.reload();
     await expect(page.getByRole('heading', { name: 'Start your library' })).toBeVisible();
+
+    const response = await page.request.get('/api/tracking', {
+      headers: { 'X-MML-User': (await getSessionUserId(page))! }
+    });
+    await expect(response).toBeOK();
+    const items = await response.json();
+    const removed = items.find(
+      (item: { entry: { title: string } }) => item.entry.title === 'Disposable Film'
+    );
+    expect(removed.tracking.deleted).toBe(true);
+    expect(removed.tracking.status).toBe('completed');
+    expect(removed.tracking.history).toHaveLength(1);
   });
 });

@@ -24,7 +24,12 @@ import {
 } from '../src/lib/server/tmdb-season-handler';
 import { tvSeasonDetail, tvSeriesDetail } from '../src/lib/server/tmdb';
 import { upstreamLimiter } from '../src/lib/server/upstream-limiter';
-import { trackEntry, type LibraryEntry, type Tracking } from '../src/lib/tracking';
+import {
+  markEpisodeWatched,
+  trackEntry,
+  type LibraryEntry,
+  type Tracking
+} from '../src/lib/tracking';
 
 const origin = process.env.MML_TEST_ORIGIN ?? 'http://localhost:5173';
 const integration = process.env.MML_INTEGRATION === 'true';
@@ -77,6 +82,20 @@ function mutate(path: Resource, account: Account, body: unknown, key = crypto.ra
   });
 }
 
+function trackingBatch(account: Account, body: unknown, key = crypto.randomUUID()) {
+  return fetch(`${origin}/api/tracking`, {
+    method: 'POST',
+    headers: {
+      cookie: account.cookie,
+      origin,
+      'Content-Type': 'application/json',
+      'X-MML-User': account.id,
+      'Idempotency-Key': key
+    },
+    body: JSON.stringify(body)
+  });
+}
+
 async function json<T>(response: Response, status = 200): Promise<T> {
   expect(response.status).toBe(status);
   return response.json();
@@ -116,6 +135,246 @@ function part(format: PartEntry['format'], title: string, parentId: string, numb
 async function save(account: Account, entry: CatalogEntry, track = false) {
   return json<CatalogResult>(await mutate('catalog', account, { entry, track }));
 }
+
+test.skipIf(!integration)(
+  'first custom Tracking save is atomic, conflicts with competing creates, and stays private',
+  async () => {
+    const [alice, bob] = await Promise.all([registerUser(), registerUser()]);
+    const { entry: movie } = await save(alice, entry('First save', 2026, [], 90));
+    const initial = trackEntry(movie, 1).tracking;
+    const invalid = { ...initial, progress: { format: 'movie', minutes: 91 } };
+    expect((await mutate('tracking', alice, invalid)).status).toBe(400);
+    expect(await json<LibraryEntry[]>(await get('tracking', alice))).toEqual([]);
+
+    const first = { ...initial, notes: 'First device', rating: 8 };
+    const second = { ...initial, notes: 'Second device', rating: 9 };
+    const responses = await Promise.all([
+      mutate('tracking', alice, first),
+      mutate('tracking', alice, second)
+    ]);
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 409]);
+    const winner = await json<LibraryEntry>(responses.find((response) => response.status === 200)!);
+    expect(winner.tracking).toMatchObject({ version: 1, deleted: false });
+    expect([first.notes, second.notes]).toContain(winner.tracking.notes);
+    expect(await json<LibraryEntry[]>(await get('tracking', alice))).toEqual([winner]);
+    expect(await json<LibraryEntry[]>(await get('tracking', bob))).toEqual([]);
+
+    const bobSave = { ...initial, notes: 'Bob' };
+    const bobItem = await json<LibraryEntry>(await mutate('tracking', bob, bobSave));
+    expect(bobItem.tracking.notes).toBe('Bob');
+    expect(await json<LibraryEntry[]>(await get('tracking', alice))).toEqual([winner]);
+    const impersonation = { ...bob, id: alice.id };
+    expect((await mutate('tracking', impersonation, winner.tracking)).status).toBe(401);
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  'Queue moves reject stale ordering, allow unrelated edits, and atomically renumber',
+  async () => {
+    const account = await registerUser();
+    const movies = await Promise.all(
+      ['Queue one', 'Queue two', 'Queue three'].map((title) => save(account, entry(title, 2026)))
+    );
+    const queued = await Promise.all(
+      movies.map(async ({ entry }, index) =>
+        json<LibraryEntry>(
+          await mutate('tracking', account, {
+            ...trackEntry(entry, 1 + index * Number.EPSILON).tracking,
+            status: 'queued'
+          })
+        )
+      )
+    );
+    const observed = queued.map(({ tracking }) => ({
+      entryId: tracking.entryId,
+      queueOrder: tracking.queueOrder
+    }));
+    const order = [observed[1].entryId, observed[0].entryId, observed[2].entryId];
+    const move = { kind: 'queue', observed, order };
+    const note = await json<LibraryEntry>(
+      await mutate('tracking', account, { ...queued[2].tracking, notes: 'Unrelated edit' })
+    );
+    const key = crypto.randomUUID();
+    const lost = await trackingBatch(account, move, key);
+    expect(lost.status).toBe(200);
+    await lost.body?.cancel();
+    const after = await json<LibraryEntry[]>(await get('tracking', account));
+    const sorted = after
+      .filter(({ tracking }) => !tracking.deleted && tracking.status === 'queued')
+      .sort((a, b) => a.tracking.queueOrder - b.tracking.queueOrder);
+    expect(sorted.map(({ entry }) => entry.id)).toEqual(order);
+    expect(new Set(sorted.map(({ tracking }) => tracking.queueOrder)).size).toBe(3);
+    expect(sorted.find(({ entry }) => entry.id === note.entry.id)!.tracking.notes).toBe(
+      'Unrelated edit'
+    );
+
+    const stale = await trackingBatch(account, {
+      kind: 'queue',
+      observed,
+      order: [observed[2].entryId, observed[0].entryId, observed[1].entryId]
+    });
+    expect(stale.status).toBe(409);
+    expect(await json<LibraryEntry[]>(await get('tracking', account))).toEqual(after);
+    const invalidMove = await trackingBatch(account, {
+      kind: 'queue',
+      observed: sorted.map(({ tracking }) => ({
+        entryId: tracking.entryId,
+        queueOrder: tracking.queueOrder
+      })),
+      order: [order[0], order[0], order[2]]
+    });
+    expect(invalidMove.status).toBe(400);
+    expect(await json<LibraryEntry[]>(await get('tracking', account))).toEqual(after);
+    expect((await trackingBatch(account, move, key)).status).toBe(200);
+    expect(await json<LibraryEntry[]>(await get('tracking', account))).toEqual(after);
+
+    const nextObserved = sorted.map(({ tracking }) => ({
+      entryId: tracking.entryId,
+      queueOrder: tracking.queueOrder
+    }));
+    const concurrent = await Promise.all([
+      trackingBatch(account, {
+        kind: 'queue',
+        observed: nextObserved,
+        order: [order[2], order[0], order[1]]
+      }),
+      trackingBatch(account, {
+        kind: 'queue',
+        observed: nextObserved,
+        order: [order[1], order[2], order[0]]
+      })
+    ]);
+    expect(concurrent.map((response) => response.status).sort()).toEqual([200, 409]);
+    const final = await json<LibraryEntry[]>(await get('tracking', account));
+    const finalOrder = final
+      .sort((a, b) => a.tracking.queueOrder - b.tracking.queueOrder)
+      .map(({ entry }) => entry.id);
+    expect([
+      [order[2], order[0], order[1]],
+      [order[1], order[2], order[0]]
+    ]).toContainEqual(finalOrder);
+    expect((await trackingBatch(account, move, key)).status).toBe(200);
+    const replayed = await json<LibraryEntry[]>(await get('tracking', account));
+    expect(
+      replayed
+        .sort((a, b) => a.tracking.queueOrder - b.tracking.queueOrder)
+        .map(({ entry }) => entry.id)
+    ).toEqual(finalOrder);
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  'restoring queued Tracking retains values and moves it behind the current Queue',
+  async () => {
+    const account = await registerUser();
+    const first = await save(account, entry('Restored queue item', 2026), true);
+    const queued = await json<LibraryEntry>(
+      await mutate('tracking', account, {
+        ...first.library!.tracking,
+        status: 'queued',
+        queueOrder: 1,
+        notes: 'Keep this'
+      })
+    );
+    await json<LibraryEntry>(
+      await mutate('tracking', account, { ...queued.tracking, deleted: true })
+    );
+    const second = await save(account, entry('Current queue item', 2026), true);
+    await json<LibraryEntry>(
+      await mutate('tracking', account, {
+        ...second.library!.tracking,
+        status: 'queued',
+        queueOrder: 2
+      })
+    );
+
+    const restored = await save(account, first.entry, true);
+    expect(restored.library!.tracking).toMatchObject({
+      deleted: false,
+      status: 'queued',
+      notes: 'Keep this'
+    });
+    const items = await json<LibraryEntry[]>(await get('tracking', account));
+    expect(
+      items
+        .filter(({ tracking }) => !tracking.deleted && tracking.status === 'queued')
+        .sort((a, b) => a.tracking.queueOrder - b.tracking.queueOrder)
+        .map(({ entry }) => entry.id)
+    ).toEqual([second.entry.id, first.entry.id]);
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  'episode first watch and season batch commit together or not at all',
+  async () => {
+    const [account, other] = await Promise.all([registerUser(), registerUser()]);
+    const root = (await save(account, series('Atomic season'))).entry;
+    const season = (await save(account, part('season', 'Season one', root.id))).entry;
+    const episodes = await Promise.all(
+      [1, 2, 3].map(
+        async (number) =>
+          (await save(account, part('episode', `Episode ${number}`, season.id, number))).entry
+      )
+    );
+    const watched = episodes.map((episode) => {
+      const item = trackEntry(episode, 1);
+      markEpisodeWatched(item, '2026-01-01');
+      return item.tracking;
+    });
+    const invalid = { ...watched[0], progress: { format: 'movie', minutes: 1 } };
+    expect((await mutate('tracking', account, invalid)).status).toBe(400);
+    expect(await json<LibraryEntry[]>(await get('tracking', account))).toEqual([]);
+
+    const first = await json<LibraryEntry>(await mutate('tracking', account, watched[0]));
+    expect(first.tracking).toMatchObject({ status: 'completed', version: 1, deleted: false });
+    const current = await json<LibraryEntry>(
+      await mutate('tracking', account, { ...first.tracking, notes: 'Newer edit' })
+    );
+    const staleBatch = {
+      kind: 'season',
+      seasonId: season.id,
+      items: [first.tracking, ...watched.slice(1)]
+    };
+    expect((await trackingBatch(account, staleBatch)).status).toBe(409);
+    expect(await json<LibraryEntry[]>(await get('tracking', account))).toEqual([current]);
+
+    const invalidBatch = {
+      ...staleBatch,
+      items: [
+        current.tracking,
+        watched[1],
+        { ...watched[2], progress: { format: 'movie', minutes: 1 } }
+      ]
+    };
+    expect((await trackingBatch(account, invalidBatch)).status).toBe(400);
+    expect(await json<LibraryEntry[]>(await get('tracking', account))).toEqual([current]);
+
+    const batch = { ...staleBatch, items: [current.tracking, ...watched.slice(1)] };
+    const key = crypto.randomUUID();
+    const lost = await trackingBatch(account, batch, key);
+    expect(lost.status).toBe(200);
+    await lost.body?.cancel();
+    const saved = await json<LibraryEntry[]>(await get('tracking', account));
+    expect(saved).toHaveLength(3);
+    expect(saved.every(({ tracking }) => tracking.status === 'completed')).toBe(true);
+    expect(await json<LibraryEntry[]>(await get('tracking', other))).toEqual([]);
+    expect((await trackingBatch(account, batch, key)).status).toBe(200);
+    expect(await json<LibraryEntry[]>(await get('tracking', account))).toEqual(saved);
+    const later = saved.find(({ entry }) => entry.id === episodes[1].id)!;
+    const edited = await json<LibraryEntry>(
+      await mutate('tracking', account, { ...later.tracking, notes: 'After season watch' })
+    );
+    const replay = await json<LibraryEntry[]>(await trackingBatch(account, batch, key));
+    expect(replay.find(({ entry }) => entry.id === episodes[1].id)).toEqual(edited);
+    const final = await json<LibraryEntry[]>(await get('tracking', account));
+    expect(final.find(({ entry }) => entry.id === episodes[1].id)).toEqual(edited);
+    expect(final).toHaveLength(3);
+  },
+  20000
+);
 
 // devenv test runs the full application against a disposable PostgreSQL cluster.
 test.skipIf(!integration)(
@@ -174,15 +433,15 @@ test.skipIf(!integration)(
       tags: ['alice-only']
     };
     const ghost = trackEntry(entry('Ghost', 1990), 1).tracking;
-    for (const edit of [aliceEdit, { ...aliceEdit, version: 0 }, ghost, { ...ghost, version: 1 }]) {
+    expect((await mutate('tracking', bob, aliceEdit)).status).toBe(409);
+    for (const edit of [ghost, { ...ghost, version: 1 }]) {
       expect((await mutate('tracking', bob, edit)).status).toBe(404);
     }
     expect(await json<LibraryEntry[]>(await get('tracking', bob))).toEqual([]);
+    expect(await json<LibraryEntry[]>(await get('tracking', alice))).toEqual([aliceItem]);
 
     const uncollected: Tracking = { ...aliceEdit, entryId: a.entry.id };
-    for (const version of [0, 1]) {
-      expect((await mutate('tracking', alice, { ...uncollected, version })).status).toBe(404);
-    }
+    expect((await mutate('tracking', alice, { ...uncollected, version: 1 })).status).toBe(409);
 
     // Reject invalid format or out-of-range progress payloads.
     for (const badProgress of [
@@ -474,7 +733,7 @@ test.skipIf(!integration)(
 );
 
 test.skipIf(!integration)(
-  'a lost PUT can be retried until another edit wins, and a tombstone can be re-collected',
+  'a lost PUT cannot overwrite a later edit, and untracking retains Tracking',
   async () => {
     const alice = await registerUser();
     const candidate = entry('Moon', 2009, [tmdbRef()]);
@@ -508,11 +767,8 @@ test.skipIf(!integration)(
       tracking: { ...newer, version: 3 }
     };
     expect(await json<LibraryEntry>(await mutate('tracking', alice, newer))).toEqual(current);
-    for (const retryKey of [key, crypto.randomUUID()]) {
-      expect(
-        await json<LibraryEntry>(await mutate('tracking', alice, edit, retryKey), 409)
-      ).toEqual(current);
-    }
+    expect(await json<LibraryEntry>(await mutate('tracking', alice, edit, key))).toEqual(current);
+    expect(await json<LibraryEntry>(await mutate('tracking', alice, edit), 409)).toEqual(current);
 
     const tombstone: LibraryEntry = {
       entry: created.entry,
@@ -524,13 +780,6 @@ test.skipIf(!integration)(
       )
     ).toEqual(tombstone);
     expect(await json<LibraryEntry[]>(await get('tracking', alice))).toEqual([tombstone]);
-    expect(
-      await json<LibraryEntry>(
-        await mutate('tracking', alice, { ...tombstone.tracking, deleted: false }),
-        409
-      )
-    ).toEqual(tombstone);
-
     expect(await json<CatalogResult>(await mutate('catalog', alice, collect, collectKey))).toEqual({
       entry: created.entry,
       library: null
@@ -552,7 +801,7 @@ test.skipIf(!integration)(
         version: 5,
         status: 'backlog',
         deleted: false,
-        progress: { format: 'movie', minutes: 0 }
+        progress: { format: 'movie', minutes: 40 }
       }
     });
     expect(await json<LibraryEntry[]>(await get('tracking', alice))).toEqual([restored.library]);
@@ -1197,7 +1446,12 @@ test.skipIf(!integration)(
     // Already-populated season returns persisted episodes without requiring live TMDB.
     const seasonRes = await fetch(`${origin}/api/catalog/tv/${seriesImport.entry.id}/seasons/1`, {
       method: 'POST',
-      headers: { cookie: account.cookie, origin, 'X-MML-User': account.id }
+      headers: {
+        cookie: account.cookie,
+        origin,
+        'X-MML-User': account.id,
+        'Content-Type': 'application/json'
+      }
     });
     const seasonData = await json<{ season: CatalogEntry; episodes: CatalogEntry[] }>(seasonRes);
     expect(seasonData.season.id).toBe(season1.id);
@@ -1207,7 +1461,12 @@ test.skipIf(!integration)(
     await db.transaction((tx) => importTmdbTvSeason(tx, specials.id, []));
     const empty = await fetch(`${origin}/api/catalog/tv/${seriesImport.entry.id}/seasons/0`, {
       method: 'POST',
-      headers: { cookie: account.cookie, origin, 'X-MML-User': account.id }
+      headers: {
+        cookie: account.cookie,
+        origin,
+        'X-MML-User': account.id,
+        'Content-Type': 'application/json'
+      }
     });
     expect(await json(empty)).toMatchObject({
       season: { id: specials.id, metadata: { loadedEpisodeNumbers: [] } },
@@ -1217,14 +1476,24 @@ test.skipIf(!integration)(
     // Invalid params return 400; unknown season returns 404.
     const badSeason = await fetch(`${origin}/api/catalog/tv/${seriesImport.entry.id}/seasons/-1`, {
       method: 'POST',
-      headers: { cookie: account.cookie, origin, 'X-MML-User': account.id }
+      headers: {
+        cookie: account.cookie,
+        origin,
+        'X-MML-User': account.id,
+        'Content-Type': 'application/json'
+      }
     });
     expect(badSeason.status).toBe(400);
     const missingSeason = await fetch(
       `${origin}/api/catalog/tv/${seriesImport.entry.id}/seasons/9`,
       {
         method: 'POST',
-        headers: { cookie: account.cookie, origin, 'X-MML-User': account.id }
+        headers: {
+          cookie: account.cookie,
+          origin,
+          'X-MML-User': account.id,
+          'Content-Type': 'application/json'
+        }
       }
     );
     expect(missingSeason.status).toBe(404);

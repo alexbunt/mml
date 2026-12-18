@@ -50,6 +50,13 @@
       "when": 1797602437496,
       "tag": "0006_fetch_queue",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797602437497,
+      "tag": "0007_tracking_mutations",
+      "breakpoints": true
     }
   ]
 }

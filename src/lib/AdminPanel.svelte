@@ -66,7 +66,7 @@
     library,
     onRevoked
   }: {
-    library: Pick<Library, 'request' | 'offline'>;
+    library: Pick<Library, 'request'>;
     onRevoked?: () => void;
   } = $props();
 
@@ -97,10 +97,6 @@
 
   async function loadQueue() {
     if (revoked) return;
-    if (library.offline) {
-      error = 'Queue management requires a connection.';
-      return;
-    }
     const current = ++generation;
     loading = true;
     error = '';
@@ -133,10 +129,6 @@
 
   async function runAction(key: string, body: Record<string, unknown>) {
     if (busy || revoked) return;
-    if (library.offline) {
-      error = 'Queue management requires a connection.';
-      return;
-    }
     const current = ++generation;
     pendingAction = key;
     error = '';
@@ -219,7 +211,11 @@
     </section>
   {:else}
     {#if error}
-      <p role="alert" class="mb-4">{error}</p>
+      <p role="alert" class="mb-4">
+        {error}{#if snapshot}
+          Data may be stale.{/if}
+        <button class="link" disabled={busy} onclick={() => void loadQueue()}>Retry</button>
+      </p>
     {/if}
 
     {#if snapshot}
