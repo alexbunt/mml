@@ -20,40 +20,13 @@
     if (input.value) input.select();
   }
 
-  function readCachedSession(): Session | null {
-    const raw = localStorage.getItem('mml-session');
-    if (!raw) return null;
-    try {
-      const parsed = JSON.parse(raw);
-      if (
-        parsed &&
-        typeof parsed === 'object' &&
-        parsed.user &&
-        typeof parsed.user.id === 'string' &&
-        Array.isArray(parsed.providers) &&
-        Array.isArray(parsed.linked)
-      ) {
-        return parsed as Session;
-      }
-    } catch {
-      /* fall through and clear corrupt entry */
-    }
-    localStorage.removeItem('mml-session');
-    return null;
-  }
-
   async function refresh() {
     try {
       const res = await fetch('/api/session', { signal: AbortSignal.timeout(8000) });
       if (!res.ok) throw new Error('Cannot reach account service.');
-      const current: Session = await res.json();
-      if (current.user) localStorage.setItem('mml-session', JSON.stringify(current));
-      else localStorage.removeItem('mml-session');
-      session = current;
+      session = await res.json();
     } catch {
-      const cached = readCachedSession();
-      if (cached) session = cached;
-      else message = 'Connect to the server to sign in.';
+      message = 'Connect to the server to sign in.';
     } finally {
       sessionCheck = null;
     }
@@ -70,11 +43,6 @@
     if (new URLSearchParams(location.search).has('error'))
       message = 'Account connection failed. Try another sign-in method.';
     void refresh();
-    const changed = (e: StorageEvent) => {
-      if (e.key === 'mml-session') location.reload();
-    };
-    window.addEventListener('storage', changed);
-    return () => window.removeEventListener('storage', changed);
   });
 
   async function submit(provider?: string) {

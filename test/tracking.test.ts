@@ -8,7 +8,6 @@ import {
   reorderLibraryQueue,
   selectQueue,
   sortQueue,
-  comparePending,
   trackEntry,
   fromMovie,
   trackingSchema,
@@ -167,12 +166,6 @@ test('reorderQueue rebalances tied or precision-exhausted queue orders', () => {
   const tightMap = new Map(tightUpdates.map((m) => [m.id, m]));
   const tightAfter = sortQueue(tight.map((m) => tightMap.get(m.id) ?? m));
   expect(tightAfter.map((m) => m.id)).toEqual([tight[1].id, tight[0].id, tight[2].id]);
-});
-
-test('comparePending pushes soft-deletes before active mutations', () => {
-  const active = { deleted: false, updatedAt: '2026-01-01T00:00:00.000Z' };
-  const removed = { deleted: true, updatedAt: '2026-01-02T00:00:00.000Z' };
-  expect([active, removed].sort(comparePending)).toEqual([removed, active]);
 });
 
 test('TMDB film schema sanitizes malformed metadata into a valid catalog candidate', () => {

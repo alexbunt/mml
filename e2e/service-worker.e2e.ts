@@ -1,78 +1,168 @@
-import { expect, test } from '@playwright/test';
-import {
-  addManualMovie,
-  signUp,
-  uniqueUser,
-  waitForServiceWorkerReady,
-  waitForSynced
-} from './helpers';
+import { expect, test, type Page } from '@playwright/test';
+import type { CatalogEntry } from '../src/lib/catalog';
+import type { LibraryEntry } from '../src/lib/tracking';
+import { addManualMovie, getSessionUserId, signUp, uniqueUser } from './helpers';
 
-test.describe('Service Worker caching invariant', () => {
-  test('caches app shell under mml-shell-*, serves / offline, and never caches /api/*', async ({
-    page,
-    context
-  }) => {
-    const apiCacheHeaders = new Map<string, string | null>();
-    page.on('response', (response) => {
-      const path = new URL(response.url()).pathname;
-      if (path === '/api/session' || path === '/api/tracking') {
-        apiCacheHeaders.set(path, response.headers()['cache-control'] ?? null);
+async function importedSeason(page: Page) {
+  const headers = { 'X-MML-User': (await getSessionUserId(page))! };
+  const externalId = crypto.randomUUID();
+
+  async function add(
+    format: CatalogEntry['format'],
+    metadata: CatalogEntry['metadata'],
+    mediaType: string,
+    track = false
+  ): Promise<CatalogEntry> {
+    const id = crypto.randomUUID();
+    const response = await page.request.post('/api/catalog', {
+      headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
+      data: {
+        entry: {
+          id,
+          format,
+          title: `${format} ${id}`,
+          year: null,
+          poster: null,
+          overview: '',
+          classifications: [],
+          references: [{ provider: 'tmdb', mediaType, externalId: `${externalId}-${id}` }],
+          metadata
+        },
+        track
       }
     });
+    await expect(response).toBeOK();
+    return (await response.json()).entry;
+  }
 
-    const user = uniqueUser('sw-cache');
-    await signUp(page, user);
-    await waitForServiceWorkerReady(page);
-
-    await addManualMovie(page, { title: 'Cached Shell Movie', year: 2023 });
-    await waitForSynced(page);
-
-    // Verify API responses carry cache-control: private, no-store.
-    expect(apiCacheHeaders.get('/api/session')).toBe('private, no-store');
-    expect(apiCacheHeaders.get('/api/tracking')).toBe('private, no-store');
-
-    // Inspect Cache Storage: shell cache exists with / and static/immutable assets, and zero /api/* entries.
-    const cacheAudit = await page.evaluate(async () => {
-      const keys = await caches.keys();
-      const entries: Record<string, string[]> = {};
-      for (const key of keys) {
-        const cache = await caches.open(key);
-        const requests = await cache.keys();
-        entries[key] = requests.map((req) => new URL(req.url).pathname);
-      }
-      return { keys, entries };
-    });
-
-    const shellKey = cacheAudit.keys.find((key) => key.startsWith('mml-shell-'));
-    expect(shellKey).toBeTruthy();
-
-    const shellPaths = cacheAudit.entries[shellKey!];
-    expect(shellPaths).toContain('/');
-    expect(shellPaths.some((path) => path.startsWith('/_app/immutable/'))).toBe(true);
-    expect(shellPaths).toContain('/mark.svg');
-
-    const allCachedPaths = Object.values(cacheAudit.entries).flat();
-    expect(allCachedPaths.filter((path) => path.startsWith('/api/'))).toEqual([]);
-
-    // Offline reload must serve / from Service Worker cache while /api/* fails (not cached).
-    await context.setOffline(true);
-    await page.reload();
-    await expect(page.getByRole('heading', { name: 'My library' })).toBeVisible();
-    await expect(page.locator('header').getByText('Offline')).toBeVisible();
-    await expect(
-      page.locator('section.cards button.card', { hasText: 'Cached Shell Movie' })
-    ).toBeVisible();
-
-    const apiOfflineResult = await page.evaluate(async () => {
-      try {
-        const res = await fetch('/api/tracking');
-        return { ok: true, status: res.status };
-      } catch {
-        return { ok: false, status: 0 };
-      }
-    });
-    expect(apiOfflineResult.ok).toBe(false);
-
-    await context.setOffline(false);
+  const tmdbId = 1_000_000_000 + (crypto.getRandomValues(new Uint32Array(1))[0]! % 500_000_000);
+  const seriesId = crypto.randomUUID();
+  const response = await page.request.post('/api/catalog', {
+    headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
+    data: {
+      entry: {
+        id: seriesId,
+        format: 'series',
+        title: `series ${seriesId}`,
+        year: null,
+        poster: null,
+        overview: '',
+        classifications: [],
+        references: [{ provider: 'tmdb', mediaType: 'tv', externalId: String(tmdbId) }],
+        metadata: {}
+      },
+      track: true
+    }
   });
+  await expect(response).toBeOK();
+  const series: CatalogEntry = (await response.json()).entry;
+  const season = await add(
+    'season',
+    { parentId: series.id, number: 1, episodeCount: 3 },
+    'tv-season'
+  );
+  const episode = await add('episode', { parentId: season.id, number: 1 }, 'tv-episode');
+  const anotherEpisode = await add('episode', { parentId: season.id, number: 2 }, 'tv-episode');
+
+  await page.route(`**/api/catalog/tv/${series.id}/seasons/1`, (route) =>
+    route.fulfill({
+      status: 503,
+      contentType: 'application/json',
+      body: '{"message":"TMDB unavailable"}'
+    })
+  );
+  await page.reload();
+  await page.getByRole('button', { name: new RegExp(series.title) }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit TV series' });
+  await editor.getByRole('tab', { name: /^Seasons/ }).click();
+  return { headers, series, season, episode, anotherEpisode, editor };
+}
+
+test('a fresh load cannot present cached library data when the instance is unreachable', async ({
+  page,
+  context
+}) => {
+  await signUp(page, uniqueUser('unreachable-instance'));
+  const title = `Online only ${crypto.randomUUID()}`;
+  await addManualMovie(page, { title });
+  await expect(page.locator('section.cards button.card', { hasText: title })).toBeVisible();
+
+  await context.setOffline(true);
+  await expect(page.reload()).rejects.toThrow();
+  await expect(page.locator('section.cards button.card', { hasText: title })).toHaveCount(0);
+});
+
+test('an imported episode can be watched and confirmed during a TMDB outage', async ({ page }) => {
+  await signUp(page, uniqueUser('outage-episode'));
+  const { headers, series, season, episode, editor } = await importedSeason(page);
+  await editor.getByRole('button', { name: new RegExp(`^${season.title}`) }).click();
+  await expect(editor.getByText('TMDB unavailable')).toBeVisible();
+
+  const watched = editor.getByRole('checkbox', { name: `Mark ${episode.title} watched` });
+  await expect(watched).not.toBeChecked();
+  await watched.click();
+  await expect(watched).toBeChecked();
+
+  const response = await page.request.get('/api/tracking', { headers });
+  await expect(response).toBeOK();
+  const items: LibraryEntry[] = await response.json();
+  const tracking = items.find(({ entry }) => entry.id === episode.id)?.tracking;
+  expect(tracking?.status).toBe('completed');
+  expect(tracking?.history).toHaveLength(1);
+
+  await page.reload();
+  await page.getByRole('button', { name: new RegExp(series.title) }).click();
+  const reloaded = page.getByRole('dialog', { name: 'Edit TV series' });
+  await reloaded.getByRole('tab', { name: /^Seasons/ }).click();
+  await reloaded.getByRole('button', { name: new RegExp(`^${season.title}`) }).click();
+  await expect(
+    reloaded.getByRole('checkbox', { name: `Mark ${episode.title} watched` })
+  ).toBeChecked();
+});
+
+test('an incomplete season rejects a watch during a TMDB outage without partial tracking', async ({
+  page
+}) => {
+  await signUp(page, uniqueUser('outage-season'));
+  const { headers, season, episode, anotherEpisode, editor } = await importedSeason(page);
+
+  await editor.getByRole('button', { name: `Mark ${season.title} watched` }).click();
+  await expect(
+    editor.getByText(
+      'Cannot mark this season watched: its episode list is incomplete and could not be loaded.'
+    )
+  ).toBeVisible();
+
+  const response = await page.request.get('/api/tracking', { headers });
+  await expect(response).toBeOK();
+  const items: LibraryEntry[] = await response.json();
+  expect(items.some(({ entry }) => [episode.id, anotherEpisode.id].includes(entry.id))).toBe(false);
+
+  await page.reload();
+  const afterReload = await page.request.get('/api/tracking', { headers });
+  await expect(afterReload).toBeOK();
+  const reloaded: LibraryEntry[] = await afterReload.json();
+  expect(reloaded.some(({ entry }) => [episode.id, anotherEpisode.id].includes(entry.id))).toBe(
+    false
+  );
+});
+
+test('manual entries and existing catalog remain usable during a TMDB outage', async ({ page }) => {
+  await signUp(page, uniqueUser('provider-outage'));
+  const existing = `Existing ${crypto.randomUUID()}`;
+  await addManualMovie(page, { title: existing });
+  await page.route('**/api/search**', (route) =>
+    route.fulfill({ status: 503, body: 'Unavailable' })
+  );
+  await page.route('**/api/search/**', (route) =>
+    route.fulfill({ status: 503, body: 'Unavailable' })
+  );
+
+  const manual = `Manual ${crypto.randomUUID()}`;
+  await addManualMovie(page, { title: manual });
+  await expect(page.locator('section.cards button.card', { hasText: existing })).toBeVisible();
+  await expect(page.locator('section.cards button.card', { hasText: manual })).toBeVisible();
+  await page.reload();
+  await expect(page.locator('section.cards button.card', { hasText: existing })).toBeVisible();
+  await expect(page.locator('section.cards button.card', { hasText: manual })).toBeVisible();
 });

@@ -37,7 +37,6 @@
     library: Pick<
       Library,
       | 'catalog'
-      | 'offline'
       | 'itemFor'
       | 'add'
       | 'loadSeasonEpisodes'
@@ -170,9 +169,11 @@
     checkbox: HTMLInputElement,
     previousWatched: boolean
   ) {
+    const watched = checkbox.checked;
+    checkbox.checked = previousWatched;
     void runAction(
       `ep-toggle:${episode.id}`,
-      () => library.setEpisodeWatched(episode.id, checkbox.checked),
+      () => library.setEpisodeWatched(episode.id, watched),
       () => {
         checkbox.checked = previousWatched;
       }
@@ -265,7 +266,8 @@
         {@const watchedCount = episodes.filter(
           (ep) => library.itemFor(ep.id)?.tracking.status === 'completed'
         ).length}
-        {@const totalCount = episodes.length || season.metadata.episodeCount}
+        {@const totalCount = season.metadata.episodeCount ?? episodes.length}
+        {@const complete = !isTmdbSeason(season) || seasonEpisodesLoaded(season, episodes)}
         <li class="season-row">
           <div class="season-head">
             <button
@@ -279,7 +281,8 @@
                 <strong>{season.title}</strong>
                 <small class="ml-2 text-[var(--muted)]">
                   {#if episodes.length}
-                    {watchedCount}/{episodes.length}
+                    {watchedCount}/{totalCount}{#if !complete}
+                      (incomplete){/if}
                   {:else if totalCount !== undefined}
                     {totalCount} {totalCount === 1 ? 'ep' : 'eps'}
                   {/if}
@@ -333,11 +336,9 @@
               {:else if seasonError}
                 <p class="text-sm py-2" role="alert">
                   {seasonError}
-                  {#if !library.offline}
-                    <button type="button" class="link ml-2" onclick={() => loadSeason(season)}>
-                      Retry
-                    </button>
-                  {/if}
+                  <button type="button" class="link ml-2" onclick={() => loadSeason(season)}>
+                    Retry
+                  </button>
                 </p>
               {/if}
               {#if episodes.length}

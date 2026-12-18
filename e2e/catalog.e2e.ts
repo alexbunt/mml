@@ -1,14 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { CatalogEntry } from '../src/lib/catalog';
 import type { LibraryEntry } from '../src/lib/tracking';
-import {
-  addManualMovie,
-  closeEditor,
-  getSessionUserId,
-  signUp,
-  uniqueUser,
-  waitForSynced
-} from './helpers';
+import { addManualMovie, closeEditor, getSessionUserId, signUp, uniqueUser } from './helpers';
 
 test('separates shared Dune catalog entries from private library and tracking', async ({
   page: alice,
@@ -71,14 +64,12 @@ test('separates shared Dune catalog entries from private library and tracking', 
   await aliceDialog.getByRole('button', { name: /2021/ }).click();
   await aliceDialog.getByRole('button', { name: 'Add to library' }).click();
   await expect(aliceDialog).toBeHidden();
-  await waitForSynced(alice);
 
   await searchProvider();
   await aliceDialog.getByRole('button', { name: /1984/ }).click();
   await expect(aliceDialog.getByText(original.overview)).toBeVisible();
   await aliceDialog.getByRole('button', { name: 'Add to catalog' }).click();
   await expect(aliceDialog).toBeHidden();
-  await waitForSynced(alice);
 
   const aliceCards = alice.locator('section.cards button.card');
   await expect(aliceCards).toHaveCount(1);
@@ -111,7 +102,6 @@ test('separates shared Dune catalog entries from private library and tracking', 
     await aliceEdit.getByLabel('Status').selectOption('queued');
     await aliceEdit.getByLabel('Private notes').fill('Alice’s notes');
     await closeEditor(aliceEdit);
-    await waitForSynced(alice);
     const aliceTracking = await alice.request.get('/api/tracking', {
       headers: { 'X-MML-User': aliceId }
     });
@@ -124,7 +114,6 @@ test('separates shared Dune catalog entries from private library and tracking', 
 
     await addRecent.click();
     await expect(bobDialog).toBeHidden();
-    await waitForSynced(bob);
     await bob.reload();
     const bobCard = bob.locator('section.cards button.card');
     await expect(bobCard).toHaveCount(1);
@@ -192,11 +181,11 @@ test('groups tracked episodes and chapters once without tracking their parents',
   await editor.getByRole('button', { name: new RegExp(`^${season.title}`) }).click();
   const watched = editor.getByRole('checkbox', { name: `Mark ${episode.title} watched` });
   await expect(watched).not.toBeChecked();
-  await watched.check();
+  await watched.click();
+  await expect(watched).toBeChecked();
   await editor.getByRole('button', { name: `Watch ${episode.title} again` }).click();
   await expect(editor.getByText(/2x/)).toBeVisible();
   await editor.getByRole('button', { name: 'Close', exact: true }).click();
-  await waitForSynced(page);
   await expect(page.locator('main h3').filter({ hasText: episode.title })).toHaveCount(0);
 
   const summary = page.locator('main details > summary');
@@ -309,7 +298,6 @@ test('keeps multi-reference Anime movie unified, mixed-format Queue unified, and
   const collisionTitle = `Collision ${crypto.randomUUID().slice(0, 8)}`;
   await addManualMovie(alice, { title: collisionTitle, year: 2020 });
   await addManualMovie(alice, { title: collisionTitle, year: 2020 });
-  await waitForSynced(alice);
 
   await alice.reload();
   await expect(alice.locator('section.cards button.card', { hasText: collisionTitle })).toHaveCount(
@@ -343,7 +331,6 @@ test('keeps multi-reference Anime movie unified, mixed-format Queue unified, and
   await expect
     .poll(queueTitles)
     .toEqual([volumeResult.entry.title, animeTitle, seriesResult.entry.title]);
-  await waitForSynced(alice);
 
   await alice.reload();
   await nav.getByRole('button', { name: 'Queue', exact: true }).click();
@@ -450,9 +437,8 @@ test('converges concurrent exact-reference adds after a lost response and signal
       aliceDialog.getByRole('button', { name: 'Add to library' }).click(),
       bobDialog.getByRole('button', { name: 'Add to catalog' }).click()
     ]);
-    await expect(aliceDialog).toBeHidden();
     await expect(bobDialog).toBeHidden();
-    await waitForSynced(bob);
+    await expect(aliceDialog.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
     await expect.poll(() => lostAliceKey).not.toBe('');
 
     // Alice retries her lost write using the same Idempotency-Key and converges cleanly.
@@ -462,8 +448,8 @@ test('converges concurrent exact-reference adds after a lost response and signal
         replayedKey = req.headers()['idempotency-key'] ?? '';
       }
     });
-    await alice.getByRole('button', { name: 'Sync library' }).click();
-    await waitForSynced(alice);
+    await aliceDialog.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(aliceDialog).toBeHidden();
     expect(replayedKey).toBe(lostAliceKey);
 
     // Only one Catalog UUID exists for refA; only Alice has a Library membership.
@@ -488,7 +474,6 @@ test('converges concurrent exact-reference adds after a lost response and signal
     const aliceEdit = alice.getByRole('dialog', { name: 'Edit movie' });
     await aliceEdit.getByLabel('Private notes').fill('Alice keeps this');
     await closeEditor(aliceEdit);
-    await waitForSynced(alice);
 
     const bobEntryRes = await bob.request.post('/api/catalog', {
       headers: { 'X-MML-User': bobId, 'Idempotency-Key': crypto.randomUUID() },

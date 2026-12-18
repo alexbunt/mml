@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { SvelteMap } from 'svelte/reactivity';
   import {
     LibraryBig,
     ListOrdered,
@@ -14,7 +13,6 @@
     ChevronDown,
     LayoutGrid,
     List,
-    CloudOff,
     RefreshCw,
     LoaderCircle,
     Download,
@@ -29,7 +27,7 @@
   import { authClient, loginProvider, type Session } from './auth-client';
   import type { CatalogEntry } from './catalog';
   import type { SeriesEntry } from './tv';
-  import { Library, type PendingRow } from './library.svelte';
+  import { Library } from './library.svelte';
   import Administrators from './Administrators.svelte';
   import AdminPanel from './AdminPanel.svelte';
   import Editor from './Editor.svelte';
@@ -67,12 +65,9 @@
   let userMenuEl: HTMLDivElement | undefined;
   let message = $state('');
   let accountError = $state('');
-  let confirmSignOut = $state(false);
   let signingOut = $state(false);
   let linkingProvider = $state('');
-  let retryWarning = $state('');
   let moving = $state.raw<{ id: string; step: -1 | 1 }>();
-  const resolving = new SvelteMap<string, 'keep' | 'discard'>();
   const watching = $derived(
     library.items.filter(
       (item) => item.entry.format === 'movie' && item.tracking.status === 'in-progress'
@@ -181,33 +176,8 @@
     }
   }
   async function sync() {
-    if (library.syncing) return;
-    retryWarning = library.warning;
-    try {
-      await library.sync();
-    } finally {
-      retryWarning = '';
-    }
-  }
-  async function resolve(row: PendingRow, action: 'keep' | 'discard') {
-    const id = row.entryId;
-    if (resolving.has(id)) return;
-    resolving.set(id, action);
-    try {
-      await act(action === 'keep' ? library.save(row.tracking, true) : library.discard(row));
-    } finally {
-      resolving.delete(id);
-    }
-  }
-  async function discardCatalog(key: string) {
-    const id = `catalog:${key}`;
-    if (resolving.has(id)) return;
-    resolving.set(id, 'discard');
-    try {
-      await act(library.discardCatalog(key));
-    } finally {
-      resolving.delete(id);
-    }
+    if (library.syncing || library.pending) return;
+    await act(library.retryableWrite ? library.retry() : library.refresh());
   }
   async function move(item: LibraryEntry, step: -1 | 1) {
     if (moving) return;
@@ -218,9 +188,18 @@
       moving = undefined;
     }
   }
+  function download() {
+    const url = URL.createObjectURL(
+      new Blob([JSON.stringify(library.items, null, 2)], { type: 'application/json' })
+    );
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'mml-library.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
   function openAccount() {
     accountError = '';
-    if (!signingOut) confirmSignOut = false;
     account.showModal();
   }
   async function linkProvider(provider: string) {
@@ -235,35 +214,20 @@
       linkingProvider = '';
     }
   }
-  async function signOut(force = false) {
-    if (signingOut || linkingProvider || (library.loading && !library.pending.length)) return;
+  async function signOut() {
+    if (signingOut || linkingProvider || library.pending) return;
     accountError = '';
-    if (!force && library.pending.length) {
-      confirmSignOut = true;
-      return;
-    }
     signingOut = true;
     try {
       const result = await authClient.signOut();
       if (result.error) throw new Error();
       await library.destroy().catch(() => {});
-      localStorage.removeItem('mml-session');
       location.replace('/');
     } catch {
       accountError = 'Connect to the server to sign out.';
     } finally {
       signingOut = false;
     }
-  }
-  function download() {
-    const url = URL.createObjectURL(
-      new Blob([JSON.stringify(library.items, null, 2)], { type: 'application/json' })
-    );
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'mml-library.json';
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 </script>
 
@@ -348,14 +312,12 @@
       {/each}
     </nav>
     <div class="line">
-      {#if library.offline}<span class="line"><CloudOff size={16} />Offline</span>{/if}
-      {#if library.pending.length}<small>{library.pending.length} pending</small>{/if}
       <button
         class="icon"
-        aria-label="Sync library"
+        aria-label="Refresh library"
         aria-busy={library.syncing}
-        disabled={library.syncing}
-        onclick={sync}
+        disabled={library.syncing || library.pending}
+        onclick={() => void act(library.refresh())}
       >
         <RefreshCw class={library.syncing ? 'motion-safe:animate-spin' : ''} size={17} />
       </button>
@@ -410,68 +372,20 @@
   {#if message}<p role="alert" class="mb-4">
       {message} <button class="link" onclick={() => (message = '')}>Dismiss</button>
     </p>{/if}
-  {#if library.warning || retryWarning}<p role="alert" class="mb-4">
-      {library.warning || retryWarning}
-      <button class="link" aria-busy={library.syncing} disabled={library.syncing} onclick={sync}>
-        {#if library.syncing}<LoaderCircle class="motion-safe:animate-spin" size={16} />{/if}
-        {library.syncing ? 'Syncing…' : 'Retry sync'}
-      </button>
-    </p>{/if}
-  {#each library.catalogErrors as { key, entry, error } (key)}
-    {@const discarding = resolving.has(`catalog:${key}`)}
-    <section class="notice">
-      <p role="alert"><strong>{entry.title}</strong> · {error}</p>
-      <button
-        class="link"
-        aria-busy={discarding}
-        disabled={discarding}
-        onclick={() => discardCatalog(key)}
-      >
-        {#if discarding}
-          <LoaderCircle class="motion-safe:animate-spin" size={16} />Discarding catalog change…
-        {:else}Discard catalog change{/if}
-      </button>
-    </section>
-  {/each}
-  {#each library.pendingRows as row (row.entryId)}
-    {#if row.conflict || row.error}
-      <section class="notice">
-        <strong>{row.entry.title}</strong> · {row.error || 'Edited on another device.'}
-        {#if row.conflict}
-          <details>
-            <summary>Compare edits</summary>
-            <div class="grid grid-cols-2 gap-4">
-              {#each [row.tracking, row.conflict] as version, i (i)}<div>
-                  {i ? 'Server' : 'This device'}
-                  <pre>{JSON.stringify(version, null, 2)}</pre>
-                </div>{/each}
-            </div>
-          </details>
-          <button
-            class="link"
-            aria-busy={resolving.get(row.entryId) === 'keep'}
-            disabled={resolving.has(row.entryId)}
-            onclick={() => resolve(row, 'keep')}
-          >
-            {#if resolving.get(row.entryId) === 'keep'}
-              <LoaderCircle class="motion-safe:animate-spin" size={16} />Keeping local edit…
-            {:else}Keep local{/if}
-          </button>
-        {/if}
+  {#if library.warning || library.stale}<p role="alert" class="mb-4">
+      {#if library.stale}Data may be stale.
+      {/if}{library.warning}
+      {#if editing === undefined && editingUntracked === null}
         <button
           class="link"
-          aria-busy={resolving.get(row.entryId) === 'discard'}
-          disabled={resolving.has(row.entryId)}
-          onclick={() => resolve(row, 'discard')}
+          aria-busy={library.syncing || library.pending}
+          disabled={library.syncing || library.pending}
+          onclick={sync}
         >
-          {#if resolving.get(row.entryId) === 'discard'}
-            <LoaderCircle class="motion-safe:animate-spin" size={16} />
-            {row.conflict ? 'Using server version…' : 'Discarding local edit…'}
-          {:else}{row.conflict ? 'Use server' : 'Discard local edit'}{/if}
+          {library.syncing || library.pending ? 'Retrying…' : 'Retry'}
         </button>
-      </section>
-    {/if}
-  {/each}
+      {/if}
+    </p>{/if}
   <div class="between mb-7">
     <h1>{tab === 'Library' ? 'My library' : tab === 'Admin' ? 'Admin panel' : tab}</h1>
     {#if tab !== 'Admin'}
@@ -484,6 +398,8 @@
     <p class="line" role="status">
       <LoaderCircle class="motion-safe:animate-spin" size={18} />Loading library…
     </p>
+  {:else if library.stale && !library.items.length && !library.catalog.length}
+    <p>Could not load library. Retry when the instance is available.</p>
   {:else if tab === 'Library' && !library.items.length}
     <section class="empty">
       <h2>Start your library</h2>
@@ -697,7 +613,6 @@
   bind:this={account}
   onclose={() => {
     accountError = '';
-    if (!signingOut) confirmSignOut = false;
   }}
   aria-label="Account settings"
 >
@@ -718,59 +633,40 @@
       <Administrators
         {library}
         userId={user.id}
-        visible={!confirmSignOut}
+        visible={true}
         disabled={signingOut || !!linkingProvider}
         focusAccount={() => closeAccount.focus()}
       />
     {/key}
   {/if}
-  {#if confirmSignOut}
-    <p class="mt-4">
-      You have {library.pending.length} unsynced local {library.pending.length === 1
-        ? 'edit'
-        : 'edits'}. Signing out removes this device’s local copy.
-    </p>
-    <div class="line my-6">
-      <button class="secondary" disabled={signingOut} onclick={() => (confirmSignOut = false)}>
-        Cancel
-      </button>
-      <button
-        class="danger"
-        aria-busy={signingOut}
-        disabled={signingOut}
-        onclick={() => signOut(true)}
-      >
-        {#if signingOut}<LoaderCircle class="motion-safe:animate-spin" size={16} />Signing out…
-        {:else}Sign out anyway{/if}
-      </button>
-    </div>
-  {:else}
-    {#each session.providers as provider (provider.id)}
-      <button
-        class="secondary mt-4 w-full"
-        aria-busy={linkingProvider === provider.id}
-        disabled={!!linkingProvider || signingOut || session.linked.includes(provider.id)}
-        onclick={() => linkProvider(provider.id)}
-      >
-        {#if linkingProvider === provider.id}
-          <LoaderCircle class="motion-safe:animate-spin" size={16} />{provider.name} · Linking…
-        {:else}
-          {provider.name} · {session.linked.includes(provider.id) ? 'Linked' : 'Link account'}
-        {/if}
-      </button>
-    {/each}
-    <div class="between my-6">
-      <button class="secondary" onclick={download}><Download size={16} />Export JSON</button><button
-        class="link"
-        aria-busy={signingOut}
-        disabled={signingOut || !!linkingProvider || (library.loading && !library.pending.length)}
-        onclick={() => signOut()}
-      >
-        {#if signingOut}<LoaderCircle class="motion-safe:animate-spin" size={16} />Signing out…
-        {:else}<LogOut size={16} />Sign out{/if}
-      </button>
-    </div>
-  {/if}
+  {#each session.providers as provider (provider.id)}
+    <button
+      class="secondary mt-4 w-full"
+      aria-busy={linkingProvider === provider.id}
+      disabled={!!linkingProvider || signingOut || session.linked.includes(provider.id)}
+      onclick={() => linkProvider(provider.id)}
+    >
+      {#if linkingProvider === provider.id}
+        <LoaderCircle class="motion-safe:animate-spin" size={16} />{provider.name} · Linking…
+      {:else}
+        {provider.name} · {session.linked.includes(provider.id) ? 'Linked' : 'Link account'}
+      {/if}
+    </button>
+  {/each}
+  <div class="between my-6">
+    <button class="secondary" disabled={library.loading} onclick={download}>
+      <Download size={16} />Export JSON
+    </button>
+    <button
+      class="link"
+      aria-busy={signingOut}
+      disabled={signingOut || !!linkingProvider || library.pending}
+      onclick={() => signOut()}
+    >
+      {#if signingOut}<LoaderCircle class="motion-safe:animate-spin" size={16} />Signing out…
+      {:else}<LogOut size={16} />Sign out{/if}
+    </button>
+  </div>
   {#if accountError}<p role="alert">{accountError}</p>{/if}
   <small>This product uses the TMDB API but is not endorsed or certified by TMDB.</small>
 </dialog>
@@ -1027,16 +923,6 @@
   button.row:hover,
   .watching button:hover {
     background: var(--surface);
-  }
-  .notice {
-    border: 1px solid #fab387;
-    padding: 16px;
-    margin-bottom: 20px;
-    border-radius: 10px;
-  }
-  pre {
-    font-size: 12px;
-    overflow: auto;
   }
   @media (max-width: 820px) {
     nav {
