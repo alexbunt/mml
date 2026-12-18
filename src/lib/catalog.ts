@@ -81,7 +81,8 @@ const season = catalogVariant(
   z.strictObject({
     ...partAddress,
     airDate,
-    episodeCount: z.int32().nonnegative().optional()
+    episodeCount: z.int32().nonnegative().optional(),
+    loadedEpisodeNumbers: z.array(z.int().positive()).optional()
   })
 );
 const episode = catalogVariant(

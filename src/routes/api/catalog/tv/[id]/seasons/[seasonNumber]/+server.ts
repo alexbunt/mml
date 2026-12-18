@@ -3,17 +3,16 @@ import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { partId, type CatalogEntry } from '#lib/catalog.ts';
 import {
-  hasTmdbEpisodes,
+  seasonEpisodesLoaded,
   isTmdbSeason,
   sortParts,
   tmdbSeriesId,
-  type EpisodeEntry,
-  type SeasonEntry
+  type EpisodeEntry
 } from '#lib/tv.ts';
-import { catalogEntryColumns, importTmdbTvSeason } from '#lib/server/catalog.ts';
+import { catalogEntryColumns } from '#lib/server/catalog.ts';
 import { db } from '#lib/server/db.ts';
 import { catalog } from '#lib/server/movie-schema.ts';
-import { tmdb, tvSeasonDetail } from '#lib/server/tmdb.ts';
+import { loadAndImportTmdbSeason } from '#lib/server/season-queue.ts';
 
 const uuidSchema = z.uuid().toLowerCase();
 const positiveIntParam = /^[1-9]\d*$/;
@@ -63,17 +62,15 @@ export const POST: RequestHandler = async ({ params }) => {
     (await db
       .select(catalogEntryColumns)
       .from(catalog)
-      .where(
-        and(eq(catalog.parentId, seasonId), eq(catalog.format, 'episode'))
-      )) as EpisodeEntry[]
+      .where(and(eq(catalog.parentId, seasonId), eq(catalog.format, 'episode')))) as EpisodeEntry[]
   );
-  if (hasTmdbEpisodes(existingEpisodes)) {
-    return Response.json({ season: season as SeasonEntry, episodes: existingEpisodes });
+  if (seasonEpisodesLoaded(season, existingEpisodes)) {
+    return Response.json({ season, episodes: existingEpisodes });
   }
 
-  const detail = await tmdb(`tv/${externalSeriesId}/season/${seasonNumber}`, tvSeasonDetail);
-  const result = await db.transaction((tx) => importTmdbTvSeason(tx, seasonId, detail.episodes));
-  return 'status' in result
-    ? Response.json({ message: result.message }, { status: result.status })
-    : Response.json(result);
+  const outcome = await loadAndImportTmdbSeason(seasonId, externalSeriesId, seasonNumber);
+  if (!outcome.ok) {
+    return Response.json({ message: outcome.message }, { status: outcome.status });
+  }
+  return Response.json({ season: outcome.season, episodes: outcome.episodes });
 };

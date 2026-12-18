@@ -40,12 +40,19 @@ export function isTmdbSeason(entry: Pick<CatalogEntry, 'format' | 'references'>)
   );
 }
 
-export function hasTmdbEpisodes(
-  episodes: readonly Pick<CatalogEntry, 'format' | 'references'>[]
+export function seasonEpisodesLoaded(
+  season: SeasonEntry,
+  episodes: readonly EpisodeEntry[]
 ): boolean {
-  return episodes.some(
-    (ep) =>
-      ep.format === 'episode' &&
-      ep.references.some((r) => r.provider === 'tmdb' && r.mediaType === 'tv-episode')
-  );
+  // A Tracking pull can deliver a season and only some of its imported episodes.
+  const loaded = season.metadata.loadedEpisodeNumbers;
+  if (!loaded || episodes.length < loaded.length) return false;
+  if (!loaded.length) return true;
+  const missing = new Set(loaded);
+  for (const episode of episodes) {
+    if (episode.references.some((r) => r.provider === 'tmdb' && r.mediaType === 'tv-episode')) {
+      missing.delete(episode.metadata.number);
+    }
+  }
+  return !missing.size;
 }

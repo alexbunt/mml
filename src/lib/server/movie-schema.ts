@@ -10,6 +10,7 @@ import {
   pgTable,
   primaryKey,
   text,
+  timestamp,
   uniqueIndex,
   uuid
 } from 'drizzle-orm/pg-core';
@@ -154,4 +155,30 @@ export const catalogMutations = pgTable(
     collect: boolean().notNull()
   },
   (table) => [primaryKey({ columns: [table.userId, table.id] })]
+);
+
+export const seasonFetchQueue = pgTable(
+  'season_fetch_queue',
+  {
+    seasonId: uuid('season_id')
+      .primaryKey()
+      .references(() => catalog.id, { onDelete: 'cascade' }),
+    seriesId: uuid('series_id')
+      .notNull()
+      .references(() => catalog.id, { onDelete: 'cascade' }),
+    tmdbSeriesId: integer('tmdb_series_id').notNull(),
+    seasonNumber: integer('season_number').notNull(),
+    attempts: integer().notNull().default(0),
+    nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    lastError: text('last_error')
+  },
+  (table) => [
+    index('season_fetch_queue_due_idx').on(
+      table.nextAttemptAt,
+      table.createdAt,
+      table.seasonNumber
+    ),
+    index('season_fetch_queue_series_idx').on(table.seriesId)
+  ]
 );

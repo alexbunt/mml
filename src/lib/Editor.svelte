@@ -41,7 +41,14 @@
     type Tracking,
     type TrackingStatus
   } from './tracking';
-  import type { EpisodeEntry, SeasonEntry, SeriesEntry } from './tv';
+  import {
+    seasonEpisodesLoaded,
+    isTmdbSeason,
+    tmdbSeriesId,
+    type EpisodeEntry,
+    type SeasonEntry,
+    type SeriesEntry
+  } from './tv';
 
   type MovieEntry = Extract<CatalogEntry, { format: 'movie' }>;
   type MediaEntry = MovieEntry | SeriesEntry;
@@ -169,13 +176,13 @@
       | 'save'
       | 'importTmdbSeries'
       | 'loadSeasonEpisodes'
-      | 'toggleEpisodeWatched'
+      | 'setEpisodeWatched'
       | 'watchEpisodeAgain'
       | 'markSeasonWatched'
-      | 'markEpisodesUpTo'
       | 'saveEntryTracking'
-    > &
-      Partial<Pick<Library, 'canonicalIdOf' | 'readEntryItem'>>;
+      | 'canonicalIdOf'
+      | 'readEntryItem'
+    >;
     initial: LibraryEntry | null;
     untracked?: SeriesEntry | null;
     close: () => void;
@@ -186,7 +193,6 @@
   let isUntracked = $state(false);
   let stashedSeries = $state.raw<StashedSeries | null>(null);
   const expandedSeasons = new SvelteSet<string>();
-  const loadedEmptySeasons = new SvelteSet<string>();
   let entry = $state<MediaEntry>();
   let previewSeasonCount = $state<number | null>(null);
   let query = $state('');
@@ -208,7 +214,7 @@
 
   let canonicalSeries = $derived.by((): SeriesEntry | undefined => {
     if (!item || item.entry.format !== 'series') return undefined;
-    const canonicalId = library.canonicalIdOf?.(item.entry.id) ?? item.entry.id;
+    const canonicalId = library.canonicalIdOf(item.entry.id);
     if (canonicalId === item.entry.id) return item.entry;
     const resolved = library.catalog.find(
       (candidate): candidate is SeriesEntry =>
@@ -252,6 +258,22 @@
         normalize(candidate.title) === title
     );
   });
+  async function cacheSeason(season: SeasonEntry) {
+    const id = library.canonicalIdOf(season.id);
+    if (library.offline || !isTmdbSeason(season)) return;
+    const series = library.catalog.find((entry) => entry.id === season.metadata.parentId);
+    if (!series || !tmdbSeriesId(series)) return;
+    const cached = library.catalog.filter(
+      (entry): entry is EpisodeEntry => entry.format === 'episode' && entry.metadata.parentId === id
+    );
+    if (seasonEpisodesLoaded(season, cached)) return;
+    try {
+      await library.loadSeasonEpisodes(series.id, season.metadata.number);
+    } catch (error) {
+      if (item?.entry.id === season.id && !message) message = (error as Error).message;
+    }
+  }
+
   function loadEditable(target: LibraryEntry, targetUntracked: boolean) {
     if (!isEditableItem(target)) return false;
     sourceItem = structuredClone(target);
@@ -266,15 +288,30 @@
     historyOpen = target.tracking.history.length === 1;
     confirmDelete = false;
     message = '';
+    if (target.entry.format === 'season') void cacheSeason(target.entry);
     return true;
   }
 
-  function loadCatalogEntry(target: SeriesEntry | SeasonEntry | EpisodeEntry, existing?: LibraryEntry) {
+  function loadCatalogEntry(
+    target: SeriesEntry | SeasonEntry | EpisodeEntry,
+    existing?: LibraryEntry
+  ) {
     return loadEditable(existing ?? trackEntry(target, Date.now()), !existing);
   }
 
   async function openPartEditor(part: SeasonEntry | EpisodeEntry) {
-    if (item && isSeriesItem(item) && sourceItem && isSeriesItem(sourceItem) && canonicalSeries) {
+    if (
+      busy ||
+      !item ||
+      !isSeriesItem(item) ||
+      !sourceItem ||
+      !isSeriesItem(sourceItem) ||
+      !canonicalSeries
+    )
+      return;
+    pending = 'open';
+    try {
+      const existing = await library.readEntryItem(part.id);
       stashedSeries = {
         canonicalSeries,
         item: $state.snapshot(item) as SeriesItem,
@@ -286,10 +323,12 @@
         autoHistory,
         historyOpen
       };
+      loadCatalogEntry(part, existing);
+    } catch (error) {
+      message = (error as Error).message;
+    } finally {
+      pending = undefined;
     }
-    const existing =
-      (await library.readEntryItem?.(part.id)) ?? library.itemFor(part.id);
-    loadCatalogEntry(part, existing);
   }
 
   function backToSeries() {
@@ -851,7 +890,12 @@
       }}
     >
       {#if stashedSeries}
-        <button type="button" class="link justify-self-start" disabled={busy} onclick={backToSeries}>
+        <button
+          type="button"
+          class="link justify-self-start"
+          disabled={busy}
+          onclick={backToSeries}
+        >
           <ArrowLeft size={15} />Back to {stashedSeries.canonicalSeries.title}
         </button>
       {/if}
@@ -948,7 +992,6 @@
           series={canonicalSeries}
           {busy}
           expanded={expandedSeasons}
-          loadedEmpty={loadedEmptySeasons}
           onEditEntry={(part) => void openPartEditor(part)}
           onError={(err) => (message = err)}
         />
@@ -995,7 +1038,7 @@
             <Plus size={15} />Add viewing
           </button>
         </details>
-      {:else if item.entry.format === 'episode' || item.entry.format === 'season'}
+      {:else}
         <div>
           <button type="button" class="link" disabled={busy} onclick={appendViewing}>
             <Plus size={15} />Add viewing

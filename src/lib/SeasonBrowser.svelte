@@ -15,7 +15,7 @@
   import type { Library } from './library.svelte';
   import { today } from './tracking';
   import {
-    hasTmdbEpisodes,
+    seasonEpisodesLoaded,
     isReleased,
     isTmdbSeason,
     sortParts,
@@ -30,7 +30,6 @@
     series,
     busy = false,
     expanded = new SvelteSet<string>(),
-    loadedEmpty = new SvelteSet<string>(),
     onEditEntry,
     onError
   }: {
@@ -41,15 +40,13 @@
       | 'itemFor'
       | 'add'
       | 'loadSeasonEpisodes'
-      | 'toggleEpisodeWatched'
+      | 'setEpisodeWatched'
       | 'watchEpisodeAgain'
       | 'markSeasonWatched'
-      | 'markEpisodesUpTo'
     >;
     series: SeriesEntry;
     busy?: boolean;
     expanded?: SvelteSet<string>;
-    loadedEmpty?: SvelteSet<string>;
     onEditEntry: (entry: SeasonEntry | EpisodeEntry) => void;
     onError?: (message: string) => void;
   } = $props();
@@ -113,8 +110,7 @@
     seasonErrors.delete(season.id);
     loadingSeasons.add(season.id);
     try {
-      const episodes = await library.loadSeasonEpisodes(series.id, season.metadata.number);
-      if (!episodes.length) loadedEmpty.add(season.id);
+      await library.loadSeasonEpisodes(series.id, season.metadata.number);
     } catch (e) {
       seasonErrors.set(season.id, e instanceof Error ? e.message : 'Could not load episodes.');
     } finally {
@@ -129,7 +125,7 @@
     }
     expanded.add(season.id);
     const cached = episodesBySeason.get(season.id) ?? [];
-    if (isTmdb && isTmdbSeason(season) && !hasTmdbEpisodes(cached) && !loadedEmpty.has(season.id)) {
+    if (isTmdb && isTmdbSeason(season) && !seasonEpisodesLoaded(season, cached)) {
       void loadSeason(season);
     }
   }
@@ -150,7 +146,8 @@
 
   function handleMarkSeasonWatched(season: SeasonEntry) {
     void runAction(`season-watch:${season.id}`, async () => {
-      await library.markSeasonWatched(series.id, season.id);
+      await library.markSeasonWatched(season.id);
+      seasonErrors.delete(season.id);
       expanded.add(season.id);
     });
   }
@@ -162,7 +159,7 @@
   ) {
     void runAction(
       `ep-toggle:${episode.id}`,
-      () => library.toggleEpisodeWatched(episode.id),
+      () => library.setEpisodeWatched(episode.id, checkbox.checked),
       () => {
         checkbox.checked = previousWatched;
       }
@@ -174,9 +171,41 @@
   }
 
   function handleMarkUpToHere(season: SeasonEntry, episode: EpisodeEntry) {
-    void runAction(`ep-upto:${episode.id}`, () =>
-      library.markEpisodesUpTo(season.id, episode.metadata.number)
+    void runAction(`ep-upto:${episode.id}`, async () => {
+      await library.markSeasonWatched(season.id, episode.metadata.number);
+      seasonErrors.delete(season.id);
+    });
+  }
+
+  async function addPart(
+    parentId: string,
+    format: 'season' | 'episode',
+    number: number,
+    title: string,
+    date: string
+  ) {
+    const id = await partId(parentId, format, number);
+    const year = Number(date.slice(0, 4));
+    await library.add(
+      catalogEntrySchema.parse({
+        id,
+        format,
+        title: title.trim() || `${format === 'season' ? 'Season' : 'Episode'} ${number}`,
+        year: year >= 1800 && year <= 9999 ? year : null,
+        poster: null,
+        overview: '',
+        classifications: [],
+        references: [],
+        metadata: {
+          parentId,
+          number,
+          airDate: date || null,
+          ...(format === 'episode' && { runtime: episodeRuntime ?? null })
+        }
+      }),
+      false
     );
+    return id;
   }
 
   function addManualSeason() {
@@ -186,25 +215,7 @@
       if (seasons.some((season) => season.metadata.number === num)) {
         throw new Error(`Season ${num} already exists.`);
       }
-      const id = await partId(series.id, 'season', num);
-      const airDate = seasonAirDate || null;
-      const year = airDate ? Number(airDate.slice(0, 4)) : null;
-      const parsed = catalogEntrySchema.parse({
-        id,
-        format: 'season',
-        title: seasonTitle.trim() || `Season ${num}`,
-        year: Number.isInteger(year) && year! >= 1800 && year! <= 9999 ? year : null,
-        poster: null,
-        overview: '',
-        classifications: [],
-        references: [],
-        metadata: {
-          parentId: series.id,
-          number: num,
-          airDate
-        }
-      });
-      await library.add(parsed, false);
+      const id = await addPart(series.id, 'season', num, seasonTitle, seasonAirDate);
       seasonTitle = '';
       seasonAirDate = '';
       seasonNumber = num + 1;
@@ -220,26 +231,7 @@
       if ((episodesBySeason.get(episodeSeasonId) ?? []).some((ep) => ep.metadata.number === num)) {
         throw new Error(`Episode ${num} already exists in this season.`);
       }
-      const id = await partId(episodeSeasonId, 'episode', num);
-      const airDate = episodeAirDate || null;
-      const year = airDate ? Number(airDate.slice(0, 4)) : null;
-      const parsed = catalogEntrySchema.parse({
-        id,
-        format: 'episode',
-        title: episodeTitle.trim() || `Episode ${num}`,
-        year: Number.isInteger(year) && year! >= 1800 && year! <= 9999 ? year : null,
-        poster: null,
-        overview: '',
-        classifications: [],
-        references: [],
-        metadata: {
-          parentId: episodeSeasonId,
-          number: num,
-          runtime: episodeRuntime ?? null,
-          airDate
-        }
-      });
-      await library.add(parsed, false);
+      await addPart(episodeSeasonId, 'episode', num, episodeTitle, episodeAirDate);
       episodeTitle = '';
       episodeRuntime = null;
       episodeAirDate = '';
@@ -334,7 +326,8 @@
                     </button>
                   {/if}
                 </p>
-              {:else if episodes.length}
+              {/if}
+              {#if episodes.length}
                 <ul class="episode-list">
                   {#each episodes as episode (episode.id)}
                     {@const epTracked = library.itemFor(episode.id)}
@@ -367,7 +360,9 @@
                         <small class="episode-meta">
                           {#if episode.metadata.runtime}{episode.metadata.runtime} min{/if}
                           {#if episode.metadata.airDate}
-                            {#if episode.metadata.runtime} · {/if}{episode.metadata.airDate}
+                            {#if episode.metadata.runtime}
+                              ·
+                            {/if}{episode.metadata.airDate}
                           {/if}
                           {#if !released}
                             <span class="upcoming-badge">Upcoming</span>
@@ -397,22 +392,20 @@
                             <RotateCcw size={13} />Watch again
                           </button>
                         {/if}
-                        {#if released}
-                          <button
-                            type="button"
-                            class="link text-xs"
-                            aria-label={`Mark up to ${episode.title} watched`}
-                            disabled={actionBusy}
-                            onclick={() => handleMarkUpToHere(season, episode)}
-                          >
-                            Mark up to here
-                          </button>
-                        {/if}
+                        <button
+                          type="button"
+                          class="link text-xs"
+                          aria-label={`Mark up to ${episode.title} watched`}
+                          disabled={actionBusy || isLoading}
+                          onclick={() => handleMarkUpToHere(season, episode)}
+                        >
+                          Mark up to here
+                        </button>
                       </div>
                     </li>
                   {/each}
                 </ul>
-              {:else}
+              {:else if !isLoading && !seasonError}
                 <p class="text-sm py-2 text-[var(--muted)]">No episodes yet.</p>
               {/if}
             </div>
@@ -464,12 +457,7 @@
           </select>
         </label>
         <label>
-          Episode #<input
-            type="number"
-            min="1"
-            bind:value={episodeNumber}
-            readonly={actionBusy}
-          />
+          Episode #<input type="number" min="1" bind:value={episodeNumber} readonly={actionBusy} />
         </label>
         <label>
           Episode title<input

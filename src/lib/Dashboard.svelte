@@ -129,17 +129,10 @@
       (entry.format === 'series' && !seriesWithNonTvParts.has(entry.id))
     );
   }
-  function openSeriesGroup(root: SeriesEntry, items: readonly LibraryEntry[]) {
-    const trackedSeries =
-      items.find((item) => library.canonicalIdOf(item.entry.id) === root.id) ??
-      library.itemFor(root.id);
-    if (trackedSeries) {
-      editingUntracked = null;
-      editing = trackedSeries;
-    } else {
-      editingUntracked = root;
-      editing = null;
-    }
+  function openSeriesGroup(root: SeriesEntry) {
+    const tracked = library.itemFor(root.id);
+    editingUntracked = tracked ? null : root;
+    editing = tracked ?? null;
   }
   function openEditor(target: LibraryEntry | null) {
     editingUntracked = null;
@@ -265,10 +258,10 @@
   <div class="grow min-w-0">
     <h3 class="truncate">{title}</h3>
     <p>
-      {#if item.entry.format === 'series' && !seriesWithNonTvParts.has(item.entry.id)}TV · {/if}{item
-        .entry.year
-        ? item.entry.year + ' · '
-        : ''}{statusLabels(item.entry.format)[item.tracking.status]}
+      {#if item.entry.format === 'series' && !seriesWithNonTvParts.has(item.entry.id)}TV ·
+      {/if}{item.entry.year ? item.entry.year + ' · ' : ''}{statusLabels(item.entry.format)[
+        item.tracking.status
+      ]}
     </p>
   </div>
   {#if item.tracking.favourite || item.tracking.rating}
@@ -560,10 +553,7 @@
             {#if seriesItem}
               {@render itemCard(seriesItem)}
             {:else}
-              <button
-                class={grid ? 'card' : 'row'}
-                onclick={() => openSeriesGroup(root, items)}
-              >
+              <button class={grid ? 'card' : 'row'} onclick={() => openSeriesGroup(root)}>
                 {@render poster(root)}
                 <div class="grow min-w-0">
                   <h3 class="truncate">{root.title}</h3>

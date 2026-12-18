@@ -57,8 +57,7 @@ export const film = z
     year: parseYear(item.release_date),
     overview: (item.overview ?? '').slice(0, 20000),
     metadata: {
-      runtime:
-        item.runtime && item.runtime > 0 && item.runtime <= 2147483647 ? item.runtime : null
+      runtime: item.runtime && item.runtime > 0 && item.runtime <= 2147483647 ? item.runtime : null
     },
     classifications: [],
     references: [{ provider: 'tmdb', mediaType: 'movie', externalId: String(item.id) }],
@@ -120,16 +119,17 @@ const rawSeason = z.object({
   poster_path: z.string().nullish()
 });
 
-export type TmdbSeasonDetail = {
+type TmdbPart = {
   number: number;
   title: string;
   year: number | null;
   overview: string;
   poster: string | null;
   airDate: string | null;
-  episodeCount?: number;
   references: ProviderReference[];
 };
+
+export type TmdbSeasonDetail = TmdbPart & { episodeCount?: number };
 
 export type TmdbSeriesDetail = {
   series: Extract<CatalogCandidate, { format: 'series' }>;
@@ -146,27 +146,19 @@ const rawEpisode = z.object({
   still_path: z.string().nullish()
 });
 
-export type TmdbEpisodeDetail = {
-  number: number;
-  title: string;
-  year: number | null;
-  overview: string;
-  poster: string | null;
-  runtime: number | null;
-  airDate: string | null;
-  references: ProviderReference[];
-};
+export type TmdbEpisodeDetail = TmdbPart & { runtime: number | null };
 
 export type TmdbSeasonEpisodesDetail = {
+  seasonId: number;
   seasonNumber: number;
   episodes: TmdbEpisodeDetail[];
 };
 
 export const tvSeasonDetail = z
   .object({
-    id: z.int().positive().nullish(),
-    season_number: z.int(),
-    episodes: z.array(rawEpisode).default([])
+    id: z.int().positive(),
+    season_number: z.int().positive(),
+    episodes: z.array(rawEpisode)
   })
   .transform((item): TmdbSeasonEpisodesDetail => {
     const seen = new Set<number>();
@@ -189,7 +181,11 @@ export const tvSeasonDetail = z
       });
     }
     episodes.sort((a, b) => a.number - b.number);
-    return { seasonNumber: item.season_number, episodes };
+    return { seasonId: item.id, seasonNumber: item.season_number, episodes };
+  })
+  .refine(({ episodes }) => {
+    const ids = episodes.map((episode) => episode.references[0].externalId);
+    return new Set(ids).size === ids.length;
   });
 
 export const tvSeriesDetail = z
@@ -240,17 +236,67 @@ export const tvSeriesDetail = z
     };
   });
 
-export async function tmdb<T>(path: string, schema: z.ZodType<T>): Promise<T> {
+export type TmdbFetchResult<T> =
+  | { ok: true; data: T }
+  | {
+      ok: false;
+      kind: 'unconfigured' | 'not_found' | 'rate_limited' | 'upstream' | 'invalid';
+      retryAfterMs?: number;
+      message: string;
+    };
+
+export async function tmdbSafe<T>(path: string, schema: z.ZodType<T>): Promise<TmdbFetchResult<T>> {
   // SvelteKit's virtual env module doesn't exist when Bun imports the film parser directly.
   const { TMDB_TOKEN: token } = await import('$app/env/private');
-  if (!token) error(503, 'TMDB search is not configured. Add an entry manually or set TMDB_TOKEN.');
+  if (!token) {
+    return {
+      ok: false,
+      kind: 'unconfigured',
+      message: 'TMDB search is not configured. Add an entry manually or set TMDB_TOKEN.'
+    };
+  }
   const response = await fetch('https://api.themoviedb.org/3/' + path, {
     headers: { Authorization: 'Bearer ' + token },
     signal: AbortSignal.timeout(8000)
   }).catch(() => null);
-  if (!response?.ok) error(502, 'TMDB is unavailable. Check the API token or try again later.');
+  if (!response) {
+    return {
+      ok: false,
+      kind: 'upstream',
+      message: 'TMDB is unavailable. Check the API token or try again later.'
+    };
+  }
+  if (response.status === 429) {
+    const retryHeader = Number(response.headers.get('Retry-After'));
+    const retryAfterMs =
+      Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader * 1000 : undefined;
+    return {
+      ok: false,
+      kind: 'rate_limited',
+      retryAfterMs,
+      message: 'TMDB rate limit exceeded.'
+    };
+  }
+  if (response.status === 404) {
+    return { ok: false, kind: 'not_found', message: 'TMDB resource not found.' };
+  }
+  if (!response.ok) {
+    return {
+      ok: false,
+      kind: 'upstream',
+      message: 'TMDB is unavailable. Check the API token or try again later.'
+    };
+  }
   const raw = await response.json().catch(() => null);
   const data = schema.safeParse(raw);
-  if (!data.success) error(502, 'Unexpected TMDB data.');
-  return data.data;
+  if (!data.success) {
+    return { ok: false, kind: 'invalid', message: 'Unexpected TMDB data.' };
+  }
+  return { ok: true, data: data.data };
+}
+
+export async function tmdb<T>(path: string, schema: z.ZodType<T>): Promise<T> {
+  const result = await tmdbSafe(path, schema);
+  if (result.ok) return result.data;
+  error(result.kind === 'unconfigured' ? 503 : 502, result.message);
 }

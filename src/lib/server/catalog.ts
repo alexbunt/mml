@@ -16,12 +16,25 @@ import {
   type ProviderReference
 } from '../catalog';
 import type { Tracking } from '../tracking';
-import type { EpisodeEntry, SeasonEntry, SeriesEntry } from '../tv';
+import {
+  isTmdbSeason,
+  seasonEpisodesLoaded,
+  tmdbSeriesId,
+  type EpisodeEntry,
+  type SeasonEntry,
+  type SeriesEntry
+} from '../tv';
 import { db } from './db';
-import { catalog, catalogReferences, editions, tracking } from './movie-schema';
+import {
+  catalog,
+  catalogReferences,
+  editions,
+  seasonFetchQueue,
+  tracking
+} from './movie-schema';
 import type { TmdbEpisodeDetail, TmdbSeasonDetail, TmdbSeriesDetail } from './tmdb';
 
-type Executor = Pick<typeof db, 'select' | 'insert' | 'update' | 'execute'>;
+type Executor = Pick<typeof db, 'select' | 'insert' | 'update' | 'delete' | 'execute'>;
 
 // Drizzle strips column qualifiers in single-table selects; keep the outer ID explicit.
 const outerCatalogId = sql`${catalog}."id"`;
@@ -205,6 +218,9 @@ export async function writeCatalogEntry(tx: Executor, proposed: CatalogEntry) {
     if (match.kind === 'reuse') current = match.entry;
   }
 
+  if (!current && next.format === 'season' && next.metadata.loadedEpisodeNumbers !== undefined) {
+    return { message: 'Only a season import can mark episodes loaded.', status: 400 } as const;
+  }
   const entry = current ? extendEntry(current, next) : next;
   if (!entry) return identityConflict;
   if (entry === current) return { entry };
@@ -348,20 +364,11 @@ export function reconcileTmdbSeries(
   return { kind: 'create', entry } as const;
 }
 
-type TmdbPartBase = {
-  number: number;
-  title: string;
-  year: number | null;
-  overview: string;
-  poster: string | null;
-  references: ProviderReference[];
-};
-
 function reconcileTmdbPart<Entry extends SeasonEntry | EpisodeEntry>(
   format: Entry['format'],
   parentId: string,
   entryId: string,
-  part: TmdbPartBase,
+  part: TmdbSeasonDetail | TmdbEpisodeDetail,
   claims: readonly CatalogEntry[],
   mergeMetadata: (existing?: Entry['metadata']) => Entry['metadata']
 ) {
@@ -434,7 +441,10 @@ export function reconcileTmdbSeason(
       parentId,
       number: season.number,
       airDate: season.airDate,
-      ...(season.episodeCount !== undefined ? { episodeCount: season.episodeCount } : {})
+      ...(season.episodeCount !== undefined ? { episodeCount: season.episodeCount } : {}),
+      ...(season.episodeCount !== undefined && season.episodeCount !== existing?.episodeCount
+        ? { loadedEpisodeNumbers: undefined }
+        : {})
     })
   );
 }
@@ -477,7 +487,12 @@ export async function importTmdbTvSeries(
   const proposedSeriesId = crypto.randomUUID().toLowerCase();
   await lockCatalogClaims(tx, [proposedSeriesId], detail.series.references);
   const seriesClaims = await findCatalogClaims(tx, [proposedSeriesId], detail.series.references);
-  const seriesPlan = reconcileTmdbSeries(proposedSeriesId, detail.series, refreshedAt, seriesClaims);
+  const seriesPlan = reconcileTmdbSeries(
+    proposedSeriesId,
+    detail.series,
+    refreshedAt,
+    seriesClaims
+  );
   if (seriesPlan.kind === 'conflict') return identityConflict;
 
   const seriesId = seriesPlan.entry.id;
@@ -494,9 +509,8 @@ export async function importTmdbTvSeries(
       : [];
 
   // Reconcile every season before writing anything so a conflict leaves zero partial rows.
-  const seasonPlans: Array<
-    Exclude<ReturnType<typeof reconcileTmdbSeason>, { kind: 'conflict' }>
-  > = [];
+  const seasonPlans: Array<Exclude<ReturnType<typeof reconcileTmdbSeason>, { kind: 'conflict' }>> =
+    [];
   for (let i = 0; i < detail.seasons.length; i++) {
     const seasonPlan = reconcileTmdbSeason(
       seriesId,
@@ -524,6 +538,38 @@ export async function importTmdbTvSeries(
         .where(inArray(catalog.id, seasonIds))) as SeasonEntry[])
     : [];
   savedSeasons.sort((a, b) => a.metadata.number - b.metadata.number);
+  const externalSeriesId = tmdbSeriesId(savedSeries as SeriesEntry);
+  if (externalSeriesId && savedSeasons.length) {
+    const existingEpisodes = (await tx
+      .select(catalogEntryColumns)
+      .from(catalog)
+      .where(
+        and(inArray(catalog.parentId, seasonIds), eq(catalog.format, 'episode'))
+      )) as EpisodeEntry[];
+    const bySeason = new Map<string, EpisodeEntry[]>();
+    for (const ep of existingEpisodes) {
+      const list = bySeason.get(ep.metadata.parentId) ?? [];
+      list.push(ep);
+      bySeason.set(ep.metadata.parentId, list);
+    }
+    const toQueue = savedSeasons
+      .filter(
+        (season) =>
+          isTmdbSeason(season) && !seasonEpisodesLoaded(season, bySeason.get(season.id) ?? [])
+      )
+      .map((season) => ({
+        seasonId: season.id,
+        seriesId,
+        tmdbSeriesId: externalSeriesId,
+        seasonNumber: season.metadata.number
+      }));
+    if (toQueue.length) {
+      await tx
+        .insert(seasonFetchQueue)
+        .values(toQueue)
+        .onConflictDoNothing({ target: seasonFetchQueue.seasonId });
+    }
+  }
   return { entry: savedSeries as SeriesEntry, seasons: savedSeasons };
 }
 
@@ -578,9 +624,50 @@ export async function importTmdbTvSeason(
     episodePlans.push(plan);
   }
 
+  // A shorter or newly supplied runtime must not invalidate anyone's saved minutes.
+  const previous = new Map(
+    claims
+      .filter((entry) => entry.format === 'episode')
+      .map((entry) => [entry.id, entry.metadata.runtime])
+  );
+  const tightened = episodePlans.filter(
+    ({ kind, entry }) =>
+      kind === 'update' &&
+      entry.metadata.runtime != null &&
+      entry.metadata.runtime < (previous.get(entry.id) ?? Infinity)
+  );
+  if (tightened.length) {
+    const maxima = await tx
+      .select({
+        id: tracking.entryId,
+        minutes: sql<number>`max((${tracking.progress}->>'minutes')::integer)`
+      })
+      .from(tracking)
+      .where(
+        inArray(
+          tracking.entryId,
+          tightened.map(({ entry }) => entry.id)
+        )
+      )
+      .groupBy(tracking.entryId);
+    const minutes = new Map(maxima.map((row) => [row.id, row.minutes]));
+    for (const { entry } of tightened) {
+      if ((minutes.get(entry.id) ?? 0) > entry.metadata.runtime!) {
+        entry.metadata.runtime = previous.get(entry.id) ?? null;
+      }
+    }
+  }
   for (const plan of episodePlans) {
     await persistTmdbEntry(tx, plan);
   }
+
+  // Only a successful import can establish completeness, including an empty season.
+  season.metadata.loadedEpisodeNumbers = episodes.map((episode) => episode.number);
+  await tx
+    .update(catalog)
+    .set({ metadata: season.metadata, revision: sql`${catalog.revision} + 1` })
+    .where(eq(catalog.id, season.id));
+  await tx.delete(seasonFetchQueue).where(eq(seasonFetchQueue.seasonId, normalizedSeasonId));
 
   const savedEpisodes = (await tx
     .select(catalogEntryColumns)

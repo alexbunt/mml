@@ -66,10 +66,9 @@ function makeLibrary(
   });
   const items = overrides.items ?? [];
   const loadSeasonEpisodes = vi.fn<Library['loadSeasonEpisodes']>().mockResolvedValue([]);
-  const toggleEpisodeWatched = vi.fn<Library['toggleEpisodeWatched']>().mockResolvedValue(undefined);
+  const setEpisodeWatched = vi.fn<Library['setEpisodeWatched']>().mockResolvedValue(undefined);
   const watchEpisodeAgain = vi.fn<Library['watchEpisodeAgain']>().mockResolvedValue(undefined);
   const markSeasonWatched = vi.fn<Library['markSeasonWatched']>().mockResolvedValue(0);
-  const markEpisodesUpTo = vi.fn<Library['markEpisodesUpTo']>().mockResolvedValue(0);
   const saveEntryTracking = vi.fn<Library['saveEntryTracking']>().mockResolvedValue(undefined);
   const itemFor = (catalogId: string) => items.find((item) => item.entry.id === catalogId);
   const isInLibrary = (candidate: Pick<CatalogEntry, 'id' | 'references'>) => {
@@ -85,15 +84,16 @@ function makeLibrary(
     catalog: overrides.catalog ?? [],
     isInLibrary,
     itemFor,
+    canonicalIdOf: (id: string) => id,
+    readEntryItem: async (id: string) => itemFor(id),
     request,
     save,
     add,
     importTmdbSeries,
     loadSeasonEpisodes,
-    toggleEpisodeWatched,
+    setEpisodeWatched,
     watchEpisodeAgain,
     markSeasonWatched,
-    markEpisodesUpTo,
     saveEntryTracking
   };
   return {
@@ -103,10 +103,9 @@ function makeLibrary(
     add,
     importTmdbSeries,
     loadSeasonEpisodes,
-    toggleEpisodeWatched,
+    setEpisodeWatched,
     watchEpisodeAgain,
     markSeasonWatched,
-    markEpisodesUpTo,
     saveEntryTracking
   };
 }
@@ -317,7 +316,9 @@ describe('Editor.svelte', () => {
     expect(screen.queryByRole('button', { name: /Alien/ })).toBeNull();
 
     await fireEvent.click(
-      screen.getByRole('button', { name: /The First Arrival 1996 Movie In catalog · Add to library/ })
+      screen.getByRole('button', {
+        name: /The First Arrival 1996 Movie In catalog · Add to library/
+      })
     );
     expect(add).toHaveBeenCalledExactlyOnceWith(available, true);
     expect(save).not.toHaveBeenCalled();
@@ -678,17 +679,15 @@ describe('Editor.svelte', () => {
       references: [{ provider: 'tmdb', mediaType: 'tv', externalId: '95396' }]
     };
     const { library, request, importTmdbSeries, add } = makeLibrary();
-    request
-      .mockResolvedValueOnce(Response.json([tvCandidate]))
-      .mockResolvedValueOnce(
-        Response.json({
-          series: { ...tvCandidate, metadata: { seriesStatus: 'ongoing' } },
-          seasons: [
-            { number: 1, title: 'Season 1', episodeCount: 9 },
-            { number: 2, title: 'Season 2', episodeCount: 10 }
-          ]
-        })
-      );
+    request.mockResolvedValueOnce(Response.json([tvCandidate])).mockResolvedValueOnce(
+      Response.json({
+        series: { ...tvCandidate, metadata: { seriesStatus: 'ongoing' } },
+        seasons: [
+          { number: 1, title: 'Season 1', episodeCount: 9 },
+          { number: 2, title: 'Season 2', episodeCount: 10 }
+        ]
+      })
+    );
     const close = vi.fn();
     render(Editor, { library, initial: null, close });
 
@@ -764,7 +763,9 @@ describe('Editor.svelte', () => {
     });
 
     // Add Season 2
-    await fireEvent.input(screen.getByLabelText('Season title'), { target: { value: 'Season Two' } });
+    await fireEvent.input(screen.getByLabelText('Season title'), {
+      target: { value: 'Season Two' }
+    });
     await fireEvent.click(screen.getByRole('button', { name: 'Add season' }));
     await vi.waitFor(() => expect(editAdd).toHaveBeenCalledTimes(1));
     expect(editAdd.mock.calls[0][0]).toEqual({
@@ -781,7 +782,9 @@ describe('Editor.svelte', () => {
 
     // Add Episode 1 to Season 1
     await fireEvent.input(screen.getByLabelText('Episode title'), { target: { value: 'Pilot' } });
-    await fireEvent.input(screen.getByLabelText('Episode runtime (min)'), { target: { value: '45' } });
+    await fireEvent.input(screen.getByLabelText('Episode runtime (min)'), {
+      target: { value: '45' }
+    });
     await fireEvent.click(screen.getByRole('button', { name: 'Add episode' }));
     await vi.waitFor(() => expect(editAdd).toHaveBeenCalledTimes(2));
     expect(editAdd.mock.calls[1][0]).toEqual({
@@ -825,7 +828,13 @@ describe('Editor.svelte', () => {
       overview: '',
       classifications: [],
       references: [{ provider: 'tmdb', mediaType: 'tv-season', externalId: '2001' }],
-      metadata: { parentId: seriesId, number: 1, airDate: '2022-02-18', episodeCount: 3 }
+      metadata: {
+        parentId: seriesId,
+        number: 1,
+        airDate: '2022-02-18',
+        episodeCount: 3,
+        loadedEpisodeNumbers: [1, 2, 3]
+      }
     };
     const season2: CatalogEntry = {
       id: season2Id,
@@ -878,17 +887,11 @@ describe('Editor.svelte', () => {
     ep2Tracked.tracking.history = [{ started: null, finished: '2026-04-01' }];
 
     // Pass seasons intentionally out of order to verify canonical ordering.
-    const {
-      library,
-      loadSeasonEpisodes,
-      toggleEpisodeWatched,
-      watchEpisodeAgain,
-      markSeasonWatched,
-      markEpisodesUpTo
-    } = makeLibrary({
-      catalog: [series, season2, season1, ep1, ep2, ep3],
-      items: [trackEntry(series, 1024), ep2Tracked]
-    });
+    const { library, loadSeasonEpisodes, setEpisodeWatched, watchEpisodeAgain, markSeasonWatched } =
+      makeLibrary({
+        catalog: [series, season2, season1, ep1, ep2, ep3],
+        items: [trackEntry(series, 1024), ep2Tracked]
+      });
 
     render(Editor, { library, initial: trackEntry(series, 1024), close: vi.fn() });
 
@@ -909,7 +912,7 @@ describe('Editor.svelte', () => {
 
     // Toggle Episode 1 watched.
     await fireEvent.click(screen.getByRole('checkbox', { name: /Good News About Hell/ }));
-    await vi.waitFor(() => expect(toggleEpisodeWatched).toHaveBeenCalledExactlyOnceWith(ep1Id));
+    await vi.waitFor(() => expect(setEpisodeWatched).toHaveBeenCalledExactlyOnceWith(ep1Id, true));
 
     // Already-watched Episode 2 offers 1-click Watch again.
     await fireEvent.click(screen.getByRole('button', { name: /Watch Half Loop again/ }));
@@ -917,13 +920,16 @@ describe('Editor.svelte', () => {
 
     // Mark up to here on Episode 2.
     await fireEvent.click(screen.getByRole('button', { name: /Mark up to Half Loop watched/ }));
-    await vi.waitFor(() => expect(markEpisodesUpTo).toHaveBeenCalledExactlyOnceWith(season1Id, 2));
+    await vi.waitFor(() => expect(markSeasonWatched).toHaveBeenCalledWith(season1Id, 2));
+
+    await fireEvent.click(
+      screen.getByRole('button', { name: /Mark up to Future Episode watched/ })
+    );
+    await vi.waitFor(() => expect(markSeasonWatched).toHaveBeenCalledWith(season1Id, 3));
 
     // Mark season watched on Season 2.
     await fireEvent.click(screen.getByRole('button', { name: 'Mark Season 2 watched' }));
-    await vi.waitFor(() =>
-      expect(markSeasonWatched).toHaveBeenCalledExactlyOnceWith(seriesId, season2Id)
-    );
+    await vi.waitFor(() => expect(markSeasonWatched).toHaveBeenCalledWith(season2Id));
   });
 
   it('opens an episode and a season in the full editor with runtime validation, queue, notes, tags, and manual history edits', async () => {
@@ -1086,11 +1092,13 @@ describe('Editor.svelte', () => {
       metadata: { parentId: season1Id, number: 1, runtime: 50, airDate: '2022-02-18' }
     };
 
-    const { library, loadSeasonEpisodes, toggleEpisodeWatched, saveEntryTracking } = makeLibrary({
+    const { library, loadSeasonEpisodes, setEpisodeWatched, saveEntryTracking } = makeLibrary({
       catalog: [series, season1, manualSeason, manualEp1],
       items: [trackEntry(series, 1024)]
     });
-    toggleEpisodeWatched.mockRejectedValueOnce(new Error('Resolve the sync conflict before editing this entry.'));
+    setEpisodeWatched.mockRejectedValueOnce(
+      new Error('Resolve the sync conflict before editing this entry.')
+    );
 
     render(Editor, { library, initial: trackEntry(series, 1024), close: vi.fn() });
 
@@ -1099,19 +1107,29 @@ describe('Editor.svelte', () => {
     expect(loadSeasonEpisodes).not.toHaveBeenCalled();
 
     // Expanding TMDB season with only a manual episode DOES lazily fetch TMDB.
+    loadSeasonEpisodes.mockRejectedValueOnce(new Error('Offline'));
     await fireEvent.click(screen.getByRole('button', { name: /^Season 1/ }));
     await vi.waitFor(() => expect(loadSeasonEpisodes).toHaveBeenCalledExactlyOnceWith(seriesId, 1));
+
+    expect(await screen.findByText('Offline')).toBeTruthy();
 
     // Failed checkbox toggle reverts the DOM checkbox back to unchecked.
     const checkbox = screen.getByRole('checkbox', { name: /Manual Ep 1/ }) as HTMLInputElement;
     expect(checkbox.checked).toBe(false);
     await fireEvent.click(checkbox);
-    await vi.waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    expect(
+      await screen.findByText('Resolve the sync conflict before editing this entry.')
+    ).toBeTruthy();
     expect(checkbox.checked).toBe(false);
 
     // Unsaved series notes survive drilling into Season 1 and returning.
-    await fireEvent.input(screen.getByLabelText('Private notes'), { target: { value: 'Series draft' } });
+    await fireEvent.input(screen.getByLabelText('Private notes'), {
+      target: { value: 'Series draft' }
+    });
     await fireEvent.click(screen.getByRole('button', { name: 'Edit Season 1' }));
+
+    // Opening an unloaded season retries the fetch even without expanding it again.
+    await vi.waitFor(() => expect(loadSeasonEpisodes).toHaveBeenCalledTimes(2));
 
     // Season progress reverts from 100 when switching Completed -> Backlog.
     const progressPct = screen.getByLabelText('Progress (%)') as HTMLInputElement;
@@ -1134,7 +1152,7 @@ describe('Editor.svelte', () => {
     expect(saveEntryTracking.mock.calls[0][1].history).toHaveLength(2);
 
     // Returning to series keeps unsaved series notes and keeps Season 1 expanded.
-    expect((await screen.findByLabelText('Private notes') as HTMLTextAreaElement).value).toBe(
+    expect(((await screen.findByLabelText('Private notes')) as HTMLTextAreaElement).value).toBe(
       'Series draft'
     );
     expect(screen.getByRole('button', { name: /^Season 1/ }).getAttribute('aria-expanded')).toBe(

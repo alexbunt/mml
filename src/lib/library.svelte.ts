@@ -33,7 +33,7 @@ import {
   type Tracking
 } from './tracking';
 import {
-  hasTmdbEpisodes,
+  seasonEpisodesLoaded,
   isTmdbSeason,
   releasedSeasonEpisodes,
   sortParts,
@@ -142,6 +142,40 @@ function rebase(current: Tracking, base: Tracking, target: Tracking): Tracking |
     next = { ...(next ?? target), [field]: value, updatedAt: current.updatedAt };
   }
   return next;
+}
+
+// A first collection can return an existing membership from another device.
+// Rebase disjoint changes, but don't silently replace edits to the same field.
+function overlaps(local: Tracking, base: Tracking, remote: Tracking) {
+  return trackingFields.some(
+    (field) =>
+      field !== 'queueOrder' &&
+      !fieldEquals(field, local[field], base[field]) &&
+      !fieldEquals(field, remote[field], base[field]) &&
+      !fieldEquals(field, local[field], remote[field])
+  );
+}
+
+function catalogOperations(ops: CatalogOp[]) {
+  const predecessors = new Set(ops.map((op) => op.predecessor));
+  const tails = new Map<string, string>();
+  const waiting = new Set<string>();
+  for (const op of ops) {
+    if (!predecessors.has(op.key)) tails.set(op.entry.id, op.key);
+    if (op.after) waiting.add(op.after);
+  }
+  // One new operation per distinct entry in this transaction.
+  return (entry: CatalogEntry, rows: Row[], collect: boolean) => {
+    const key = crypto.randomUUID();
+    const predecessor = tails.get(entry.id);
+    if (!collect) return { key, entry, collect, predecessor };
+    // A pending tombstone must be acknowledged before the new membership.
+    const after = rows.find(
+      (row) => row.tracking.deleted && (row.pending || row.collect) && !waiting.has(row.entryId)
+    )?.entryId;
+    const localId = rows.some((row) => row.entryId === entry.id) ? crypto.randomUUID() : entry.id;
+    return { key, entry, collect, predecessor, after, localId };
+  };
 }
 
 const nextTimestamp = (item: Pick<Tracking, 'updatedAt'>) =>
@@ -311,6 +345,8 @@ export class Library {
   private catalogETag?: string;
   private reconnect?: number;
   private reconnectDelay = 1500;
+  private catchupTimer?: number;
+  private catchupSeries = new Set<string>();
   private seasonLoads = new Map<string, Promise<EpisodeEntry[]>>();
 
   constructor(owner: string) {
@@ -487,8 +523,61 @@ export class Library {
       window.removeEventListener('offline', refresh);
       window.removeEventListener('focus', refresh);
       clearTimeout(this.reconnect);
+      clearTimeout(this.catchupTimer);
+      this.catchupSeries.clear();
       this.db.close();
     };
+  }
+
+  private async hasUnloadedTmdbSeasons(seriesId: string): Promise<boolean> {
+    const catalog = await this.readProjectedCatalog();
+    const seasons = [...catalog.values()].filter(
+      (entry): entry is Extract<CatalogEntry, { format: 'season' }> =>
+        entry.format === 'season' &&
+        entry.metadata.parentId === seriesId &&
+        isTmdbSeason(entry)
+    );
+    if (!seasons.length) return false;
+    const bySeason = new Map<string, EpisodeEntry[]>();
+    for (const entry of catalog.values()) {
+      if (entry.format !== 'episode') continue;
+      const list = bySeason.get(entry.metadata.parentId) ?? [];
+      list.push(entry);
+      bySeason.set(entry.metadata.parentId, list);
+    }
+    return seasons.some((season) => !seasonEpisodesLoaded(season, bySeason.get(season.id) ?? []));
+  }
+
+  private scheduleCatalogCatchup(seriesId: string, step = 0) {
+    const delays = [1500, 3000, 5000, 8000];
+    if (step === 0) this.catchupSeries.add(seriesId);
+    if (step >= delays.length || !navigator.onLine || !this.db.isOpen()) {
+      this.catchupSeries.clear();
+      return;
+    }
+    clearTimeout(this.catchupTimer);
+    this.catchupTimer = window.setTimeout(() => {
+      void (async () => {
+        if (!navigator.onLine || !this.db.isOpen()) return;
+        for (const id of [...this.catchupSeries]) {
+          if (!(await this.hasUnloadedTmdbSeasons(id))) this.catchupSeries.delete(id);
+        }
+        if (!this.catchupSeries.size) return;
+        if (!this.syncing) {
+          await navigator.locks
+            .request('mml-sync-' + this.owner, () => this.pullCatalog())
+            .catch(() => {});
+        }
+        for (const id of [...this.catchupSeries]) {
+          if (!(await this.hasUnloadedTmdbSeasons(id))) this.catchupSeries.delete(id);
+        }
+        if (this.catchupSeries.size && step + 1 < delays.length) {
+          this.scheduleCatalogCatchup(seriesId, step + 1);
+        } else {
+          this.catchupSeries.clear();
+        }
+      })();
+    }, delays[step]);
   }
 
   private scheduleReconnect() {
@@ -544,6 +633,7 @@ export class Library {
           entry: CatalogEntry;
           seasons: CatalogEntry[];
           library: LibraryEntry | null;
+          queued?: number;
         }
       | { message?: string }
       | null;
@@ -574,6 +664,9 @@ export class Library {
       this.catalogETag = '';
       if (track) this.trackingETag = '';
     });
+    if (typeof data.queued === 'number' && data.queued > 0) {
+      this.scheduleCatalogCatchup(entry.id);
+    }
     return { entry, seasons, library: data.library };
   }
 
@@ -583,7 +676,7 @@ export class Library {
     const inFlight = this.seasonLoads.get(cacheKey);
     if (inFlight) return inFlight;
 
-    if (!navigator.onLine || this.offline) {
+    if (!navigator.onLine) {
       return Promise.reject(new Error('Connect to load episodes for this season.'));
     }
 
@@ -594,9 +687,7 @@ export class Library {
           { method: 'POST' }
         );
         const data = (await res.json().catch(() => null)) as
-          | { season: CatalogEntry; episodes: CatalogEntry[] }
-          | { message?: string }
-          | null;
+          { season: CatalogEntry; episodes: CatalogEntry[] } | { message?: string } | null;
         if (!res.ok) {
           throw new Error(
             data && 'message' in data && typeof data.message === 'string'
@@ -607,19 +698,26 @@ export class Library {
         if (!data || !('episodes' in data) || !Array.isArray(data.episodes)) {
           throw new Error('Could not load season episodes.');
         }
-        const season =
-          'season' in data && data.season ? catalogEntrySchema.parse(data.season) : undefined;
+        const season = catalogEntrySchema.parse(data.season);
+        if (
+          season.format !== 'season' ||
+          season.metadata.parentId !== normalizedId ||
+          season.metadata.number !== seasonNumber
+        ) {
+          throw new Error('Unexpected season in episode response.');
+        }
         const episodes = sortParts(
           data.episodes.map((ep) => {
             const parsed = catalogEntrySchema.parse(ep);
-            if (parsed.format !== 'episode') throw new Error('Could not load season episodes.');
+            if (parsed.format !== 'episode' || parsed.metadata.parentId !== season.id) {
+              throw new Error('Unexpected episode in season response.');
+            }
             return parsed;
           })
         );
         await navigator.locks.request('mml-sync-' + this.owner, async () => {
           await this.db.transaction('rw', this.entries, this.meta, async () => {
-            const toCache = season ? [season, ...episodes] : episodes;
-            if (toCache.length) await this.entries.bulkPut(toCache);
+            await this.entries.bulkPut([season, ...episodes]);
             await this.meta.delete('catalogETag');
           });
           this.catalogETag = '';
@@ -674,7 +772,7 @@ export class Library {
         }
       }
 
-      const workingOps = [...ops];
+      const operation = catalogOperations(ops);
       for (const id of uniqueIds) {
         const canonical = entries.get(id)!;
         const rows = rowsByCatalogId.get(id) ?? [];
@@ -706,9 +804,8 @@ export class Library {
           continue;
         }
 
-        const localId = rows.some((row) => row.entryId === canonical.id)
-          ? crypto.randomUUID()
-          : canonical.id;
+        const op = operation(canonical, rows, true);
+        const localId = op.localId!;
         const base: Tracking = {
           ...newTracking(canonical, options?.baseQueueOrder ?? Date.now()),
           entryId: localId
@@ -717,27 +814,7 @@ export class Library {
         if (mutate(draft, false) === false) continue;
         const valid = validateDraft(draft.tracking, canonical);
 
-        const waiting = rows.find(
-          (row) =>
-            row.tracking.deleted &&
-            (row.pending || row.collect) &&
-            !workingOps.some((op) => op.after === row.entryId)
-        );
-        const predecessors = new Set(workingOps.map((op) => op.predecessor));
-        const predecessor = workingOps.find(
-          (op) => op.entry.id === canonical.id && !predecessors.has(op.key)
-        )?.key;
-        const collectKey = crypto.randomUUID();
-        const op: CatalogOp = {
-          key: collectKey,
-          entry: canonical,
-          collect: true,
-          localId,
-          after: waiting?.entryId,
-          predecessor
-        };
         await this.ops.add(op);
-        workingOps.push(op);
 
         const edited = rebase(valid, base, base);
         const nextRow: Row = {
@@ -750,7 +827,7 @@ export class Library {
             updatedAt: edited ? nextTimestamp(base) : base.updatedAt
           },
           base,
-          collect: collectKey,
+          collect: op.key,
           ...(edited ? { pending: crypto.randomUUID() } : {})
         };
         await this.table.put(nextRow);
@@ -762,14 +839,16 @@ export class Library {
     return updated;
   }
 
-  async toggleEpisodeWatched(episodeId: string, currentDay = today()): Promise<void> {
-    await this.mutateTrackingEntries([episodeId], (item, existed) => {
+  async setEpisodeWatched(
+    episodeId: string,
+    watched: boolean,
+    currentDay = today()
+  ): Promise<void> {
+    await this.mutateTrackingEntries([episodeId], (item) => {
       if (item.entry.format !== 'episode') throw new Error('Entry is not an episode.');
-      if (existed && item.tracking.status === 'completed') {
-        markEpisodeUnwatched(item);
-      } else {
-        markEpisodeWatched(item, currentDay);
-      }
+      if ((item.tracking.status === 'completed') === watched) return false;
+      if (watched) markEpisodeWatched(item, currentDay);
+      else markEpisodeUnwatched(item);
     });
   }
 
@@ -797,49 +876,34 @@ export class Library {
     );
   }
 
-  private markEpisodesCompleted(episodes: readonly EpisodeEntry[], currentDay: string) {
+  async markSeasonWatched(
+    seasonId: string,
+    upToNumber?: number,
+    currentDay = today()
+  ): Promise<number> {
+    const catalog = await this.readProjectedCatalog();
+    const season = catalog.get(seasonId.toLowerCase());
+    if (season?.format !== 'season') throw new Error('Season not found.');
+    const series = catalog.get(season.metadata.parentId);
+    if (series?.format !== 'series') throw new Error('Series not found.');
+
+    let episodes = this.episodesForSeason(catalog, season.id);
+    if (
+      isTmdbSeason(season) &&
+      tmdbSeriesId(series) !== null &&
+      !seasonEpisodesLoaded(season, episodes)
+    ) {
+      await this.loadSeasonEpisodes(series.id, season.metadata.number);
+      // The response doesn't include pending manual additions.
+      episodes = this.episodesForSeason(await this.readProjectedCatalog(), season.id);
+    }
+    const released = releasedSeasonEpisodes(episodes, currentDay, upToNumber);
     return this.mutateTrackingEntries(
-      episodes.map((ep) => ep.id),
-      (item, existed) => {
-        if (existed && item.tracking.status === 'completed') return false;
+      released.map((ep) => ep.id),
+      (item) => {
+        if (item.tracking.status === 'completed') return false;
         markEpisodeWatched(item, currentDay);
       }
-    );
-  }
-
-  async markSeasonWatched(
-    seriesId: string,
-    seasonId: string,
-    currentDay = today()
-  ): Promise<number> {
-    const normalizedSeriesId = seriesId.toLowerCase();
-    const normalizedSeasonId = seasonId.toLowerCase();
-    const catalog = await this.readProjectedCatalog();
-    const series = catalog.get(normalizedSeriesId);
-    const season = catalog.get(normalizedSeasonId);
-    if (!series || series.format !== 'series') throw new Error('Series not found.');
-    if (!season || season.format !== 'season' || season.metadata.parentId !== normalizedSeriesId) {
-      throw new Error('Season not found.');
-    }
-
-    let episodes = this.episodesForSeason(catalog, normalizedSeasonId);
-    if (isTmdbSeason(season) && tmdbSeriesId(series) !== null && !hasTmdbEpisodes(episodes)) {
-      episodes = await this.loadSeasonEpisodes(normalizedSeriesId, season.metadata.number);
-    }
-    return this.markEpisodesCompleted(releasedSeasonEpisodes(episodes, currentDay), currentDay);
-  }
-
-  async markEpisodesUpTo(
-    seasonId: string,
-    episodeNumber: number,
-    currentDay = today()
-  ): Promise<number> {
-    const normalizedSeasonId = seasonId.toLowerCase();
-    const catalog = await this.readProjectedCatalog();
-    const episodes = this.episodesForSeason(catalog, normalizedSeasonId);
-    return this.markEpisodesCompleted(
-      releasedSeasonEpisodes(episodes, currentDay, episodeNumber),
-      currentDay
     );
   }
 
@@ -910,26 +974,11 @@ export class Library {
       const collect = track && !rows.some(({ tracking }) => !tracking.deleted);
       if (!collect && entry === current) return;
 
-      // Never change a POST payload after assigning its idempotency key.
-      const key = crypto.randomUUID();
-      const predecessors = new Set(ops.map((op) => op.predecessor));
-      const predecessor = ops.find(
-        (op) => op.entry.id === entry.id && !predecessors.has(op.key)
-      )?.key;
-      if (!collect) {
-        await this.ops.add({ key, entry, collect, predecessor });
-        return;
-      }
-      // Leave the old tombstone in place until its PUT is acknowledged.
-      const waiting = rows.find(
-        (row) =>
-          row.tracking.deleted &&
-          (row.pending || row.collect) &&
-          !ops.some((op) => op.after === row.entryId)
-      );
-      const localId = rows.some((row) => row.entryId === entry.id) ? crypto.randomUUID() : entry.id;
+      const op = catalogOperations(ops)(entry, rows, collect);
+      await this.ops.add(op);
+      const { key, localId } = op;
+      if (!localId) return;
       const tracking = { ...newTracking(entry, Date.now()), entryId: localId };
-      await this.ops.add({ key, entry, collect, localId, after: waiting?.entryId, predecessor });
       await this.table.put({
         entryId: localId,
         ...(localId !== entry.id ? { catalogId: entry.id } : {}),
@@ -1101,6 +1150,8 @@ export class Library {
 
   async destroy() {
     clearTimeout(this.reconnect);
+    clearTimeout(this.catchupTimer);
+    this.catchupSeries.clear();
     await this.db.delete();
   }
 
@@ -1272,7 +1323,11 @@ export class Library {
                 catalogId: undefined,
                 tracking: { ...edited, entryId: canonicalId },
                 base: dirty?.base ?? server,
-                pending: local?.pending
+                pending: local.pending,
+                conflict:
+                  !dirty && local.base && overlaps(local.tracking, local.base, server)
+                    ? server
+                    : dirty?.conflict
               }
             : (dirty ?? { entryId: canonicalId, tracking: server })
         );

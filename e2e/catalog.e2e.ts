@@ -171,29 +171,31 @@ test('groups tracked episodes and chapters once without tracking their parents',
   );
 
   await page.reload();
-  const summaries = page.locator('main details > summary');
-  await expect(summaries).toHaveCount(2);
-  for (const [root, leaf] of [
-    [television, episode],
-    [print, chapter]
-  ] as const) {
-    const summary = summaries.filter({ hasText: root.title });
-    await expect(summary).toHaveText(root.title);
-    await summary.click();
-    const group = page
-      .locator('details')
-      .filter({ has: page.getByText(root.title, { exact: true }) });
-    await expect(
-      group.getByRole('heading', { level: 3, name: leaf.title, exact: true })
-    ).toBeVisible();
-    await expect(page.locator('main h3').filter({ hasText: leaf.title })).toHaveCount(1);
-  }
+  const tv = page.getByRole('button', { name: new RegExp(television.title) });
+  await expect(tv).toHaveCount(1);
+  await tv.click();
+  const editor = page.getByRole('dialog', { name: 'Edit TV series' });
+  await editor.getByRole('button', { name: new RegExp(`^${season.title}`) }).click();
+  const watched = editor.getByRole('checkbox', { name: `Mark ${episode.title} watched` });
+  await expect(watched).not.toBeChecked();
+  await watched.check();
+  await editor.getByRole('button', { name: `Watch ${episode.title} again` }).click();
+  await expect(editor.getByText(/2x/)).toBeVisible();
+  await editor.getByRole('button', { name: 'Close', exact: true }).click();
+  await waitForSynced(page);
+  await expect(page.locator('main h3').filter({ hasText: episode.title })).toHaveCount(0);
+
+  const summary = page.locator('main details > summary');
+  await expect(summary).toHaveText(print.title);
+  await summary.click();
+  await expect(page.getByRole('heading', { name: chapter.title, exact: true })).toBeVisible();
 
   const response = await page.request.get('/api/tracking', { headers });
   await expect(response).toBeOK();
   const items: LibraryEntry[] = await response.json();
   const trackedIds = items.map(({ tracking }) => tracking.entryId).sort();
   expect(trackedIds).toEqual([episode.id, chapter.id].sort());
+  expect(items.find(({ entry }) => entry.id === episode.id)?.tracking.history).toHaveLength(2);
 });
 
 test('keeps multi-reference Anime movie unified, mixed-format Queue unified, and namespace/manual collisions distinct', async ({

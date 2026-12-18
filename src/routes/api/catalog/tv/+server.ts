@@ -10,7 +10,8 @@ import {
   trackingValues
 } from '#lib/server/catalog.ts';
 import { db } from '#lib/server/db.ts';
-import { catalog, catalogMutations, tracking } from '#lib/server/movie-schema.ts';
+import { catalog, catalogMutations, seasonFetchQueue, tracking } from '#lib/server/movie-schema.ts';
+import { kickSeasonQueue } from '#lib/server/season-queue.ts';
 import { tmdb, tvSeriesDetail } from '#lib/server/tmdb.ts';
 
 const importSchema = z.strictObject({
@@ -111,7 +112,14 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     };
   });
 
-  return 'status' in result
-    ? Response.json({ message: result.message }, { status: result.status })
-    : Response.json(result);
+  if ('status' in result) {
+    return Response.json({ message: result.message }, { status: result.status });
+  }
+  const [queueMeta] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(seasonFetchQueue)
+    .where(eq(seasonFetchQueue.seriesId, result.entry.id));
+  const queued = queueMeta?.count ?? 0;
+  if (queued > 0) kickSeasonQueue();
+  return Response.json({ ...result, queued });
 };

@@ -3,7 +3,12 @@ import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { CatalogEntry } from '#lib/catalog.ts';
 import { trackingSchema, validateProgress, type LibraryEntry } from '#lib/tracking.ts';
-import { catalogEntryColumns, trackingColumns, trackingValues } from '#lib/server/catalog.ts';
+import {
+  catalogEntryColumns,
+  lockCatalogClaims,
+  trackingColumns,
+  trackingValues
+} from '#lib/server/catalog.ts';
 import { db } from '#lib/server/db.ts';
 import { catalog, tracking } from '#lib/server/movie-schema.ts';
 
@@ -50,6 +55,8 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
   const key = and(eq(tracking.userId, userId), eq(tracking.entryId, entryId));
 
   return db.transaction(async (tx) => {
+    // Serialize validation with season imports that can tighten the runtime bound.
+    if (next.progress.format === 'episode') await lockCatalogClaims(tx, [entryId], []);
     const [current] = await tx
       .select({
         lastMutationId: tracking.lastMutationId,

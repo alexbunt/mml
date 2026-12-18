@@ -331,6 +331,7 @@ test('tvSeasonDetail parses episodes with airDate, runtime, still poster, and TM
   });
 
   expect(parsed).toEqual({
+    seasonId: 2001,
     seasonNumber: 1,
     episodes: [
       {
@@ -355,6 +356,19 @@ test('tvSeasonDetail parses episodes with airDate, runtime, still poster, and TM
       }
     ]
   });
+});
+
+test('rejects a TMDB season claiming the same episode in two slots', () => {
+  expect(
+    tvSeasonDetail.safeParse({
+      id: 2001,
+      season_number: 1,
+      episodes: [
+        { id: 3001, episode_number: 1 },
+        { id: 3001, episode_number: 2 }
+      ]
+    }).success
+  ).toBe(false);
 });
 
 test('reconcileTmdbEpisode converges by deterministic partId and rejects claimed reference conflicts', async () => {

@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { inArray } from 'drizzle-orm';
 import {
   partId,
   type CatalogEntry,
@@ -13,6 +14,8 @@ import {
   writeCatalogEntry
 } from '../src/lib/server/catalog';
 import { db } from '../src/lib/server/db';
+import { seasonFetchQueue } from '../src/lib/server/movie-schema';
+import { loadAndImportTmdbSeason, processNextQueuedSeason } from '../src/lib/server/season-queue';
 import { tvSeasonDetail, tvSeriesDetail } from '../src/lib/server/tmdb';
 import { trackEntry, type LibraryEntry, type Tracking } from '../src/lib/tracking';
 
@@ -1139,8 +1142,12 @@ test.skipIf(!integration)(
               id: baseId + 1,
               season_number: 1,
               name: 'Season 1',
-              air_date: '2023-05-05',
-              episode_count: 1
+              air_date: '2023-05-05'
+            },
+            {
+              id: baseId + 2,
+              season_number: 2,
+              name: 'Season 2'
             }
           ]
         }),
@@ -1159,7 +1166,9 @@ test.skipIf(!integration)(
           poster: null,
           runtime: 60,
           airDate: '2023-05-05',
-          references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: String(baseId + 10) }]
+          references: [
+            { provider: 'tmdb', mediaType: 'tv-episode', externalId: String(baseId + 10) }
+          ]
         }
       ])
     );
@@ -1174,6 +1183,18 @@ test.skipIf(!integration)(
     const seasonData = await json<{ season: CatalogEntry; episodes: CatalogEntry[] }>(seasonRes);
     expect(seasonData.season.id).toBe(season1.id);
     expect(seasonData.episodes).toEqual([episode1]);
+    expect(seasonData.season.metadata).toMatchObject({ loadedEpisodeNumbers: [1] });
+
+    const season2 = seriesImport.seasons[1];
+    await db.transaction((tx) => importTmdbTvSeason(tx, season2.id, []));
+    const empty = await fetch(`${origin}/api/catalog/tv/${seriesImport.entry.id}/seasons/2`, {
+      method: 'POST',
+      headers: { cookie: account.cookie, origin, 'X-MML-User': account.id }
+    });
+    expect(await json(empty)).toMatchObject({
+      season: { id: season2.id, metadata: { loadedEpisodeNumbers: [] } },
+      episodes: []
+    });
 
     // Invalid params return 400; unknown season returns 404.
     const badSeason = await fetch(`${origin}/api/catalog/tv/${seriesImport.entry.id}/seasons/0`, {
@@ -1204,7 +1225,9 @@ test.skipIf(!integration)(
       history: [{ started: null, finished: '2026-04-02' }],
       updatedAt: '2026-04-02T10:00:00.000Z'
     };
-    const v2 = await json<LibraryEntry>(await mutate('tracking', account, watchedPayload, watchKey));
+    const v2 = await json<LibraryEntry>(
+      await mutate('tracking', account, watchedPayload, watchKey)
+    );
     expect(v2.tracking.version).toBe(2);
 
     // Replay same idempotency key returns version 2 idempotently.
@@ -1223,6 +1246,168 @@ test.skipIf(!integration)(
       progress: { format: 'episode', minutes: 61 }
     });
     expect(tooLong.status).toBe(400);
+
+    const refreshed = await db.transaction((tx) =>
+      importTmdbTvSeason(tx, season1.id, [
+        {
+          number: 1,
+          title: 'Freedom Day',
+          year: 2023,
+          poster: null,
+          overview: '',
+          runtime: 55,
+          airDate: '2023-05-05',
+          references: episode1.references
+        }
+      ])
+    );
+    if ('status' in refreshed) throw new Error('expected season refresh');
+    expect(refreshed.episodes[0].metadata.runtime).toBe(60);
+    const edit = await mutate('tracking', account, { ...v2.tracking, notes: 'Still valid' });
+    expect(edit.status).toBe(200);
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  'server season fetch queue enqueues on TV series import, deduplicates on-demand loads, and backs off on failures',
+  async () => {
+    const baseId = 800_000 + Math.floor(Math.random() * 100_000);
+    const seriesImport = await db.transaction((tx) =>
+      importTmdbTvSeries(
+        tx,
+        tvSeriesDetail.parse({
+          id: baseId,
+          name: 'Foundation',
+          first_air_date: '2021-09-24',
+          status: 'Returning Series',
+          seasons: [
+            {
+              id: baseId + 1,
+              season_number: 1,
+              name: 'Season 1',
+              air_date: '2021-09-24',
+              episode_count: 1
+            },
+            {
+              id: baseId + 2,
+              season_number: 2,
+              name: 'Season 2',
+              air_date: '2023-07-14',
+              episode_count: 1
+            }
+          ]
+        }),
+        '2026-04-01T12:00:00.000Z'
+      )
+    );
+    if ('status' in seriesImport) throw new Error('expected series import');
+    const [season1, season2] = seriesImport.seasons;
+    const seasonIds = [season1.id, season2.id];
+
+    // Both seasons are queued immediately in PostgreSQL.
+    const initialQueue = await db
+      .select()
+      .from(seasonFetchQueue)
+      .where(inArray(seasonFetchQueue.seasonId, seasonIds));
+    expect(initialQueue.map((row) => row.seasonNumber).sort()).toEqual([1, 2]);
+
+    // If Season 2 is fetched on demand concurrently, deduplication shares one TMDB call and removes it from the queue.
+    let s2FetchCount = 0;
+    const [s2CallA, s2CallB] = await Promise.all([
+      loadAndImportTmdbSeason(season2.id, baseId, 2, db, async () => {
+        s2FetchCount++;
+        return {
+          ok: true,
+          data: {
+            seasonId: baseId + 2,
+            seasonNumber: 2,
+            episodes: [
+              {
+                number: 1,
+                title: "In Seldon's Shadow",
+                year: 2023,
+                overview: '',
+                poster: null,
+                runtime: 55,
+                airDate: '2023-07-14',
+                references: [
+                  { provider: 'tmdb', mediaType: 'tv-episode', externalId: String(baseId + 201) }
+                ]
+              }
+            ]
+          }
+        };
+      }),
+      loadAndImportTmdbSeason(season2.id, baseId, 2, db)
+    ]);
+    expect(s2FetchCount).toBe(1);
+    expect(s2CallA.ok && s2CallB.ok).toBe(true);
+
+    // Only Season 1 remains queued.
+    const afterDemand = await db
+      .select()
+      .from(seasonFetchQueue)
+      .where(inArray(seasonFetchQueue.seasonId, seasonIds));
+    expect(afterDemand.map((row) => row.seasonNumber)).toEqual([1]);
+
+    // 429 rate-limit backs off Season 1 using Retry-After without dropping it.
+    let nowMs = Date.now() + 120_000;
+    const retryStep = await processNextQueuedSeason({
+      database: db,
+      now: () => nowMs,
+      fetchSeason: async () => ({
+        ok: false,
+        kind: 'rate_limited',
+        retryAfterMs: 45_000,
+        message: 'TMDB rate limit exceeded.'
+      })
+    });
+    expect(retryStep.kind).toBe('retry');
+
+    // Before backoff elapses, Season 1 is not claimed; after backoff elapses, worker imports it and empties queue.
+    const earlyStep = await processNextQueuedSeason({
+      database: db,
+      now: () => nowMs + 10_000,
+      fetchSeason: async () => {
+        throw new Error('Should not fetch before Retry-After');
+      }
+    });
+    expect(earlyStep.kind).toBe('empty');
+
+    nowMs += 60_000;
+    const importedStep = await processNextQueuedSeason({
+      database: db,
+      now: () => nowMs,
+      fetchSeason: async () => ({
+        ok: true,
+        data: {
+          seasonId: baseId + 1,
+          seasonNumber: 1,
+          episodes: [
+            {
+              number: 1,
+              title: "The Emperor's Peace",
+              year: 2021,
+              overview: '',
+              poster: null,
+              runtime: 69,
+              airDate: '2021-09-24',
+              references: [
+                { provider: 'tmdb', mediaType: 'tv-episode', externalId: String(baseId + 101) }
+              ]
+            }
+          ]
+        }
+      })
+    });
+    expect(importedStep).toEqual({ kind: 'imported', seasonId: season1.id, episodes: 1 });
+
+    const remainingQueue = await db
+      .select()
+      .from(seasonFetchQueue)
+      .where(inArray(seasonFetchQueue.seasonId, seasonIds));
+    expect(remainingQueue).toEqual([]);
   },
   20000
 );

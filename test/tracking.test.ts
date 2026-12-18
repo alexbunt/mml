@@ -27,7 +27,7 @@ import {
 import { movieSchema } from '../src/lib/movie';
 import { film } from '../src/lib/server/tmdb';
 import {
-  hasTmdbEpisodes,
+  seasonEpisodesLoaded,
   isReleased,
   isTmdbSeason,
   releasedSeasonEpisodes,
@@ -803,16 +803,23 @@ test('TV release filtering and canonical season/episode sorting skip upcoming ep
   };
 
   expect(sortParts([ep4, ep2, ep3, ep1]).map((e) => e.metadata.number)).toEqual([1, 2, 3, 4]);
-  expect(hasTmdbEpisodes([ep1])).toBe(false);
+  const imported = {
+    ...ep2,
+    references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: '3002' }]
+  };
+  expect(seasonEpisodesLoaded(season, [imported])).toBe(false);
+  const loaded = { ...season, metadata: { ...season.metadata, loadedEpisodeNumbers: [2] } };
+  expect(seasonEpisodesLoaded(loaded, [ep1])).toBe(false);
+  expect(seasonEpisodesLoaded(loaded, [ep1, imported])).toBe(true);
   expect(
-    hasTmdbEpisodes([
-      ep1,
-      { ...ep2, references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: '3002' }] }
-    ])
+    seasonEpisodesLoaded(
+      { ...season, metadata: { ...season.metadata, loadedEpisodeNumbers: [] } },
+      []
+    )
   ).toBe(true);
-  expect(releasedSeasonEpisodes([ep4, ep2, ep3, ep1], '2026-04-10').map((e) => e.metadata.number)).toEqual([
-    1, 2, 3
-  ]);
+  expect(
+    releasedSeasonEpisodes([ep4, ep2, ep3, ep1], '2026-04-10').map((e) => e.metadata.number)
+  ).toEqual([1, 2, 3]);
   expect(
     releasedSeasonEpisodes([ep4, ep2, ep3, ep1], '2026-04-10', 2).map((e) => e.metadata.number)
   ).toEqual([1, 2]);
