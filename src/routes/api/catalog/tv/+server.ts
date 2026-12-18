@@ -1,5 +1,5 @@
 import type { RequestHandler } from '@sveltejs/kit';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { CatalogEntry } from '#lib/catalog.ts';
 import { newTracking, type LibraryEntry } from '#lib/tracking.ts';
@@ -10,7 +10,9 @@ import {
   trackingValues
 } from '#lib/server/catalog.ts';
 import { db } from '#lib/server/db.ts';
-import { catalog, catalogMutations, tracking } from '#lib/server/movie-schema.ts';
+import { catalog, catalogMutations, fetchJobs, tracking } from '#lib/server/movie-schema.ts';
+import { kickFetchQueue } from '#lib/server/fetch-queue.ts';
+import '#lib/server/tmdb-season-handler.ts';
 import { tmdb, tvSeriesDetail } from '#lib/server/tmdb.ts';
 
 const importSchema = z.strictObject({
@@ -111,7 +113,16 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     };
   });
 
-  return 'status' in result
-    ? Response.json({ message: result.message }, { status: result.status })
-    : Response.json(result);
+  if ('status' in result) {
+    return Response.json({ message: result.message }, { status: result.status });
+  }
+  const [queueMeta] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(fetchJobs)
+    .where(
+      and(eq(fetchJobs.parentId, result.entry.id), inArray(fetchJobs.status, ['queued', 'running']))
+    );
+  const queued = queueMeta?.count ?? 0;
+  if (queued > 0) kickFetchQueue('tmdb');
+  return Response.json({ ...result, queued });
 };

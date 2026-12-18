@@ -9,6 +9,7 @@ Adding a work records it in the shared **Catalog** without implying that anyone 
 ## Consequences
 
 - Each distinct external-provider work or part has one **Catalog entry**. A matching title and year alone cannot establish identity for manual entries. When duplicates **Merge**, only the owner resolves conflicting **Tracking** values.
+- Importing a TMDB series adds its seasons and episodes to the **Catalog**. Neither cataloging a series nor tracking it adds its parts to a user's **Library**.
 - **Untracking** removes an entry from a **Library** while keeping **Tracking** private and inactive until re-added. **Hiding** is a personal view filter only; it leaves **Library**, **Collection**, and **Profile** memberships intact.
 - A **Block** can precede an entry and lasts until an administrator lifts it. It conceals the entry outside administrator management and prevents re-addition, while lifting it restores existing **Library** memberships, **Collection** memberships, and **Tracking**.
 - **Removal** is never blocked by user memberships or **Tracking**; it permanently deletes the **Catalog entry** and cascades to all **Library** memberships, **Collection** memberships, and **Tracking** referencing it.

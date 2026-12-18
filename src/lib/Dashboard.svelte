@@ -22,12 +22,16 @@
     Film,
     Tv,
     Play,
+    Settings,
+    Shield,
     SlidersHorizontal
   } from '@lucide/svelte';
   import { authClient, loginProvider, type Session } from './auth-client';
   import type { CatalogEntry } from './catalog';
+  import type { SeriesEntry } from './tv';
   import { Library, type PendingRow } from './library.svelte';
   import Administrators from './Administrators.svelte';
+  import AdminPanel from './AdminPanel.svelte';
   import Editor from './Editor.svelte';
   import {
     genericStatusLabels,
@@ -56,8 +60,11 @@
   let filters = $state(false);
   let grid = $state(true);
   let editing = $state.raw<LibraryEntry | null | undefined>();
+  let editingUntracked = $state.raw<SeriesEntry | null>(null);
   let account: HTMLDialogElement;
   let closeAccount: HTMLButtonElement;
+  let userMenuOpen = $state(false);
+  let userMenuEl: HTMLDivElement | undefined;
   let message = $state('');
   let accountError = $state('');
   let confirmSignOut = $state(false);
@@ -89,8 +96,9 @@
   );
   const source = $derived(tab === 'Favourites' ? favourites : library.items);
   const hasNonMovies = $derived(source.some(({ entry }) => entry.format !== 'movie'));
+  const term = $derived(query.trim().toLowerCase());
+  const filtering = $derived(!!(term || status || priority || tag));
   const filtered = $derived.by(() => {
-    const term = query.trim().toLowerCase();
     const rows = source.filter(
       (item) =>
         (!status || item.tracking.status === status) &&
@@ -118,6 +126,47 @@
     }
     return ids;
   });
+
+  const seasonNumbers = $derived(
+    new Map(
+      library.catalog
+        .filter((entry) => entry.format === 'season')
+        .map((entry) => [entry.id, entry.metadata.number] as const)
+    )
+  );
+
+  function partLabel(entry: CatalogEntry) {
+    if (entry.format === 'season') return `Season ${entry.metadata.number}`;
+    if (entry.format === 'episode') {
+      const season = seasonNumbers.get(entry.metadata.parentId);
+      return season === undefined
+        ? `Episode ${entry.metadata.number}`
+        : `S${season}E${entry.metadata.number}`;
+    }
+    return '';
+  }
+
+  function isEditableEntry(entry: CatalogEntry) {
+    return (
+      entry.format === 'movie' ||
+      entry.format === 'season' ||
+      entry.format === 'episode' ||
+      (entry.format === 'series' && !seriesWithNonTvParts.has(entry.id))
+    );
+  }
+  function openSeriesGroup(root: SeriesEntry) {
+    const tracked = library.itemFor(root.id);
+    editingUntracked = tracked ? null : root;
+    editing = tracked ?? null;
+  }
+  function openEditor(target: LibraryEntry | null) {
+    editingUntracked = null;
+    editing = target;
+  }
+  function closeEditor() {
+    editing = undefined;
+    editingUntracked = null;
+  }
 
   function reset() {
     query = priority = status = tag = '';
@@ -230,14 +279,16 @@
   </div>
 {/snippet}
 
-{#snippet itemLabel(item: LibraryEntry, title = item.entry.title)}
+{#snippet itemLabel(item: LibraryEntry, title = item.entry.title, part = '')}
   <div class="grow min-w-0">
-    <h3 class="truncate">{title}</h3>
+    <h3 class={part ? 'wrap-anywhere' : 'truncate'}>{title}</h3>
     <p>
-      {#if item.entry.format === 'series' && !seriesWithNonTvParts.has(item.entry.id)}TV · {/if}{item
-        .entry.year
-        ? item.entry.year + ' · '
-        : ''}{statusLabels(item.entry.format)[item.tracking.status]}
+      {#if part}{part} ·
+      {/if}
+      {#if item.entry.format === 'series' && !seriesWithNonTvParts.has(item.entry.id)}TV ·
+      {/if}{item.entry.year ? item.entry.year + ' · ' : ''}{statusLabels(item.entry.format)[
+        item.tracking.status
+      ]}
     </p>
   </div>
   {#if item.tracking.favourite || item.tracking.rating}
@@ -250,8 +301,8 @@
 {/snippet}
 
 {#snippet itemCard(item: LibraryEntry)}
-  {#if item.entry.format === 'movie' || (item.entry.format === 'series' && !seriesWithNonTvParts.has(item.entry.id))}
-    <button class:row={!grid} class:card={grid} onclick={() => (editing = item)}>
+  {#if isEditableEntry(item.entry)}
+    <button class:row={!grid} class:card={grid} onclick={() => openEditor(item)}>
       {@render poster(item.entry)}
       {@render itemLabel(item)}
     </button>
@@ -268,6 +319,17 @@
     {view.finished ? (view.item.entry.format === 'movie' ? 'Watched' : 'Finished') : 'Started'}
   </span><span>{view.day ?? 'Undated'}</span>
 {/snippet}
+
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key === 'Escape' && userMenuOpen) userMenuOpen = false;
+  }}
+  onclick={(e) => {
+    if (userMenuOpen && userMenuEl && !userMenuEl.contains(e.target as Node)) {
+      userMenuOpen = false;
+    }
+  }}
+/>
 
 <header>
   <div class="wrap between">
@@ -297,9 +359,50 @@
       >
         <RefreshCw class={library.syncing ? 'motion-safe:animate-spin' : ''} size={17} />
       </button>
-      <button class="avatar" aria-label="Account settings" onclick={openAccount}>
-        {user.name.slice(0, 1).toUpperCase()}
-      </button>
+      <div class="user-menu" bind:this={userMenuEl}>
+        <button
+          class="avatar"
+          aria-label="Account menu"
+          aria-haspopup="menu"
+          aria-expanded={userMenuOpen}
+          onclick={() => (userMenuOpen = !userMenuOpen)}
+        >
+          {user.name.slice(0, 1).toUpperCase()}
+        </button>
+        {#if userMenuOpen}
+          <div class="dropdown" role="menu" aria-label="Account menu">
+            <div class="dropdown-header">
+              <strong class="truncate">{user.name}</strong>
+              <small class="truncate">{user.email}</small>
+            </div>
+            <button
+              type="button"
+              role="menuitem"
+              class="dropdown-item"
+              onclick={() => {
+                userMenuOpen = false;
+                openAccount();
+              }}
+            >
+              <Settings size={15} />Account settings
+            </button>
+            {#if user.admin === true}
+              <button
+                type="button"
+                role="menuitem"
+                class={['dropdown-item', { active: tab === 'Admin' }]}
+                onclick={() => {
+                  userMenuOpen = false;
+                  tab = 'Admin';
+                  reset();
+                }}
+              >
+                <Shield size={15} />Admin panel
+              </button>
+            {/if}
+          </div>
+        {/if}
+      </div>
     </div>
   </div>
 </header>
@@ -370,10 +473,14 @@
     {/if}
   {/each}
   <div class="between mb-7">
-    <h1>{tab === 'Library' ? 'My library' : tab}</h1>
-    <button class="primary" onclick={() => (editing = null)}><Plus size={19} />Add</button>
+    <h1>{tab === 'Library' ? 'My library' : tab === 'Admin' ? 'Admin panel' : tab}</h1>
+    {#if tab !== 'Admin'}
+      <button class="primary" onclick={() => openEditor(null)}><Plus size={19} />Add</button>
+    {/if}
   </div>
-  {#if library.loading}
+  {#if tab === 'Admin' && user.admin === true}
+    <AdminPanel {library} onRevoked={() => (tab = 'Library')} />
+  {:else if library.loading}
     <p class="line" role="status">
       <LoaderCircle class="motion-safe:animate-spin" size={18} />Loading library…
     </p>
@@ -381,14 +488,14 @@
     <section class="empty">
       <h2>Start your library</h2>
       <p>Save movies for later, pick what to watch next and keep a record of every viewing.</p>
-      <button class="primary" onclick={() => (editing = null)}>
+      <button class="primary" onclick={() => openEditor(null)}>
         <Plus size={18} />Add your first movie
       </button>
     </section>
   {:else if tab === 'History'}
     {#each views as view, i (`${view.item.entry.id}-${i}`)}
-      {#if view.item.entry.format === 'movie' || (view.item.entry.format === 'series' && !seriesWithNonTvParts.has(view.item.entry.id))}
-        <button class="row" onclick={() => (editing = view.item)}>
+      {#if isEditableEntry(view.item.entry)}
+        <button class="row" onclick={() => openEditor(view.item)}>
           {@render historyLabel(view)}
         </button>
       {:else}
@@ -401,8 +508,8 @@
       {@const moveDown = moving?.id === item.entry.id && moving.step === 1}
       <div class="row">
         <span>{i + 1}</span>
-        {#if item.entry.format === 'movie' || (item.entry.format === 'series' && !seriesWithNonTvParts.has(item.entry.id))}
-          <button class="grow min-w-0 justify-start!" onclick={() => (editing = item)}>
+        {#if isEditableEntry(item.entry)}
+          <button class="grow min-w-0 justify-start!" onclick={() => openEditor(item)}>
             {@render poster(item.entry)}<strong>{item.entry.title}</strong>
           </button>
         {:else}
@@ -443,7 +550,7 @@
           {#if item.entry.format === 'movie' && item.tracking.progress.format === 'movie'}
             {@const runtime = item.entry.metadata.runtime}
             {@const minutes = item.tracking.progress.minutes}
-            <button onclick={() => (editing = item)}>
+            <button onclick={() => openEditor(item)}>
               {@render poster(item.entry)}
               <div class="min-w-0 grow">
                 <h3 class="truncate">{item.entry.title}</h3>
@@ -522,7 +629,37 @@
         <p>{hasNonMovies ? 'No matching entries.' : 'No matching movies.'}</p>
       {:else if tab === 'Library'}
         {#each groups as { root, items } (root.id)}
-          {#if items.length === 1 && items[0].entry.format === root.format && (root.format !== 'series' || !seriesWithNonTvParts.has(root.id))}
+          {#if filtering && items.some(({ entry }) => entry.format !== root.format && (entry.format === 'season' || entry.format === 'episode'))}
+            <div class="group">
+              <h2 class="group-title">{root.title}</h2>
+              {#each items as item (item.entry.id)}
+                {#if isEditableEntry(item.entry)}
+                  <button class="row" onclick={() => openEditor(item)}>
+                    {@render itemLabel(item, item.entry.title, partLabel(item.entry))}
+                  </button>
+                {:else}
+                  <div class="row">
+                    {@render itemLabel(item)}
+                  </div>
+                {/if}
+              {/each}
+            </div>
+          {:else if root.format === 'series' && !seriesWithNonTvParts.has(root.id)}
+            {@const seriesItem = items.find(
+              (item) => library.canonicalIdOf(item.entry.id) === root.id
+            )}
+            {#if seriesItem}
+              {@render itemCard(seriesItem)}
+            {:else}
+              <button class={grid ? 'card' : 'row'} onclick={() => openSeriesGroup(root)}>
+                {@render poster(root)}
+                <div class="grow min-w-0">
+                  <h3 class="truncate">{root.title}</h3>
+                  <p>TV{root.year ? ' · ' + root.year : ''}</p>
+                </div>
+              </button>
+            {/if}
+          {:else if items.length === 1 && items[0].entry.format === root.format && root.format !== 'series'}
             {@render itemCard(items[0])}
           {:else}
             <details class="group">
@@ -550,10 +687,11 @@
     </section>
   {/if}
 </main>
-{#if editing !== undefined}<Editor
+{#if editing !== undefined || editingUntracked !== null}<Editor
     {library}
-    initial={editing}
-    close={() => (editing = undefined)}
+    initial={editing ?? null}
+    untracked={editingUntracked}
+    close={closeEditor}
   />{/if}
 <dialog
   bind:this={account}
@@ -670,6 +808,39 @@
     color: var(--panel);
     background: #cba6f7;
   }
+  .user-menu {
+    position: relative;
+  }
+  .dropdown {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 8px);
+    min-width: 210px;
+    padding: 6px;
+    border-radius: 12px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    box-shadow: 0 12px 28px #00000055;
+    display: grid;
+    gap: 2px;
+    z-index: 30;
+  }
+  .dropdown-header {
+    display: grid;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 4px;
+  }
+  .dropdown-item {
+    width: 100%;
+    justify-content: flex-start;
+    padding: 9px 10px;
+    border-radius: 8px;
+    color: var(--text);
+  }
+  .dropdown-item:hover {
+    background: var(--surface);
+  }
   main.wrap {
     padding: 44px 0 100px;
   }
@@ -769,11 +940,14 @@
     min-width: 0;
     align-self: start;
   }
+  .group-title,
   .group summary {
     padding: 12px;
-    cursor: pointer;
     border-bottom: 1px solid var(--line);
     overflow-wrap: anywhere;
+  }
+  .group summary {
+    cursor: pointer;
   }
   .marks {
     display: flex;

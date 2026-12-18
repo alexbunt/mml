@@ -1,7 +1,14 @@
 import { expect, test } from '@playwright/test';
 import type { CatalogEntry } from '../src/lib/catalog';
 import type { LibraryEntry } from '../src/lib/tracking';
-import { addManualMovie, getSessionUserId, signUp, uniqueUser, waitForSynced } from './helpers';
+import {
+  addManualMovie,
+  closeEditor,
+  getSessionUserId,
+  signUp,
+  uniqueUser,
+  waitForSynced
+} from './helpers';
 
 test('separates shared Dune catalog entries from private library and tracking', async ({
   page: alice,
@@ -103,9 +110,15 @@ test('separates shared Dune catalog entries from private library and tracking', 
     const aliceEdit = alice.getByRole('dialog', { name: 'Edit movie' });
     await aliceEdit.getByLabel('Status').selectOption('queued');
     await aliceEdit.getByLabel('Private notes').fill('Alice’s notes');
-    await aliceEdit.getByRole('button', { name: 'Save changes' }).click();
-    await expect(aliceEdit).toBeHidden();
+    await closeEditor(aliceEdit);
     await waitForSynced(alice);
+    const aliceTracking = await alice.request.get('/api/tracking', {
+      headers: { 'X-MML-User': aliceId }
+    });
+    await expect(aliceTracking).toBeOK();
+    expect(await aliceTracking.json()).toMatchObject([
+      { entry: { title }, tracking: { status: 'queued', notes: 'Alice’s notes' } }
+    ]);
     await aliceNav.getByRole('button', { name: 'Queue', exact: true }).click();
     await expect(alice.locator('main .row button > strong')).toHaveText([title]);
 
@@ -171,29 +184,32 @@ test('groups tracked episodes and chapters once without tracking their parents',
   );
 
   await page.reload();
-  const summaries = page.locator('main details > summary');
-  await expect(summaries).toHaveCount(2);
-  for (const [root, leaf] of [
-    [television, episode],
-    [print, chapter]
-  ] as const) {
-    const summary = summaries.filter({ hasText: root.title });
-    await expect(summary).toHaveText(root.title);
-    await summary.click();
-    const group = page
-      .locator('details')
-      .filter({ has: page.getByText(root.title, { exact: true }) });
-    await expect(
-      group.getByRole('heading', { level: 3, name: leaf.title, exact: true })
-    ).toBeVisible();
-    await expect(page.locator('main h3').filter({ hasText: leaf.title })).toHaveCount(1);
-  }
+  const tv = page.getByRole('button', { name: new RegExp(television.title) });
+  await expect(tv).toHaveCount(1);
+  await tv.click();
+  const editor = page.getByRole('dialog', { name: 'Edit TV series' });
+  await editor.getByRole('tab', { name: /^Seasons/ }).click();
+  await editor.getByRole('button', { name: new RegExp(`^${season.title}`) }).click();
+  const watched = editor.getByRole('checkbox', { name: `Mark ${episode.title} watched` });
+  await expect(watched).not.toBeChecked();
+  await watched.check();
+  await editor.getByRole('button', { name: `Watch ${episode.title} again` }).click();
+  await expect(editor.getByText(/2x/)).toBeVisible();
+  await editor.getByRole('button', { name: 'Close', exact: true }).click();
+  await waitForSynced(page);
+  await expect(page.locator('main h3').filter({ hasText: episode.title })).toHaveCount(0);
+
+  const summary = page.locator('main details > summary');
+  await expect(summary).toHaveText(print.title);
+  await summary.click();
+  await expect(page.getByRole('heading', { name: chapter.title, exact: true })).toBeVisible();
 
   const response = await page.request.get('/api/tracking', { headers });
   await expect(response).toBeOK();
   const items: LibraryEntry[] = await response.json();
   const trackedIds = items.map(({ tracking }) => tracking.entryId).sort();
   expect(trackedIds).toEqual([episode.id, chapter.id].sort());
+  expect(items.find(({ entry }) => entry.id === episode.id)?.tracking.history).toHaveLength(2);
 });
 
 test('keeps multi-reference Anime movie unified, mixed-format Queue unified, and namespace/manual collisions distinct', async ({
@@ -471,8 +487,7 @@ test('converges concurrent exact-reference adds after a lost response and signal
     await alice.locator('section.cards button.card', { hasText: title }).click();
     const aliceEdit = alice.getByRole('dialog', { name: 'Edit movie' });
     await aliceEdit.getByLabel('Private notes').fill('Alice keeps this');
-    await aliceEdit.getByRole('button', { name: 'Save changes' }).click();
-    await expect(aliceEdit).toBeHidden();
+    await closeEditor(aliceEdit);
     await waitForSynced(alice);
 
     const bobEntryRes = await bob.request.post('/api/catalog', {
@@ -540,7 +555,9 @@ test('converges concurrent exact-reference adds after a lost response and signal
     const afterAliceTracking: LibraryEntry[] = await (
       await alice.request.get('/api/tracking', { headers: { 'X-MML-User': aliceId } })
     ).json();
-    expect(afterAliceTracking.map((item) => item.entry.id)).toEqual([canonicalId]);
+    expect(afterAliceTracking).toMatchObject([
+      { entry: { id: canonicalId }, tracking: { notes: 'Alice keeps this' } }
+    ]);
     const afterBobTracking: LibraryEntry[] = await (
       await bob.request.get('/api/tracking', { headers: { 'X-MML-User': bobId } })
     ).json();

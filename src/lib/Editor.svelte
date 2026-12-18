@@ -1,12 +1,24 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { Heart, Search, X, Plus, Trash2, RotateCcw, Film, Tv, LoaderCircle } from '@lucide/svelte';
+  import { SvelteSet } from 'svelte/reactivity';
+  import {
+    ArrowLeft,
+    Heart,
+    Search,
+    Star,
+    X,
+    Plus,
+    Trash2,
+    RotateCcw,
+    Film,
+    Tv,
+    LoaderCircle
+  } from '@lucide/svelte';
   import { z } from 'zod';
   import {
     catalogCandidateSchema,
     catalogEntrySchema,
     combineCatalogResults,
-    partId,
     providerReferenceKey,
     seriesStatusSchema,
     type CatalogCandidate,
@@ -14,43 +26,68 @@
     type SeriesStatus
   } from './catalog';
   import type { Library } from './library.svelte';
+  import SeasonBrowser from './SeasonBrowser.svelte';
   import {
     changeStatus,
     libraryEntrySchema,
-    movieStatusLabels,
     priorities,
     statusLabels,
     today,
+    trackEntry,
     trackingStatusSchema,
     type LibraryEntry,
     type HistoryEntry,
     type MovieProgress,
+    type Progress,
     type Tracking,
     type TrackingStatus
   } from './tracking';
+  import {
+    seasonEpisodesLoaded,
+    isTmdbSeason,
+    tmdbSeriesId,
+    type EpisodeEntry,
+    type SeasonEntry,
+    type SeriesEntry
+  } from './tv';
 
   type MovieEntry = Extract<CatalogEntry, { format: 'movie' }>;
-  type SeriesEntry = Extract<CatalogEntry, { format: 'series' }>;
-  type SeasonEntry = Extract<CatalogEntry, { format: 'season' }>;
-  type EpisodeEntry = Extract<CatalogEntry, { format: 'episode' }>;
   type MediaEntry = MovieEntry | SeriesEntry;
+  type EditableEntry = MovieEntry | SeriesEntry | SeasonEntry | EpisodeEntry;
   type MediaCandidate = Extract<CatalogCandidate, { format: 'movie' | 'series' }>;
   type SearchFormat = 'all' | 'movie' | 'tv';
+  type EpisodeProgress = Extract<Progress, { format: 'episode' }>;
+  type SeasonProgress = Extract<Progress, { percentage: number }>;
   type MovieItem = {
     entry: MovieEntry;
     tracking: Tracking & { progress: MovieProgress };
+  };
+  type EpisodeItem = {
+    entry: EpisodeEntry;
+    tracking: Tracking & { progress: EpisodeProgress };
+  };
+  type SeasonItem = {
+    entry: SeasonEntry;
+    tracking: Tracking & { progress: SeasonProgress };
   };
   type SeriesItem = {
     entry: SeriesEntry;
     tracking: Tracking;
   };
-  type EditableItem = MovieItem | SeriesItem;
+  type EditableItem = MovieItem | SeriesItem | SeasonItem | EpisodeItem;
 
   const seriesStatusLabels: Record<SeriesStatus, string> = {
     ongoing: 'Ongoing',
     ended: 'Ended',
     canceled: 'Canceled',
     unknown: 'Unknown'
+  };
+
+  const formatMeta: Record<EditableEntry['format'], { heading: string; remove: string }> = {
+    movie: { heading: 'Edit movie', remove: 'Remove movie' },
+    series: { heading: 'Edit TV series', remove: 'Remove series' },
+    season: { heading: 'Edit season', remove: 'Remove season' },
+    episode: { heading: 'Edit episode', remove: 'Remove episode' }
   };
 
   const searchResultsSchema = catalogCandidateSchema.array();
@@ -76,8 +113,31 @@
     return data.entry.format === 'series' && data.tracking.progress.format === 'series';
   }
 
+  function isSeasonItem(data: LibraryEntry): data is SeasonItem {
+    return data.entry.format === 'season' && data.tracking.progress.format === 'season';
+  }
+
+  function isEpisodeItem(data: LibraryEntry): data is EpisodeItem {
+    return data.entry.format === 'episode' && data.tracking.progress.format === 'episode';
+  }
+
   function isEditableItem(data: LibraryEntry): data is EditableItem {
-    return isMovieItem(data) || isSeriesItem(data);
+    return isMovieItem(data) || isSeriesItem(data) || isSeasonItem(data) || isEpisodeItem(data);
+  }
+
+  function hasMinuteProgress(data: LibraryEntry): data is MovieItem | EpisodeItem {
+    return isMovieItem(data) || isEpisodeItem(data);
+  }
+
+  function progressValueOf(data: EditableItem): number | null {
+    if (hasMinuteProgress(data)) return data.tracking.progress.minutes;
+    if (isSeasonItem(data)) return data.tracking.progress.percentage;
+    return null;
+  }
+
+  function setProgressValue(data: EditableItem, value: number) {
+    if (hasMinuteProgress(data)) data.tracking.progress.minutes = value;
+    else if (isSeasonItem(data)) data.tracking.progress.percentage = value;
   }
 
   function isMediaCandidate(candidate: CatalogCandidate): candidate is MediaCandidate {
@@ -88,20 +148,51 @@
     return filter === 'all' || (filter === 'movie' ? format === 'movie' : format === 'series');
   }
 
+  type StashedSeries = {
+    canonicalSeries: SeriesEntry;
+    item: SeriesItem;
+    sourceItem: SeriesItem;
+    isUntracked: boolean;
+    tags: string;
+    originalStatus: TrackingStatus | undefined;
+    originalHistory: HistoryEntry[];
+    autoHistory: boolean;
+    historyOpen: boolean;
+  };
+
   let {
     library,
     initial,
+    untracked = null,
     close
   }: {
     library: Pick<
       Library,
-      'catalog' | 'offline' | 'request' | 'isInLibrary' | 'add' | 'save' | 'importTmdbSeries'
+      | 'catalog'
+      | 'offline'
+      | 'request'
+      | 'isInLibrary'
+      | 'itemFor'
+      | 'add'
+      | 'importTmdbSeries'
+      | 'loadSeasonEpisodes'
+      | 'setEpisodeWatched'
+      | 'watchEpisodeAgain'
+      | 'markSeasonWatched'
+      | 'saveEntryTracking'
+      | 'canonicalIdOf'
+      | 'readEntryItem'
     >;
     initial: LibraryEntry | null;
+    untracked?: SeriesEntry | null;
     close: () => void;
   } = $props();
   let dialog: HTMLDialogElement;
   let item = $state<EditableItem>();
+  let sourceItem = $state.raw<EditableItem>();
+  let isUntracked = $state(false);
+  let stashedSeries = $state.raw<StashedSeries | null>(null);
+  const expandedSeasons = new SvelteSet<string>();
   let entry = $state<MediaEntry>();
   let previewSeasonCount = $state<number | null>(null);
   let query = $state('');
@@ -115,19 +206,47 @@
   let message = $state('');
   let confirmDelete = $state(false);
   let originalStatus = $state<TrackingStatus>();
-  let history = $state<HistoryEntry[]>([]);
+  let originalHistory = $state<HistoryEntry[]>([]);
+  let autoHistory = $state(false);
+  let historyOpen = $state(false);
   let originalProgress = $state(0);
   let autoProgress = $state(false);
+  let hoverRating = $state<number | null>(null);
+  let displayRating = $derived(hoverRating ?? item?.tracking.rating ?? null);
 
-  // Manual TV season / episode creation state (when editing a series)
-  let seasonNumber = $state(1);
-  let seasonTitle = $state('');
-  let seasonAirDate = $state('');
-  let episodeSeasonId = $state('');
-  let episodeNumber = $state(1);
-  let episodeTitle = $state('');
-  let episodeRuntime = $state<number | null>(null);
-  let episodeAirDate = $state('');
+  function starFill(star: number, rating: number | null): number {
+    if (rating === null) return 0;
+    return Math.max(0, Math.min(1, rating / 2 - (star - 1))) * 100;
+  }
+
+  function starLabel(score: number): string {
+    const stars = score / 2;
+    return `${stars} ${stars === 1 ? 'star' : 'stars'}`;
+  }
+  let saveStatus = $state('');
+  let saveError = $state('');
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  let saving: Promise<boolean> | undefined;
+
+  let seriesTab = $state<'details' | 'seasons'>('seasons');
+  let canonicalSeries = $derived.by((): SeriesEntry | undefined => {
+    if (!item || item.entry.format !== 'series') return undefined;
+    const canonicalId = library.canonicalIdOf(item.entry.id);
+    if (canonicalId === item.entry.id) return item.entry;
+    const resolved = library.catalog.find(
+      (candidate): candidate is SeriesEntry =>
+        candidate.format === 'series' && candidate.id === canonicalId
+    );
+    return resolved ?? { ...item.entry, id: canonicalId };
+  });
+  let seriesSeasonCount = $derived(
+    canonicalSeries
+      ? library.catalog.filter(
+          (candidate) =>
+            candidate.format === 'season' && candidate.metadata.parentId === canonicalSeries.id
+        ).length
+      : 0
+  );
 
   let searchableCatalog = $derived(
     library.catalog.filter(
@@ -164,65 +283,112 @@
         normalize(candidate.title) === title
     );
   });
-  let seriesSeasons = $derived.by((): SeasonEntry[] => {
-    if (!item || item.entry.format !== 'series') return [];
-    const seriesId = item.entry.id;
-    return library.catalog
-      .filter(
-        (candidate): candidate is SeasonEntry =>
-          candidate.format === 'season' && candidate.metadata.parentId === seriesId
-      )
-      .sort((a, b) => a.metadata.number - b.metadata.number);
-  });
-  let episodesBySeason = $derived.by(() => {
-    const map = new Map<string, EpisodeEntry[]>();
-    if (!seriesSeasons.length) return map;
-    const seasonIds = new Set(seriesSeasons.map((season) => season.id));
-    for (const candidate of library.catalog) {
-      if (candidate.format !== 'episode' || !seasonIds.has(candidate.metadata.parentId)) continue;
-      const list = map.get(candidate.metadata.parentId) ?? [];
-      list.push(candidate);
-      map.set(candidate.metadata.parentId, list);
+  async function cacheSeason(season: SeasonEntry) {
+    const id = library.canonicalIdOf(season.id);
+    if (library.offline || !isTmdbSeason(season)) return;
+    const series = library.catalog.find((entry) => entry.id === season.metadata.parentId);
+    if (!series || !tmdbSeriesId(series)) return;
+    const cached = library.catalog.filter(
+      (entry): entry is EpisodeEntry => entry.format === 'episode' && entry.metadata.parentId === id
+    );
+    if (seasonEpisodesLoaded(season, cached)) return;
+    try {
+      await library.loadSeasonEpisodes(series.id, season.metadata.number);
+    } catch (error) {
+      if (item?.entry.id === season.id && !message) message = (error as Error).message;
     }
-    for (const list of map.values()) {
-      list.sort((a, b) => a.metadata.number - b.metadata.number);
+  }
+
+  function loadEditable(target: LibraryEntry, targetUntracked: boolean) {
+    if (!isEditableItem(target)) return false;
+    sourceItem = structuredClone(target);
+    item = structuredClone(target);
+    isUntracked = targetUntracked;
+    tags = target.tracking.tags.join(', ');
+    originalStatus = target.tracking.status;
+    originalProgress = progressValueOf(target) ?? 0;
+    autoProgress = false;
+    originalHistory = structuredClone(target.tracking.history);
+    autoHistory = false;
+    historyOpen = target.tracking.history.length === 1;
+    confirmDelete = false;
+    message = '';
+    if (target.entry.format === 'season') void cacheSeason(target.entry);
+    return true;
+  }
+
+  function loadCatalogEntry(
+    target: SeriesEntry | SeasonEntry | EpisodeEntry,
+    existing?: LibraryEntry
+  ) {
+    return loadEditable(existing ?? trackEntry(target, Date.now()), !existing);
+  }
+
+  async function openPartEditor(part: SeasonEntry | EpisodeEntry) {
+    if (
+      busy ||
+      !item ||
+      !isSeriesItem(item) ||
+      !sourceItem ||
+      !isSeriesItem(sourceItem) ||
+      !canonicalSeries
+    )
+      return;
+    if (!(await flushChanges())) return;
+    pending = 'open';
+    try {
+      const existing = await library.readEntryItem(part.id);
+      stashedSeries = {
+        canonicalSeries,
+        item: $state.snapshot(item) as SeriesItem,
+        sourceItem: structuredClone(sourceItem),
+        isUntracked,
+        tags,
+        originalStatus,
+        originalHistory: $state.snapshot(originalHistory),
+        autoHistory,
+        historyOpen
+      };
+      loadCatalogEntry(part, existing);
+    } catch (error) {
+      message = (error as Error).message;
+    } finally {
+      pending = undefined;
     }
-    return map;
-  });
+  }
+
+  async function backToSeries() {
+    if (!stashedSeries || !(await flushChanges())) return;
+    const saved = stashedSeries;
+    stashedSeries = null;
+    item = structuredClone(saved.item);
+    sourceItem = structuredClone(saved.sourceItem);
+    isUntracked = saved.isUntracked;
+    tags = saved.tags;
+    originalStatus = saved.originalStatus;
+    originalHistory = structuredClone(saved.originalHistory);
+    autoHistory = saved.autoHistory;
+    historyOpen = saved.historyOpen;
+    originalProgress = 0;
+    autoProgress = false;
+    confirmDelete = false;
+    message = '';
+  }
 
   onMount(() => {
     if (initial) {
-      if (!isEditableItem(initial)) {
+      if (!loadEditable(initial, false)) {
         close();
         return;
       }
-      item = structuredClone(initial);
-      tags = initial.tracking.tags.join(', ');
-      originalStatus = initial.tracking.status;
-      if (isMovieItem(initial)) {
-        originalProgress = initial.tracking.progress.minutes;
-      }
-      history = structuredClone(initial.tracking.history);
-      if (initial.entry.format === 'series') {
-        syncNextPartDefaults();
+    } else if (untracked) {
+      if (!loadCatalogEntry(untracked, library.itemFor(untracked.id))) {
+        close();
+        return;
       }
     }
     dialog.showModal();
   });
-
-  function syncNextPartDefaults() {
-    const nextSeason = seriesSeasons.reduce((max, s) => Math.max(max, s.metadata.number), 0) + 1;
-    seasonNumber = nextSeason;
-    if (!episodeSeasonId || !seriesSeasons.some((s) => s.id === episodeSeasonId)) {
-      episodeSeasonId = seriesSeasons[0]?.id ?? '';
-    }
-    if (episodeSeasonId) {
-      const eps = episodesBySeason.get(episodeSeasonId) ?? [];
-      episodeNumber = eps.reduce((max, e) => Math.max(max, e.metadata.number), 0) + 1;
-    } else {
-      episodeNumber = 1;
-    }
-  }
 
   function normalize(text: string) {
     return text.trim().toLowerCase();
@@ -282,21 +448,41 @@
     input.select();
   }
 
+  function appendViewing() {
+    if (!item) return;
+    item.tracking.history.push({ started: null, finished: today() });
+    autoHistory = false;
+    historyOpen = true;
+  }
+
+  function removeViewing(index: number) {
+    if (!item) return;
+    item.tracking.history.splice(index, 1);
+    autoHistory = false;
+  }
+
   function setStatus(status: TrackingStatus) {
     if (!item || !originalStatus) return;
-    if (item.entry.format === 'movie' && item.tracking.progress.format === 'movie') {
+    const currentProgress = progressValueOf(item);
+    if (currentProgress !== null) {
       // Undo only automatic changes from a previous selection in this dialog.
-      if (autoProgress) item.tracking.progress.minutes = originalProgress;
-      else originalProgress = item.tracking.progress.minutes;
+      if (autoProgress) setProgressValue(item, originalProgress);
+      else originalProgress = currentProgress;
     }
-    if (item.tracking.status === originalStatus) history = $state.snapshot(item.tracking.history);
-    item.tracking.history = $state.snapshot(history);
+    if (autoHistory) {
+      item.tracking.history = $state.snapshot(originalHistory);
+    } else {
+      originalHistory = $state.snapshot(item.tracking.history);
+    }
     item.tracking.status = originalStatus;
-    const before =
-      item.tracking.progress.format === 'movie' ? item.tracking.progress.minutes : 0;
+    const beforeProgress = progressValueOf(item);
+    const beforeHistory = JSON.stringify(item.tracking.history);
     changeStatus(item, status, today());
-    autoProgress =
-      item.tracking.progress.format === 'movie' && item.tracking.progress.minutes !== before;
+    autoProgress = beforeProgress !== null && progressValueOf(item) !== beforeProgress;
+    autoHistory = JSON.stringify(item.tracking.history) !== beforeHistory;
+    if (item.tracking.history.length === 1 && beforeHistory === '[]') {
+      historyOpen = true;
+    }
   }
 
   async function search(target?: { externalId: string; format: 'movie' | 'series' }) {
@@ -382,134 +568,132 @@
     }
   }
 
-  async function addManualSeason() {
-    if (!item || item.entry.format !== 'series' || busy) return;
-    message = '';
-    try {
-      const num = Number(seasonNumber);
-      if (!Number.isInteger(num) || num < 1) throw new Error('Season number must be at least 1.');
-      if (seriesSeasons.some((season) => season.metadata.number === num)) {
-        throw new Error(`Season ${num} already exists.`);
-      }
-      const id = await partId(item.entry.id, 'season', num);
-      const airDate = seasonAirDate || null;
-      const year = airDate ? Number(airDate.slice(0, 4)) : null;
-      const parsed = catalogEntrySchema.parse({
-        id,
-        format: 'season',
-        title: seasonTitle.trim() || `Season ${num}`,
-        year: Number.isInteger(year) && year! >= 1800 && year! <= 9999 ? year : null,
-        poster: null,
-        overview: '',
-        classifications: [],
-        references: [],
-        metadata: {
-          parentId: item.entry.id,
-          number: num,
-          airDate
-        }
-      });
-      pending = 'add-season';
-      await library.add(parsed, false);
-      seasonTitle = '';
-      seasonAirDate = '';
-      seasonNumber = num + 1;
-      if (!episodeSeasonId) episodeSeasonId = id;
-    } catch (e) {
-      message = (e as Error).message;
-    } finally {
-      pending = undefined;
-    }
+  function draftTracking() {
+    if (!item) return undefined;
+    const tracking = $state.snapshot(item.tracking);
+    tracking.tags = [
+      ...new Set(
+        tags
+          .split(',')
+          .map((tag) => tag.trim())
+          .filter(Boolean)
+      )
+    ];
+    return tracking;
   }
 
-  async function addManualEpisode() {
-    if (!item || item.entry.format !== 'series' || busy) return;
-    message = '';
-    try {
-      if (!episodeSeasonId) throw new Error('Select a season first.');
-      const num = Number(episodeNumber);
-      if (!Number.isInteger(num) || num < 1) throw new Error('Episode number must be at least 1.');
-      if ((episodesBySeason.get(episodeSeasonId) ?? []).some((ep) => ep.metadata.number === num)) {
-        throw new Error(`Episode ${num} already exists in this season.`);
-      }
-      const id = await partId(episodeSeasonId, 'episode', num);
-      const airDate = episodeAirDate || null;
-      const year = airDate ? Number(airDate.slice(0, 4)) : null;
-      const parsed = catalogEntrySchema.parse({
-        id,
-        format: 'episode',
-        title: episodeTitle.trim() || `Episode ${num}`,
-        year: Number.isInteger(year) && year! >= 1800 && year! <= 9999 ? year : null,
-        poster: null,
-        overview: '',
-        classifications: [],
-        references: [],
-        metadata: {
-          parentId: episodeSeasonId,
-          number: num,
-          runtime: episodeRuntime ?? null,
-          airDate
-        }
-      });
-      pending = 'add-episode';
-      await library.add(parsed, false);
-      episodeTitle = '';
-      episodeRuntime = null;
-      episodeAirDate = '';
-      episodeNumber = num + 1;
-    } catch (e) {
-      message = (e as Error).message;
-    } finally {
-      pending = undefined;
+  $effect(() => {
+    const tracking = draftTracking();
+    const baseline = sourceItem?.tracking;
+    clearTimeout(saveTimer);
+    if (!tracking || !baseline || JSON.stringify(tracking) === JSON.stringify(baseline)) {
+      saveError = '';
+      return;
     }
-  }
+    saveStatus = '';
+    saveTimer = setTimeout(() => void flushChanges(), 250);
+    return () => clearTimeout(saveTimer);
+  });
 
-  async function save(deleted = false) {
-    if (!item || !initial || !isEditableItem(initial) || busy) return;
-    message = '';
-    try {
-      const draft = deleted
-        ? { entry: initial.entry, tracking: { ...initial.tracking, deleted: true } }
-        : $state.snapshot(item);
-      if (!deleted) {
-        draft.tracking.tags = [
-          ...new Set(
-            tags
-              .split(',')
-              .map((t) => t.trim())
-              .filter(Boolean)
-          )
-        ];
-        if (draft.entry.format === 'movie' && draft.tracking.progress.format === 'movie') {
-          const runtime = draft.entry.metadata.runtime;
-          if (runtime && draft.tracking.status === 'completed')
-            draft.tracking.progress.minutes = runtime;
-          if (runtime && draft.tracking.progress.minutes > runtime)
+  async function flushChanges(): Promise<boolean> {
+    clearTimeout(saveTimer);
+    if (saving) {
+      if (!(await saving)) return false;
+      return flushChanges();
+    }
+    if (!item || !sourceItem) return true;
+    const tracking = draftTracking()!;
+    if (JSON.stringify(tracking) === JSON.stringify(sourceItem.tracking)) return true;
+
+    const current = $state.snapshot(item);
+    const baseline = structuredClone(sourceItem.tracking);
+    const tracked = !isUntracked;
+    saving = (async () => {
+      try {
+        message = '';
+        if (
+          hasMinuteProgress(current) &&
+          (tracking.progress.format === 'movie' || tracking.progress.format === 'episode')
+        ) {
+          const runtime = current.entry.metadata.runtime;
+          if (runtime && tracking.status === 'completed') tracking.progress.minutes = runtime;
+          if (runtime && tracking.progress.minutes > runtime)
             throw new Error('Progress exceeds runtime.');
         }
-        if (draft.tracking.status === 'queued' && originalStatus !== 'queued')
-          draft.tracking.queueOrder = Date.now();
+        if (tracking.status === 'queued' && baseline.status !== 'queued')
+          tracking.queueOrder = Date.now();
+        const parsed = libraryEntrySchema.safeParse({ entry: current.entry, tracking });
+        if (!parsed.success) throw new Error(parsed.error.issues[0].message);
+        pending = 'save';
+        saveStatus = 'Saving…';
+        const canonical = { ...parsed.data.entry, id: library.canonicalIdOf(parsed.data.entry.id) };
+        const saved = await library.saveEntryTracking(canonical, parsed.data.tracking, {
+          base: baseline,
+          tracked
+        });
+        if (!item) return false;
+        item.entry.id = saved.entryId;
+        item.tracking = structuredClone(saved);
+        sourceItem = $state.snapshot(item);
+        isUntracked = false;
+        originalStatus = saved.status;
+        originalHistory = structuredClone(saved.history);
+        originalProgress = progressValueOf(item) ?? 0;
+        autoHistory = false;
+        autoProgress = false;
+        saveStatus = 'Changes saved';
+        return true;
+      } catch (error) {
+        saveError = (error instanceof Error && error.message) || 'Could not save changes.';
+        saveStatus = '';
+        return false;
+      } finally {
+        pending = undefined;
       }
-      const parsed = libraryEntrySchema.safeParse(draft);
-      if (!parsed.success) throw new Error(parsed.error.issues[0].message);
-      pending = deleted ? 'remove' : 'save';
-      await library.save(parsed.data.tracking);
-      close();
-    } catch (e) {
-      message = (e as Error).message;
+    })();
+    const result = await saving;
+    saving = undefined;
+    return result;
+  }
+
+  async function requestClose() {
+    if (!busy && (await flushChanges())) close();
+  }
+
+  function discardAndClose() {
+    clearTimeout(saveTimer);
+    close();
+  }
+
+  async function remove() {
+    if (!(await flushChanges()) || !item || !sourceItem) return;
+    pending = 'remove';
+    try {
+      const canonical = { ...item.entry, id: library.canonicalIdOf(item.entry.id) };
+      await library.saveEntryTracking(
+        canonical,
+        { ...sourceItem.tracking, deleted: true },
+        {
+          base: sourceItem.tracking,
+          tracked: true
+        }
+      );
+      if (stashedSeries) await backToSeries();
+      else close();
+    } catch (error) {
+      message = error instanceof Error ? error.message : 'Could not remove entry.';
     } finally {
       pending = undefined;
     }
   }
 </script>
 
-{#snippet preview(data: MediaCandidate, focusHeading = false)}
+{#snippet preview(data: CatalogCandidate, focusHeading = false)}
   <div class="line">
     {#if data.poster}<img src={data.poster} alt="" width="92" />{/if}
     <div>
       <h3 tabindex="-1" {@attach focusHeading && focus}>
-        {data.title}
-        {data.year ?? ''}
+        {data.title}{#if data.format !== 'series' && data.year}{' '}{data.year}{/if}
       </h3>
       {#if data.format === 'movie' && data.metadata.runtime !== null}
         <p class="text-sm">{data.metadata.runtime} min</p>
@@ -517,9 +701,31 @@
         <p class="text-sm">
           {[
             'TV series',
+            data.year,
             data.metadata.seriesStatus && seriesStatusLabels[data.metadata.seriesStatus],
             previewSeasonCount !== null &&
               `${previewSeasonCount} ${previewSeasonCount === 1 ? 'season' : 'seasons'}`
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </p>
+      {:else if data.format === 'season'}
+        <p class="text-sm">
+          {[
+            `Season ${data.metadata.number}`,
+            data.metadata.airDate,
+            data.metadata.episodeCount !== undefined &&
+              `${data.metadata.episodeCount} ${data.metadata.episodeCount === 1 ? 'episode' : 'episodes'}`
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </p>
+      {:else if data.format === 'episode'}
+        <p class="text-sm">
+          {[
+            `Episode ${data.metadata.number}`,
+            data.metadata.runtime != null && `${data.metadata.runtime} min`,
+            data.metadata.airDate
           ]
             .filter(Boolean)
             .join(' · ')}
@@ -549,17 +755,33 @@
   bind:this={dialog}
   onclose={close}
   oncancel={(event) => {
-    if (busy) event.preventDefault();
+    event.preventDefault();
+    void requestClose();
   }}
   aria-labelledby="editor-title"
 >
   <div class="between mb-6">
-    <h2 id="editor-title">
-      {initial ? (initial.entry.format === 'series' ? 'Edit TV series' : 'Edit movie') : 'Add media'}
-    </h2>
-    <button class="icon" aria-label="Close" disabled={busy} onclick={close}><X size={20} /></button>
+    <h2 id="editor-title">{item ? formatMeta[item.entry.format].heading : 'Add media'}</h2>
+    <div class="header-actions">
+      {#if item && !confirmDelete}
+        <button
+          type="button"
+          class={['fav-badge', { loved: item.tracking.favourite }]}
+          disabled={busy}
+          aria-pressed={item.tracking.favourite}
+          onclick={() => {
+            if (item) item.tracking.favourite = !item.tracking.favourite;
+          }}
+        >
+          <Heart size={15} fill={item.tracking.favourite ? 'currentColor' : 'none'} />Favourite
+        </button>
+      {/if}
+      <button class="icon" aria-label="Close" disabled={busy} onclick={() => void requestClose()}>
+        <X size={20} />
+      </button>
+    </div>
   </div>
-  {#if !initial && !entry}
+  {#if !item && !entry}
     <div class="format-toggle mb-3" role="group" aria-label="Search format">
       {#each [['all', 'All'], ['movie', 'Movies'], ['tv', 'TV']] as [value, label] (value)}
         <button
@@ -766,262 +988,305 @@
         class="danger"
         disabled={busy}
         aria-busy={pending === 'remove'}
-        onclick={() => save(true)}
+        onclick={() => void remove()}
       >
         {#if pending === 'remove'}
           <LoaderCircle size={18} class="motion-safe:animate-spin" />Removing…
         {:else}
-          {item.entry.format === 'series' ? 'Remove series' : 'Remove movie'}
+          {formatMeta[item.entry.format].remove}
         {/if}
       </button>
     </div>
   {:else if item}
-    {@const labels = item.entry.format === 'movie' ? movieStatusLabels : statusLabels('series')}
-    <form
-      class="grid gap-5"
-      onsubmit={(e) => {
-        e.preventDefault();
-        void save();
-      }}
-    >
-      {@render preview(item.entry)}
-      <div class="grid grid-cols-2 gap-4">
-        <label>
-          Status<select
-            {@attach focus}
-            disabled={busy}
-            value={item.tracking.status}
-            onchange={(e) => setStatus(trackingStatusSchema.parse(e.currentTarget.value))}
-          >
-            {#each Object.entries(labels) as [key, label] (key)}<option value={key}>
-                {label}
-              </option>{/each}
-          </select>
-        </label>
-        <label>
-          Priority<select bind:value={item.tracking.priority} disabled={busy}>
-            {#each Object.entries(priorities) as [key, label] (key)}<option value={key}>
-                {label}
-              </option>{/each}
-          </select>
-        </label>
-        {#if item.entry.format === 'movie' && item.tracking.progress.format === 'movie'}
-          <label>
-            Progress (min)<input
-              type="number"
-              required
-              min="0"
-              disabled={busy ||
-                (item.tracking.status === 'completed' && !!item.entry.metadata.runtime)}
-              bind:value={item.tracking.progress.minutes}
-              oninput={() => (autoProgress = false)}
-            />
-          </label>
-        {/if}
-        <label>
-          Rating<select bind:value={item.tracking.rating} disabled={busy}>
-            <option value={null}>Unrated</option>
-            {#each Array.from({ length: 19 }, (_, i) => 10 - i / 2) as score (score)}<option
-                value={score}
-              >
-                {score} / 10
-              </option>{/each}
-          </select>
-        </label>
-      </div>
-      <div class="between">
+    {@const labels = statusLabels(item.entry.format)}
+    <form class="grid gap-5" onsubmit={(e) => e.preventDefault()}>
+      {#if stashedSeries}
         <button
           type="button"
-          class="secondary"
-          class:loved={item.tracking.favourite}
+          class="link justify-self-start"
           disabled={busy}
-          aria-pressed={item.tracking.favourite}
-          onclick={() => {
-            if (item) item.tracking.favourite = !item.tracking.favourite;
-          }}
+          onclick={() => void backToSeries()}
         >
-          <Heart size={16} fill={item.tracking.favourite ? 'currentColor' : 'none'} />Favourite
+          <ArrowLeft size={15} />Back to {stashedSeries.canonicalSeries.title}
         </button>
-        {#if item.entry.format === 'movie' && item.tracking.status === 'completed' && originalStatus === 'completed'}<button
+      {/if}
+      {@render preview(item.entry)}
+      {#if canonicalSeries}
+        <div
+          class="format-toggle justify-self-start"
+          role="tablist"
+          aria-label="TV series sections"
+        >
+          <button
             type="button"
-            class="link"
+            role="tab"
+            class={{ active: seriesTab === 'details' }}
+            aria-selected={seriesTab === 'details'}
             disabled={busy}
-            onclick={() => setStatus('in-progress')}
+            onclick={() => (seriesTab = 'details')}
           >
-            <RotateCcw size={15} />Rewatch
-          </button>{/if}
-      </div>
-      {#if item.entry.format === 'series'}
-        <details open={seriesSeasons.length > 0}>
-          <summary>Seasons ({seriesSeasons.length})</summary>
-          {#if seriesSeasons.length}
-            <ul class="mt-2 grid gap-2">
-              {#each seriesSeasons as season (season.id)}
-                {@const episodes = episodesBySeason.get(season.id) ?? []}
-                <li class="season-row">
-                  <strong>{season.title}</strong>
-                  <small>
-                    {#if season.metadata.episodeCount !== undefined}
-                      {season.metadata.episodeCount} episodes
-                    {:else if episodes.length}
-                      {episodes.length} {episodes.length === 1 ? 'episode' : 'episodes'}
-                    {/if}
-                    {#if season.metadata.airDate}· {season.metadata.airDate}{/if}
-                  </small>
-                  {#if episodes.length}
-                    <ul class="mt-1 pl-3 text-sm">
-                      {#each episodes as episode (episode.id)}
-                        <li>E{episode.metadata.number}: {episode.title}</li>
-                      {/each}
-                    </ul>
-                  {/if}
-                </li>
-              {/each}
-            </ul>
-          {/if}
-          <div class="grid gap-3 mt-3 pt-3 border-t border-[var(--line)]">
-            <div class="grid grid-cols-3 gap-2">
-              <label>
-                Season #<input type="number" min="1" bind:value={seasonNumber} readonly={busy} />
-              </label>
-              <label>
-                Season title<input
-                  bind:value={seasonTitle}
-                  placeholder={`Season ${seasonNumber}`}
-                  readonly={busy}
-                />
-              </label>
-              <label>
-                Air date<input type="date" bind:value={seasonAirDate} readonly={busy} />
-              </label>
-            </div>
-            <button
-              type="button"
-              class="secondary"
+            Details
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class={{ active: seriesTab === 'seasons' }}
+            aria-selected={seriesTab === 'seasons'}
+            disabled={busy}
+            onclick={() => (seriesTab = 'seasons')}
+          >
+            Seasons ({seriesSeasonCount})
+          </button>
+        </div>
+      {/if}
+      {#if canonicalSeries && seriesTab === 'seasons'}
+        <SeasonBrowser
+          {library}
+          series={canonicalSeries}
+          {busy}
+          expanded={expandedSeasons}
+          onEditEntry={(part) => void openPartEditor(part)}
+          onError={(err) => (message = err)}
+        />
+      {:else}
+        <div class="grid grid-cols-2 gap-4">
+          <label>
+            Status<select
+              {@attach focus}
               disabled={busy}
-              aria-busy={pending === 'add-season'}
-              onclick={addManualSeason}
+              value={item.tracking.status}
+              onchange={(e) => setStatus(trackingStatusSchema.parse(e.currentTarget.value))}
             >
-              <Plus size={16} />Add season
+              {#each Object.entries(labels) as [key, label] (key)}<option value={key}>
+                  {label}
+                </option>{/each}
+            </select>
+          </label>
+          <label>
+            Priority<select bind:value={item.tracking.priority} disabled={busy}>
+              {#each Object.entries(priorities) as [key, label] (key)}<option value={key}>
+                  {label}
+                </option>{/each}
+            </select>
+          </label>
+          {#if hasMinuteProgress(item)}
+            <label>
+              Progress (min)<input
+                type="number"
+                required
+                min="0"
+                disabled={busy ||
+                  (item.tracking.status === 'completed' && !!item.entry.metadata.runtime)}
+                bind:value={item.tracking.progress.minutes}
+                oninput={() => (autoProgress = false)}
+              />
+            </label>
+          {:else if isSeasonItem(item)}
+            <label>
+              Progress (%)<input
+                type="number"
+                required
+                min="0"
+                max="100"
+                step="1"
+                disabled={busy}
+                bind:value={item.tracking.progress.percentage}
+                oninput={() => (autoProgress = false)}
+              />
+            </label>
+          {/if}
+          <div class="rating-field">
+            <span class="field-label" id="rating-label">Rating</span>
+            <div class="rating-control">
+              <div
+                class="stars"
+                role="radiogroup"
+                tabindex="-1"
+                aria-labelledby="rating-label"
+                onmouseleave={() => (hoverRating = null)}
+              >
+                {#each [1, 2, 3, 4, 5] as star (star)}
+                  {@const fill = starFill(star, displayRating)}
+                  {@const halfScore = star * 2 - 1}
+                  {@const fullScore = star * 2}
+                  <span class="star-slot">
+                    <span class="star-empty" aria-hidden="true">
+                      <Star size={22} />
+                    </span>
+                    {#if fill > 0}
+                      <span
+                        class="star-fill"
+                        style:clip-path={`inset(0 ${100 - fill}% 0 0)`}
+                        aria-hidden="true"
+                      >
+                        <Star size={22} fill="currentColor" />
+                      </span>
+                    {/if}
+                    <button
+                      type="button"
+                      role="radio"
+                      class="star-half left"
+                      aria-label={starLabel(halfScore)}
+                      aria-checked={item.tracking.rating === halfScore}
+                      disabled={busy}
+                      onmouseenter={() => (hoverRating = halfScore)}
+                      onclick={() => {
+                        if (item) {
+                          item.tracking.rating =
+                            item.tracking.rating === halfScore ? null : halfScore;
+                        }
+                      }}
+                    ></button>
+                    <button
+                      type="button"
+                      role="radio"
+                      class="star-half right"
+                      aria-label={starLabel(fullScore)}
+                      aria-checked={item.tracking.rating === fullScore}
+                      disabled={busy}
+                      onmouseenter={() => (hoverRating = fullScore)}
+                      onclick={() => {
+                        if (item) {
+                          item.tracking.rating =
+                            item.tracking.rating === fullScore ? null : fullScore;
+                        }
+                      }}
+                    ></button>
+                  </span>
+                {/each}
+              </div>
+              <span class="rating-value">
+                {displayRating !== null ? `${displayRating / 2} / 5` : 'Unrated'}
+              </span>
+              {#if item.tracking.rating !== null}
+                <button
+                  type="button"
+                  class="rating-clear"
+                  aria-label="Clear rating"
+                  disabled={busy}
+                  onclick={() => {
+                    if (item) item.tracking.rating = null;
+                    hoverRating = null;
+                  }}
+                >
+                  <X size={14} />
+                </button>
+              {/if}
+            </div>
+          </div>
+        </div>
+        {#if (item.entry.format === 'movie' && item.tracking.status === 'completed' && originalStatus === 'completed') || (item.entry.format === 'episode' && item.tracking.status === 'completed')}
+          <div class="between">
+            {#if item.entry.format === 'movie' && item.tracking.status === 'completed' && originalStatus === 'completed'}<button
+                type="button"
+                class="link"
+                disabled={busy}
+                onclick={() => setStatus('in-progress')}
+              >
+                <RotateCcw size={15} />Rewatch
+              </button>{:else}<button
+                type="button"
+                class="link"
+                disabled={busy}
+                onclick={appendViewing}
+              >
+                <RotateCcw size={15} />Watch again
+              </button>{/if}
+          </div>
+        {/if}
+        {#if item.tracking.history.length}
+          <details bind:open={historyOpen}>
+            <summary>Viewing history ({item.tracking.history.length})</summary>
+            {#each item.tracking.history as view, i (view)}
+              <div class="history-row mt-3">
+                <label>
+                  Started<input
+                    type="date"
+                    value={view.started ?? ''}
+                    readonly={busy}
+                    onchange={(e) => {
+                      view.started = e.currentTarget.value || null;
+                      autoHistory = false;
+                    }}
+                  />
+                </label>
+                <label>
+                  Finished<input
+                    type="date"
+                    value={view.finished ?? ''}
+                    readonly={busy}
+                    onchange={(e) => {
+                      view.finished = e.currentTarget.value || null;
+                      autoHistory = false;
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  class="icon danger self-end mb-1"
+                  aria-label={`Remove viewing ${i + 1}`}
+                  disabled={busy}
+                  onclick={() => removeViewing(i)}
+                >
+                  <Trash2 size={15} />
+                </button>
+              </div>
+            {/each}
+            <button type="button" class="link mt-2" disabled={busy} onclick={appendViewing}>
+              <Plus size={15} />Add viewing
+            </button>
+          </details>
+        {:else}
+          <div>
+            <button type="button" class="link" disabled={busy} onclick={appendViewing}>
+              <Plus size={15} />Add viewing
             </button>
           </div>
-          {#if seriesSeasons.length}
-            <div class="grid gap-3 mt-3 pt-3 border-t border-[var(--line)]">
-              <div class="grid grid-cols-2 gap-2">
-                <label>
-                  Season<select
-                    bind:value={episodeSeasonId}
-                    disabled={busy}
-                    onchange={() => {
-                      const eps = episodesBySeason.get(episodeSeasonId) ?? [];
-                      episodeNumber =
-                        eps.reduce((max, ep) => Math.max(max, ep.metadata.number), 0) + 1;
-                    }}
-                  >
-                    {#each seriesSeasons as season (season.id)}
-                      <option value={season.id}>{season.title}</option>
-                    {/each}
-                  </select>
-                </label>
-                <label>
-                  Episode #<input
-                    type="number"
-                    min="1"
-                    bind:value={episodeNumber}
-                    readonly={busy}
-                  />
-                </label>
-                <label>
-                  Episode title<input
-                    bind:value={episodeTitle}
-                    placeholder={`Episode ${episodeNumber}`}
-                    readonly={busy}
-                  />
-                </label>
-                <label>
-                  Episode runtime (min)<input
-                    type="number"
-                    min="1"
-                    bind:value={episodeRuntime}
-                    readonly={busy}
-                  />
-                </label>
-                <label>
-                  Episode air date<input type="date" bind:value={episodeAirDate} readonly={busy} />
-                </label>
-              </div>
-              <button
-                type="button"
-                class="secondary"
-                disabled={busy}
-                aria-busy={pending === 'add-episode'}
-                onclick={addManualEpisode}
-              >
-                <Plus size={16} />Add episode
-              </button>
-            </div>
-          {/if}
-        </details>
-      {/if}
-      {#if item.tracking.history.length}
-        <details open={item.tracking.history.length === 1}>
-          <summary>Viewing history ({item.tracking.history.length})</summary>
-          {#each item.tracking.history as view, i (i)}
-            <div class="grid grid-cols-2 gap-3 mt-3">
-              <label>
-                Started<input
-                  type="date"
-                  value={view.started ?? ''}
-                  readonly={busy}
-                  onchange={(e) => (view.started = e.currentTarget.value || null)}
-                />
-              </label>
-              <label>
-                Finished<input
-                  type="date"
-                  value={view.finished ?? ''}
-                  readonly={busy}
-                  onchange={(e) => (view.finished = e.currentTarget.value || null)}
-                />
-              </label>
-            </div>
-          {/each}
-        </details>
-      {/if}
-      <label>
-        Tags<input bind:value={tags} placeholder="Separate tags with commas" readonly={busy} />
-      </label>
-      <label>
-        Private notes<textarea
-          bind:value={item.tracking.notes}
-          maxlength="20000"
-          rows="2"
-          readonly={busy}></textarea>
-      </label>
-      <div class="between actions">
-        <button
-          type="button"
-          class="icon danger"
-          aria-label={item.entry.format === 'series' ? 'Remove series' : 'Remove movie'}
-          disabled={busy}
-          onclick={() => {
-            confirmDelete = true;
-            message = '';
-          }}
-        >
-          <Trash2 size={18} />
-        </button>
-        <button disabled={busy} class="primary" aria-busy={pending === 'save'}>
-          {#if pending === 'save'}
-            <LoaderCircle size={18} class="motion-safe:animate-spin" />Saving…
+        {/if}
+        <label>
+          Tags<input bind:value={tags} placeholder="Separate tags with commas" readonly={busy} />
+        </label>
+        <label>
+          Private notes<textarea
+            bind:value={item.tracking.notes}
+            maxlength="20000"
+            rows="2"
+            readonly={busy}></textarea>
+        </label>
+        <div class="between actions">
+          {#if !isUntracked}
+            <button
+              type="button"
+              class="icon danger"
+              aria-label={formatMeta[item.entry.format].remove}
+              disabled={busy}
+              onclick={() => {
+                confirmDelete = true;
+                message = '';
+              }}
+            >
+              <Trash2 size={18} />
+            </button>
           {:else}
-            Save changes
+            <span></span>
           {/if}
-        </button>
-      </div>
+          {#if saveStatus}<span role="status">{saveStatus}</span>{/if}
+        </div>
+      {/if}
     </form>
   {/if}
   {#if message}<p role="alert" class="mt-3">{message}</p>{/if}
+  {#if saveError}
+    <p role="alert" class="mt-3">{saveError}</p>
+    <div class="line mt-3">
+      <button type="button" class="secondary" disabled={busy} onclick={() => void flushChanges()}>
+        Retry save
+      </button>
+      <button type="button" class="danger" disabled={busy} onclick={discardAndClose}>
+        Discard changes and close
+      </button>
+    </div>
+  {/if}
 </dialog>
 
 <style>
@@ -1054,10 +1319,11 @@
     background: var(--surface);
     color: var(--muted);
   }
-  .season-row {
-    padding: 8px 10px;
-    border-radius: 6px;
-    background: var(--surface);
+  .history-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr auto;
+    gap: 8px;
+    align-items: end;
   }
   .actions {
     position: sticky;
@@ -1077,6 +1343,102 @@
     flex-wrap: wrap;
     justify-content: flex-end;
     gap: 8px;
+  }
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .fav-badge {
+    padding: 5px 12px;
+    border-radius: 999px;
+    font-size: 0.8rem;
+    background: var(--surface);
+    color: var(--muted);
+    gap: 6px;
+  }
+  .fav-badge:hover {
+    background: #45475a;
+    color: var(--text);
+  }
+  .fav-badge.loved {
+    color: var(--red);
+    background: color-mix(in srgb, var(--red) 15%, var(--surface));
+  }
+  .rating-field {
+    display: grid;
+    gap: 7px;
+    min-width: 0;
+  }
+  .field-label {
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .rating-control {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-height: 40px;
+  }
+  .stars {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .star-slot {
+    position: relative;
+    width: 24px;
+    height: 24px;
+    flex-shrink: 0;
+  }
+  .star-empty,
+  .star-fill {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+  .star-empty {
+    color: #45475a;
+  }
+  .star-fill {
+    color: #f9e2af;
+  }
+  .star-half {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 50%;
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+  .star-half.left {
+    left: 0;
+    border-radius: 4px 0 0 4px;
+  }
+  .star-half.right {
+    right: 0;
+    border-radius: 0 4px 4px 0;
+  }
+  .rating-value {
+    font-size: 0.8rem;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .rating-clear {
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border-radius: 999px;
+    color: var(--muted);
+  }
+  .rating-clear:hover {
+    background: var(--surface);
+    color: var(--text);
   }
   .loved {
     color: var(--red);

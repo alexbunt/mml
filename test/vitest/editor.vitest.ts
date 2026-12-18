@@ -47,7 +47,6 @@ function makeLibrary(
   }> = {}
 ) {
   const request = vi.fn<Library['request']>();
-  const save = vi.fn<Library['save']>().mockResolvedValue(undefined);
   const add = vi.fn<Library['add']>().mockResolvedValue(undefined);
   const importTmdbSeries = vi.fn<Library['importTmdbSeries']>().mockResolvedValue({
     entry: {
@@ -65,6 +64,21 @@ function makeLibrary(
     library: null
   });
   const items = overrides.items ?? [];
+  const loadSeasonEpisodes = vi.fn<Library['loadSeasonEpisodes']>().mockResolvedValue([]);
+  const setEpisodeWatched = vi.fn<Library['setEpisodeWatched']>().mockResolvedValue(undefined);
+  const watchEpisodeAgain = vi.fn<Library['watchEpisodeAgain']>().mockResolvedValue(undefined);
+  const markSeasonWatched = vi.fn<Library['markSeasonWatched']>().mockResolvedValue(0);
+  const saveEntryTracking = vi.fn(
+    async (
+      _entry: CatalogEntry,
+      tracking: Tracking,
+      _draft?: { base: Tracking; tracked: boolean }
+    ) => ({
+      ...tracking,
+      updatedAt: new Date(Date.parse(tracking.updatedAt) + 1).toISOString()
+    })
+  );
+  const itemFor = (catalogId: string) => items.find((item) => item.entry.id === catalogId);
   const isInLibrary = (candidate: Pick<CatalogEntry, 'id' | 'references'>) => {
     const keys = new Set(candidate.references.map(providerReferenceKey));
     return items.some(
@@ -77,17 +91,35 @@ function makeLibrary(
     offline: overrides.offline ?? false,
     catalog: overrides.catalog ?? [],
     isInLibrary,
+    itemFor,
+    canonicalIdOf: (id: string) => id,
+    readEntryItem: async (id: string) => itemFor(id),
     request,
-    save,
     add,
-    importTmdbSeries
+    importTmdbSeries,
+    loadSeasonEpisodes,
+    setEpisodeWatched,
+    watchEpisodeAgain,
+    markSeasonWatched,
+    saveEntryTracking: saveEntryTracking as unknown as Library['saveEntryTracking']
   };
-  return { library, request, save, add, importTmdbSeries };
+  return {
+    library,
+    request,
+    add,
+    importTmdbSeries,
+    loadSeasonEpisodes,
+    setEpisodeWatched,
+    watchEpisodeAgain,
+    markSeasonWatched,
+    saveEntryTracking
+  };
 }
 
 describe('Editor.svelte', () => {
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
   });
 
   it('reversibly switches statuses without clobbering manual progress edits', async () => {
@@ -99,7 +131,7 @@ describe('Editor.svelte', () => {
         history: [{ started: '2026-03-01', finished: null }]
       }
     );
-    const { library, save } = makeLibrary();
+    const { library, saveEntryTracking } = makeLibrary();
     const close = vi.fn();
 
     render(Editor, { library, initial, close });
@@ -124,15 +156,13 @@ describe('Editor.svelte', () => {
     expect(progressInput.value).toBe('55');
     expect(progressInput.disabled).toBe(false);
 
-    // Submit and verify saved history wasn't polluted by the temporary completed switch.
-    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
-
-    const saved = save.mock.calls[0][0] as Tracking;
+    await screen.findByText('Changes saved');
+    expect(saveEntryTracking).toHaveBeenCalledTimes(1);
+    const [, saved] = saveEntryTracking.mock.calls[0];
     expect(saved.status).toBe('in-progress');
     expect(saved.progress).toEqual({ format: 'movie', minutes: 55 });
     expect(saved.history).toEqual([{ started: '2026-03-01', finished: null }]);
-    expect(close).toHaveBeenCalledTimes(1);
+    expect(close).not.toHaveBeenCalled();
   });
 
   it('undoes automatic history & progress changes when switching from backlog -> completed -> backlog', async () => {
@@ -140,7 +170,7 @@ describe('Editor.svelte', () => {
       { metadata: { runtime: 116 } },
       { status: 'backlog', progress: { format: 'movie', minutes: 10 }, history: [] }
     );
-    const { library, save } = makeLibrary();
+    const { library, saveEntryTracking } = makeLibrary();
     render(Editor, { library, initial, close: vi.fn() });
 
     const statusSelect = screen.getByLabelText('Status') as HTMLSelectElement;
@@ -154,31 +184,137 @@ describe('Editor.svelte', () => {
     expect(progressInput.value).toBe('10');
     expect(screen.queryByText(/Viewing history/)).toBeNull();
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
-    expect((save.mock.calls[0][0] as Tracking).history).toEqual([]);
-    expect((save.mock.calls[0][0] as Tracking).progress).toEqual({ format: 'movie', minutes: 10 });
+    // Persist a real change alongside the reverted fields.
+    await fireEvent.input(screen.getByLabelText('Private notes'), {
+      target: { value: 'Keep for later' }
+    });
+    await screen.findByText('Changes saved');
+    expect(saveEntryTracking).toHaveBeenCalledTimes(1);
+    expect(saveEntryTracking.mock.calls[0][1]).toMatchObject({
+      status: 'backlog',
+      notes: 'Keep for later',
+      history: [],
+      progress: { format: 'movie', minutes: 10 }
+    });
   });
 
-  it('parses comma-separated tags with trimming and deduplication', async () => {
+  it('automatically saves trimmed, deduplicated tags without a Save button', async () => {
     const initial = makeLibraryEntry({}, { tags: ['old'] });
-    const { library, save } = makeLibrary();
+    const { library, saveEntryTracking } = makeLibrary();
     const close = vi.fn();
 
     render(Editor, { library, initial, close });
 
-    const tagsInput = screen.getByLabelText('Tags') as HTMLInputElement;
-    await fireEvent.input(tagsInput, {
+    expect(screen.queryByRole('button', { name: /save/i })).toBeNull();
+    await fireEvent.input(screen.getByLabelText('Tags'), {
       target: { value: '  sci-fi , noir, sci-fi , , classic  ' }
     });
-    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
-    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
-    expect((save.mock.calls[0][0] as Tracking).tags).toEqual(['sci-fi', 'noir', 'classic']);
-    expect(close).toHaveBeenCalledTimes(1);
+    await screen.findByText('Changes saved');
+    expect(saveEntryTracking).toHaveBeenCalledTimes(1);
+    expect(saveEntryTracking.mock.calls[0][1].tags).toEqual(['sci-fi', 'noir', 'classic']);
+    expect(screen.getByRole('dialog', { name: 'Edit movie' })).toBeTruthy();
+    expect(close).not.toHaveBeenCalled();
   });
 
-  it('shows validation errors for progress exceeding runtime and inverted history dates', async () => {
+  it('keeps a trailing tag separator when autosave completes mid-entry', async () => {
+    vi.useFakeTimers();
+    const { library, saveEntryTracking } = makeLibrary();
+    render(Editor, { library, initial: makeLibraryEntry(), close: vi.fn() });
+    const tags = screen.getByLabelText<HTMLInputElement>('Tags');
+
+    await fireEvent.input(tags, { target: { value: 'sci-fi, ' } });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(saveEntryTracking.mock.calls[0][1].tags).toEqual(['sci-fi']);
+    expect(tags.value).toBe('sci-fi, ');
+
+    await fireEvent.input(tags, { target: { value: `${tags.value}noir` } });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(saveEntryTracking.mock.calls[1][1].tags).toEqual(['sci-fi', 'noir']);
+  });
+
+  it('flushes the latest draft on close without waiting for the debounce', async () => {
+    vi.useFakeTimers();
+    const initial = makeLibraryEntry();
+    const { library, saveEntryTracking } = makeLibrary();
+    const write = Promise.withResolvers<Tracking>();
+    saveEntryTracking.mockReturnValueOnce(write.promise);
+    const close = vi.fn();
+    render(Editor, { library, initial, close });
+
+    const notes = screen.getByLabelText('Private notes');
+    await fireEvent.input(notes, { target: { value: 'First draft' } });
+    await fireEvent.input(notes, { target: { value: 'Latest draft' } });
+    expect(saveEntryTracking).not.toHaveBeenCalled();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saveEntryTracking).toHaveBeenCalledTimes(1);
+    const [, saved] = saveEntryTracking.mock.calls[0];
+    expect(saved.notes).toBe('Latest draft');
+    expect(close).not.toHaveBeenCalled();
+
+    write.resolve({ ...saved, updatedAt: new Date(Date.parse(saved.updatedAt) + 1).toISOString() });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the draft after a failed close and lets the user retry saving it', async () => {
+    const { library, saveEntryTracking } = makeLibrary();
+    saveEntryTracking.mockRejectedValueOnce(new Error('Could not reach the server.'));
+    const close = vi.fn();
+    render(Editor, { library, initial: makeLibraryEntry(), close });
+
+    const notes = screen.getByLabelText<HTMLTextAreaElement>('Private notes');
+    await fireEvent.input(notes, { target: { value: 'Keep this draft' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+    expect(await screen.findByRole('alert')).toHaveProperty(
+      'textContent',
+      'Could not reach the server.'
+    );
+    expect(notes.value).toBe('Keep this draft');
+    expect(close).not.toHaveBeenCalled();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry save' }));
+    expect(await screen.findByText('Changes saved')).toBeTruthy();
+    expect(saveEntryTracking.mock.calls[1][1].notes).toBe('Keep this draft');
+    expect(close).not.toHaveBeenCalled();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('lets the user discard a conflicting draft and reopen the saved version', async () => {
+    const initial = makeLibraryEntry({}, { notes: 'Original notes' });
+    const { library, saveEntryTracking } = makeLibrary();
+    const conflict = 'Resolve the sync conflict before editing this entry.';
+    saveEntryTracking.mockRejectedValue(new Error(conflict));
+    const close = vi.fn();
+    const { unmount } = render(Editor, { library, initial, close });
+
+    const notes = screen.getByLabelText<HTMLTextAreaElement>('Private notes');
+    await fireEvent.input(notes, { target: { value: 'Local draft' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', conflict);
+    expect(notes.value).toBe('Local draft');
+    expect(close).not.toHaveBeenCalled();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Discard changes and close' }));
+    expect(close).toHaveBeenCalledOnce();
+    expect(saveEntryTracking).toHaveBeenCalledOnce();
+    unmount();
+
+    render(Editor, {
+      library,
+      initial: { entry: initial.entry, tracking: { ...initial.tracking, notes: 'Server notes' } },
+      close: vi.fn()
+    });
+    expect(screen.getByLabelText<HTMLTextAreaElement>('Private notes').value).toBe('Server notes');
+  });
+
+  it('rejects invalid progress and history dates without closing the editor', async () => {
     const initial = makeLibraryEntry(
       { metadata: { runtime: 90 } },
       {
@@ -187,18 +323,22 @@ describe('Editor.svelte', () => {
         history: [{ started: '2026-04-01', finished: null }]
       }
     );
-    const { library, save } = makeLibrary();
-    render(Editor, { library, initial, close: vi.fn() });
+    const { library, saveEntryTracking } = makeLibrary();
+    const close = vi.fn();
+    render(Editor, { library, initial, close });
 
     const progressInput = screen.getByLabelText('Progress (min)') as HTMLInputElement;
     await fireEvent.input(progressInput, { target: { value: '95' } });
-    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
     expect(await screen.findByRole('alert')).toHaveProperty(
       'textContent',
       'Progress exceeds runtime.'
     );
-    expect(save).not.toHaveBeenCalled();
+    expect(saveEntryTracking).not.toHaveBeenCalled();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(close).not.toHaveBeenCalled();
+    expect(progressInput.value).toBe('95');
 
     // Fix progress, then set finish date before start date.
     await fireEvent.input(progressInput, { target: { value: '45' } });
@@ -206,13 +346,9 @@ describe('Editor.svelte', () => {
     const finishedInput = screen.getByLabelText('Finished') as HTMLInputElement;
     await fireEvent.change(startedInput, { target: { value: '2026-05-10' } });
     await fireEvent.change(finishedInput, { target: { value: '2026-05-01' } });
-    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
-    expect(await screen.findByRole('alert')).toHaveProperty(
-      'textContent',
-      'Finish date must not precede start date.'
-    );
-    expect(save).not.toHaveBeenCalled();
+    expect(await screen.findByText('Finish date must not precede start date.')).toBeTruthy();
+    expect(saveEntryTracking).not.toHaveBeenCalled();
   });
 
   it('shows Rewatch button only when status and originalStatus are both completed', async () => {
@@ -235,7 +371,7 @@ describe('Editor.svelte', () => {
         history: [{ started: '2026-01-01', finished: '2026-01-02' }]
       }
     );
-    const { library: lib2, save } = makeLibrary();
+    const { library: lib2, saveEntryTracking } = makeLibrary();
     render(Editor, { library: lib2, initial: completedMovie, close: vi.fn() });
 
     const rewatchBtn = screen.getByRole('button', { name: /Rewatch/i });
@@ -251,11 +387,10 @@ describe('Editor.svelte', () => {
     expect(screen.getByRole('button', { name: /Rewatch/i })).toBeTruthy();
     expect((screen.getByLabelText('Progress (min)') as HTMLInputElement).value).toBe('100');
 
-    // Rewatch again and save.
     await fireEvent.click(screen.getByRole('button', { name: /Rewatch/i }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
-    expect((save.mock.calls[0][0] as Tracking).history).toEqual([
+    await screen.findByText('Changes saved');
+    expect(saveEntryTracking).toHaveBeenCalledTimes(1);
+    expect(saveEntryTracking.mock.calls[0][1].history).toEqual([
       { started: '2026-01-01', finished: '2026-01-02' },
       { started: today(), finished: null }
     ]);
@@ -264,7 +399,7 @@ describe('Editor.svelte', () => {
   it('adds matching cached entries to the library offline without offering TMDB search or duplicate membership', async () => {
     const tracked = makeEntry();
     const available = makeEntry({ title: 'The First Arrival', year: 1996, references: [] });
-    const { library, request, add, save } = makeLibrary({
+    const { library, request, add, saveEntryTracking } = makeLibrary({
       offline: true,
       catalog: [
         tracked,
@@ -291,15 +426,33 @@ describe('Editor.svelte', () => {
     expect(screen.queryByRole('button', { name: /Alien/ })).toBeNull();
 
     await fireEvent.click(
-      screen.getByRole('button', { name: /The First Arrival 1996 Movie In catalog · Add to library/ })
+      screen.getByRole('button', {
+        name: /The First Arrival 1996 Movie In catalog · Add to library/
+      })
     );
     expect(add).toHaveBeenCalledExactlyOnceWith(available, true);
-    expect(save).not.toHaveBeenCalled();
+    expect(saveEntryTracking).not.toHaveBeenCalled();
     expect(request).not.toHaveBeenCalled();
     expect(close).toHaveBeenCalledTimes(1);
   });
 
-  it('does not open the movie editor for an episode with minute progress', async () => {
+  it('does not open the editor for unsupported formats like chapters while opening episodes in the episode editor', async () => {
+    const seriesId = crypto.randomUUID();
+    const chapter: CatalogEntry = {
+      ...makeEntry(),
+      id: await partId(seriesId, 'chapter', 1),
+      format: 'chapter',
+      metadata: { parentId: seriesId, number: 1, pages: 24 }
+    };
+    const { library, saveEntryTracking } = makeLibrary();
+    const close = vi.fn();
+    render(Editor, { library, initial: trackEntry(chapter, 1024), close });
+
+    expect(close).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(saveEntryTracking).not.toHaveBeenCalled();
+    cleanup();
+
     const seasonId = crypto.randomUUID();
     const episode: CatalogEntry = {
       ...makeEntry(),
@@ -307,13 +460,10 @@ describe('Editor.svelte', () => {
       format: 'episode',
       metadata: { parentId: seasonId, number: 1, runtime: 45 }
     };
-    const { library, save } = makeLibrary();
-    const close = vi.fn();
-    render(Editor, { library, initial: trackEntry(episode, 1024), close });
-
-    expect(close).toHaveBeenCalledOnce();
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(save).not.toHaveBeenCalled();
+    const closeEp = vi.fn();
+    render(Editor, { library, initial: trackEntry(episode, 1024), close: closeEp });
+    expect(closeEp).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { name: 'Edit episode' })).toBeTruthy();
   });
 
   it('filters unified catalog search by All / Movies / TV and scopes manual match warnings by format', async () => {
@@ -385,7 +535,7 @@ describe('Editor.svelte', () => {
         references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '679' }]
       };
 
-      const { library, request, add, save } = makeLibrary({
+      const { library, request, add, saveEntryTracking } = makeLibrary({
         catalog: [
           makeEntry({ ...knownTitle, title: 'Xenomorph' }),
           makeEntry({ ...detailCandidate, references: [] })
@@ -428,7 +578,7 @@ describe('Editor.svelte', () => {
       // Unified search includes TV series results alongside movies with a TV badge.
       expect(screen.getByRole('button', { name: 'Alien Series 1986 TV' })).toBeTruthy();
       expect(add).not.toHaveBeenCalled();
-      expect(save).not.toHaveBeenCalled();
+      expect(saveEntryTracking).not.toHaveBeenCalled();
       const existing = screen.getByRole<HTMLButtonElement>('button', {
         name: /Xenomorph 1979 Movie In catalog · Add to library/
       });
@@ -464,12 +614,12 @@ describe('Editor.svelte', () => {
         { ...detailCandidate, id: expect.any(String) },
         track
       );
-      expect(save).not.toHaveBeenCalled();
+      expect(saveEntryTracking).not.toHaveBeenCalled();
       expect(close).toHaveBeenCalledTimes(1);
     }
   );
 
-  it('preserves existing TMDB metadata without a runtime and retries a failed save', async () => {
+  it('preserves read-only TMDB metadata without a runtime while autosaving notes', async () => {
     const initial = makeLibraryEntry({
       title: 'Arrival',
       year: 2016,
@@ -477,12 +627,8 @@ describe('Editor.svelte', () => {
       overview: 'Linguistics meets first contact.',
       metadata: { runtime: null }
     });
-    const { library, save } = makeLibrary();
-    let rejectSave!: (reason: Error) => void;
-    save.mockReturnValueOnce(new Promise<void>((_, reject) => (rejectSave = reject)));
-    const close = vi.fn();
-
-    render(Editor, { library, initial, close });
+    const { library, saveEntryTracking } = makeLibrary();
+    render(Editor, { library, initial, close: vi.fn() });
 
     expect(screen.getByRole('heading', { name: 'Arrival 2016' })).toBeTruthy();
     expect(screen.queryByText(/^\S+ min$/)).toBeNull();
@@ -490,25 +636,55 @@ describe('Editor.svelte', () => {
       expect(screen.queryByLabelText(label)).toBeNull();
     }
     await fireEvent.input(screen.getByLabelText('Private notes'), { target: { value: 'Revisit' } });
-    const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'Save changes' });
-    const remove = screen.getByRole<HTMLButtonElement>('button', { name: 'Remove movie' });
-    await fireEvent.click(submit);
-    expect(submit.disabled).toBe(true);
-    expect(remove.disabled).toBe(true);
-    expect(close).not.toHaveBeenCalled();
+    await screen.findByText('Changes saved');
+    expect(saveEntryTracking).toHaveBeenCalledTimes(1);
+    expect(saveEntryTracking.mock.calls[0][0]).toEqual(initial.entry);
+    expect(saveEntryTracking.mock.calls[0][1].notes).toBe('Revisit');
+  });
 
-    rejectSave(new Error('Save unavailable.'));
+  it('keeps a failed autosave draft and retries it on close', async () => {
+    const initial = makeLibraryEntry();
+    const { library, saveEntryTracking } = makeLibrary();
+    const write = Promise.withResolvers<Tracking>();
+    saveEntryTracking.mockReturnValueOnce(write.promise);
+    const close = vi.fn();
+    render(Editor, { library, initial, close });
+
+    const notes = screen.getByLabelText<HTMLTextAreaElement>('Private notes');
+    await fireEvent.input(notes, { target: { value: 'Revisit' } });
+    await screen.findByText('Saving…');
+    expect(screen.queryByText('Changes saved')).toBeNull();
+
+    write.reject(new Error('Save unavailable.'));
     expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Save unavailable.');
-    expect(submit.disabled).toBe(false);
-    expect(remove.disabled).toBe(false);
+    expect(screen.queryByText('Changes saved')).toBeNull();
+    expect(notes.value).toBe('Revisit');
     expect(close).not.toHaveBeenCalled();
 
-    await fireEvent.click(submit);
-    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
-    expect(save).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({ entryId: initial.entry.id, notes: 'Revisit' })
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(saveEntryTracking).toHaveBeenCalledTimes(2);
+    expect(saveEntryTracking.mock.calls[1][1]).toMatchObject({
+      entryId: initial.entry.id,
+      notes: 'Revisit'
+    });
+  });
+
+  it('automatically persists star and half-star ratings', async () => {
+    const initial = makeLibraryEntry({}, { rating: 7 });
+    const { library, saveEntryTracking } = makeLibrary();
+    render(Editor, { library, initial, close: vi.fn() });
+
+    expect(screen.getByRole('radio', { name: '3.5 stars' }).getAttribute('aria-checked')).toBe(
+      'true'
     );
+    expect(screen.getByText('3.5 / 5')).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole('radio', { name: '4.5 stars' }));
+    expect(screen.getByText('4.5 / 5')).toBeTruthy();
+    await screen.findByText('Changes saved');
+    expect(saveEntryTracking).toHaveBeenCalledTimes(1);
+    expect(saveEntryTracking.mock.calls[0][1].rating).toBe(9);
   });
 
   it.each([
@@ -518,7 +694,7 @@ describe('Editor.svelte', () => {
     'lets $label create a distinct manual entry despite a title and year match',
     async ({ label, track }) => {
       const match = makeEntry({ title: 'Solaris', year: 1972, references: [] });
-      const { library, add, save } = makeLibrary({ catalog: [match], offline: true });
+      const { library, add, saveEntryTracking } = makeLibrary({ catalog: [match], offline: true });
       const attempt = Promise.withResolvers<void>();
       add.mockReturnValueOnce(attempt.promise);
       const close = vi.fn();
@@ -574,7 +750,7 @@ describe('Editor.svelte', () => {
       expect(year.value).toBe('1972');
       await fireEvent.click(submit);
       expect(add).toHaveBeenNthCalledWith(2, firstAttempt, track);
-      expect(save).not.toHaveBeenCalled();
+      expect(saveEntryTracking).not.toHaveBeenCalled();
       expect(close).toHaveBeenCalledTimes(1);
     }
   );
@@ -586,7 +762,7 @@ describe('Editor.svelte', () => {
       metadata: { runtime: 167 },
       references: []
     });
-    const { library, add, save } = makeLibrary();
+    const { library, add, saveEntryTracking } = makeLibrary();
     render(Editor, { library, initial, close: vi.fn() });
 
     expect(screen.getByRole('heading', { name: 'Solaris 1972' })).toBeTruthy();
@@ -596,14 +772,15 @@ describe('Editor.svelte', () => {
     }
 
     await fireEvent.input(screen.getByLabelText('Private notes'), { target: { value: 'Revisit' } });
-    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-    expect(save).toHaveBeenCalledExactlyOnceWith({ ...initial.tracking, notes: 'Revisit' });
+    await screen.findByText('Changes saved');
+    expect(saveEntryTracking).toHaveBeenCalledTimes(1);
+    expect(saveEntryTracking.mock.calls[0][1]).toEqual({ ...initial.tracking, notes: 'Revisit' });
     expect(add).not.toHaveBeenCalled();
   });
 
   it('soft-deletes movie through the delete confirmation flow', async () => {
     const initial = makeLibraryEntry({ title: 'Solaris' }, { version: 3 });
-    const { library, save } = makeLibrary();
+    const { library, saveEntryTracking } = makeLibrary();
     const close = vi.fn();
 
     render(Editor, { library, initial, close });
@@ -616,15 +793,15 @@ describe('Editor.svelte', () => {
     // Cancel returns to the edit form without saving.
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByText(/Remove Solaris and its viewing history/)).toBeNull();
-    expect(save).not.toHaveBeenCalled();
+    expect(saveEntryTracking).not.toHaveBeenCalled();
 
     // Confirm delete soft-deletes initial movie and closes dialog.
     await fireEvent.click(screen.getByRole('button', { name: 'Remove movie' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Remove movie' }));
 
-    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
-    expect(save).toHaveBeenCalledWith({ ...initial.tracking, deleted: true });
-    expect(close).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(saveEntryTracking).toHaveBeenCalledTimes(1);
+    expect(saveEntryTracking.mock.calls[0][1]).toEqual({ ...initial.tracking, deleted: true });
   });
 
   it('imports a TMDB TV series via unified search and calls importTmdbSeries', async () => {
@@ -639,17 +816,15 @@ describe('Editor.svelte', () => {
       references: [{ provider: 'tmdb', mediaType: 'tv', externalId: '95396' }]
     };
     const { library, request, importTmdbSeries, add } = makeLibrary();
-    request
-      .mockResolvedValueOnce(Response.json([tvCandidate]))
-      .mockResolvedValueOnce(
-        Response.json({
-          series: { ...tvCandidate, metadata: { seriesStatus: 'ongoing' } },
-          seasons: [
-            { number: 1, title: 'Season 1', episodeCount: 9 },
-            { number: 2, title: 'Season 2', episodeCount: 10 }
-          ]
-        })
-      );
+    request.mockResolvedValueOnce(Response.json([tvCandidate])).mockResolvedValueOnce(
+      Response.json({
+        series: { ...tvCandidate, metadata: { seriesStatus: 'ongoing' } },
+        seasons: [
+          { number: 1, title: 'Season 1', episodeCount: 9 },
+          { number: 2, title: 'Season 2', episodeCount: 10 }
+        ]
+      })
+    );
     const close = vi.fn();
     render(Editor, { library, initial: null, close });
 
@@ -662,8 +837,8 @@ describe('Editor.svelte', () => {
     const resultBtn = await screen.findByRole('button', { name: 'Severance 2022 TV' });
     await fireEvent.click(resultBtn);
 
-    expect(await screen.findByRole('heading', { name: 'Severance 2022' })).toBeTruthy();
-    expect(screen.getByText(/TV series · Ongoing · 2 seasons/)).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Severance' })).toBeTruthy();
+    expect(screen.getByText(/TV series · 2022 · Ongoing · 2 seasons/)).toBeTruthy();
     expect(request).toHaveBeenNthCalledWith(1, 'search?q=Severance&format=tv');
     expect(request).toHaveBeenNthCalledWith(2, 'search/95396?format=tv');
 
@@ -724,8 +899,10 @@ describe('Editor.svelte', () => {
       close: vi.fn()
     });
 
-    // Add Season 2
-    await fireEvent.input(screen.getByLabelText('Season title'), { target: { value: 'Season Two' } });
+    // Add Season 2 from the default Seasons tab.
+    await fireEvent.input(screen.getByLabelText('Season title'), {
+      target: { value: 'Season Two' }
+    });
     await fireEvent.click(screen.getByRole('button', { name: 'Add season' }));
     await vi.waitFor(() => expect(editAdd).toHaveBeenCalledTimes(1));
     expect(editAdd.mock.calls[0][0]).toEqual({
@@ -742,7 +919,9 @@ describe('Editor.svelte', () => {
 
     // Add Episode 1 to Season 1
     await fireEvent.input(screen.getByLabelText('Episode title'), { target: { value: 'Pilot' } });
-    await fireEvent.input(screen.getByLabelText('Episode runtime (min)'), { target: { value: '45' } });
+    await fireEvent.input(screen.getByLabelText('Episode runtime (min)'), {
+      target: { value: '45' }
+    });
     await fireEvent.click(screen.getByRole('button', { name: 'Add episode' }));
     await vi.waitFor(() => expect(editAdd).toHaveBeenCalledTimes(2));
     expect(editAdd.mock.calls[1][0]).toEqual({
@@ -756,5 +935,385 @@ describe('Editor.svelte', () => {
       references: [],
       metadata: { parentId: season1Id, number: 1, runtime: 45, airDate: null }
     });
+  });
+
+  it('browses seasons in order, lazily loads TMDB episodes on expand, toggles watched/watch-again, and runs bulk actions', async () => {
+    const seriesId = crypto.randomUUID();
+    const season1Id = await partId(seriesId, 'season', 1);
+    const season2Id = await partId(seriesId, 'season', 2);
+    const ep1Id = await partId(season1Id, 'episode', 1);
+    const ep2Id = await partId(season1Id, 'episode', 2);
+    const ep3Id = await partId(season1Id, 'episode', 3);
+
+    const series: CatalogEntry = {
+      id: seriesId,
+      format: 'series',
+      title: 'Severance',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv', externalId: '95396' }],
+      metadata: { seriesStatus: 'ongoing' }
+    };
+    const season1: CatalogEntry = {
+      id: season1Id,
+      format: 'season',
+      title: 'Season 1',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-season', externalId: '2001' }],
+      metadata: {
+        parentId: seriesId,
+        number: 1,
+        airDate: '2022-02-18',
+        episodeCount: 3,
+        loadedEpisodeNumbers: [1, 2, 3]
+      }
+    };
+    const season2: CatalogEntry = {
+      id: season2Id,
+      format: 'season',
+      title: 'Season 2',
+      year: 2025,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-season', externalId: '2002' }],
+      metadata: { parentId: seriesId, number: 2, airDate: '2025-01-17', episodeCount: 10 }
+    };
+    const ep1: CatalogEntry = {
+      id: ep1Id,
+      format: 'episode',
+      title: 'Good News About Hell',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: '3001' }],
+      metadata: { parentId: season1Id, number: 1, runtime: 57, airDate: '2022-02-18' }
+    };
+    const ep2: CatalogEntry = {
+      id: ep2Id,
+      format: 'episode',
+      title: 'Half Loop',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: '3002' }],
+      metadata: { parentId: season1Id, number: 2, runtime: 55, airDate: '2022-02-18' }
+    };
+    const ep3: CatalogEntry = {
+      id: ep3Id,
+      format: 'episode',
+      title: 'Future Episode',
+      year: 2099,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: '3003' }],
+      metadata: { parentId: season1Id, number: 3, runtime: 50, airDate: '2099-01-01' }
+    };
+
+    const ep2Tracked = trackEntry(ep2, 1024);
+    ep2Tracked.tracking.status = 'completed';
+    ep2Tracked.tracking.progress = { format: 'episode', minutes: 55 };
+    ep2Tracked.tracking.history = [{ started: null, finished: '2026-04-01' }];
+
+    // Pass seasons intentionally out of order to verify canonical ordering.
+    const { library, loadSeasonEpisodes, setEpisodeWatched, watchEpisodeAgain, markSeasonWatched } =
+      makeLibrary({
+        catalog: [series, season2, season1, ep1, ep2, ep3],
+        items: [trackEntry(series, 1024), ep2Tracked]
+      });
+
+    render(Editor, { library, initial: trackEntry(series, 1024), close: vi.fn() });
+    expect(screen.getByRole('tab', { name: 'Seasons (2)', selected: true })).toBeTruthy();
+
+    // Seasons appear in canonical season-number order (Season 1 before Season 2).
+    const seasonButtons = screen.getAllByRole('button', { name: /^Season [12]/ });
+    expect(seasonButtons[0].textContent).toContain('Season 1');
+    expect(seasonButtons[1].textContent).toContain('Season 2');
+
+    // Expanding unloaded TMDB Season 2 triggers lazy fetch.
+    await fireEvent.click(seasonButtons[1]);
+    await vi.waitFor(() => expect(loadSeasonEpisodes).toHaveBeenCalledExactlyOnceWith(seriesId, 2));
+
+    // Expanding already-cached Season 1 displays episodes without refetching.
+    await fireEvent.click(seasonButtons[0]);
+    expect(loadSeasonEpisodes).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Good News About Hell/)).toBeTruthy();
+    expect(screen.getByText(/Upcoming/)).toBeTruthy();
+
+    // Toggle Episode 1 watched.
+    await fireEvent.click(screen.getByRole('checkbox', { name: /Good News About Hell/ }));
+    await vi.waitFor(() => expect(setEpisodeWatched).toHaveBeenCalledExactlyOnceWith(ep1Id, true));
+
+    // Already-watched Episode 2 offers 1-click Watch again.
+    await fireEvent.click(screen.getByRole('button', { name: /Watch Half Loop again/ }));
+    await vi.waitFor(() => expect(watchEpisodeAgain).toHaveBeenCalledExactlyOnceWith(ep2Id));
+
+    // Mark up to here on Episode 2.
+    await fireEvent.click(screen.getByRole('button', { name: /Mark up to Half Loop watched/ }));
+    await vi.waitFor(() => expect(markSeasonWatched).toHaveBeenCalledWith(season1Id, 2));
+
+    await fireEvent.click(
+      screen.getByRole('button', { name: /Mark up to Future Episode watched/ })
+    );
+    await vi.waitFor(() => expect(markSeasonWatched).toHaveBeenCalledWith(season1Id, 3));
+
+    // Mark season watched on Season 2.
+    await fireEvent.click(screen.getByRole('button', { name: 'Mark Season 2 watched' }));
+    await vi.waitFor(() => expect(markSeasonWatched).toHaveBeenCalledWith(season2Id));
+  });
+
+  it('opens an episode and a season in the full editor with runtime validation, queue, notes, tags, and manual history edits', async () => {
+    const seriesId = crypto.randomUUID();
+    const season1Id = await partId(seriesId, 'season', 1);
+    const ep1Id = await partId(season1Id, 'episode', 1);
+
+    const series: CatalogEntry = {
+      id: seriesId,
+      format: 'series',
+      title: 'Severance',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { seriesStatus: 'ongoing' }
+    };
+    const season1: CatalogEntry = {
+      id: season1Id,
+      format: 'season',
+      title: 'Season 1',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { parentId: seriesId, number: 1, airDate: '2022-02-18' }
+    };
+    const ep1: CatalogEntry = {
+      id: ep1Id,
+      format: 'episode',
+      title: 'Good News About Hell',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { parentId: season1Id, number: 1, runtime: 57, airDate: '2022-02-18' }
+    };
+
+    const { library, saveEntryTracking } = makeLibrary({
+      catalog: [series, season1, ep1],
+      items: [trackEntry(series, 1024)]
+    });
+
+    render(Editor, { library, initial: trackEntry(series, 1024), close: vi.fn() });
+
+    // Series modal shows year in the metadata line (not the title) and keeps Favourite visible across tabs.
+    expect(screen.getByRole('heading', { name: 'Severance' })).toBeTruthy();
+    expect(screen.getByText('TV series · 2022 · Ongoing')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Favourite' })).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole('tab', { name: 'Details' }));
+    expect(screen.getByRole('button', { name: 'Favourite' })).toBeTruthy();
+    await fireEvent.click(screen.getByRole('tab', { name: 'Seasons (1)' }));
+    await fireEvent.click(screen.getByRole('button', { name: /^Season 1/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /E1: Good News About Hell/ }));
+
+    expect(screen.getByRole('heading', { name: 'Edit episode' })).toBeTruthy();
+
+    // Runtime validation rejects minutes > 57.
+    await fireEvent.input(screen.getByLabelText('Progress (min)'), { target: { value: '60' } });
+    expect(await screen.findByRole('alert')).toHaveProperty(
+      'textContent',
+      'Progress exceeds runtime.'
+    );
+    expect(saveEntryTracking).not.toHaveBeenCalled();
+
+    // Fix progress and edit the episode's tracking fields.
+    await fireEvent.input(screen.getByLabelText('Progress (min)'), { target: { value: '30' } });
+    await fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'queued' } });
+    await fireEvent.change(screen.getByLabelText('Priority'), { target: { value: 'high' } });
+    await fireEvent.click(screen.getByRole('radio', { name: '4.5 stars' }));
+    expect(screen.getByText('4.5 / 5')).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Favourite' }));
+    await fireEvent.input(screen.getByLabelText('Tags'), { target: { value: 'pilot, thriller' } });
+    await fireEvent.input(screen.getByLabelText('Private notes'), {
+      target: { value: 'Great opening scene' }
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Add viewing' }));
+    await fireEvent.change(screen.getByLabelText('Started'), { target: { value: '2026-04-01' } });
+    await fireEvent.change(screen.getByLabelText('Finished'), { target: { value: '2026-04-02' } });
+
+    await screen.findByText('Changes saved');
+    expect(saveEntryTracking).toHaveBeenCalledTimes(1);
+    expect(saveEntryTracking.mock.calls[0][0]).toEqual(ep1);
+    expect(saveEntryTracking.mock.calls[0][1]).toMatchObject({
+      status: 'queued',
+      priority: 'high',
+      rating: 9,
+      favourite: true,
+      tags: ['pilot', 'thriller'],
+      notes: 'Great opening scene',
+      progress: { format: 'episode', minutes: 30 },
+      history: [{ started: '2026-04-01', finished: '2026-04-02' }]
+    });
+
+    // Autosave keeps the episode open; navigate back to open Season 1.
+    expect(screen.getByRole('heading', { name: 'Edit episode' })).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Back to Severance' }));
+    expect(await screen.findByRole('heading', { name: 'Edit TV series' })).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit Season 1' }));
+    expect(screen.getByRole('heading', { name: 'Edit season' })).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole('radio', { name: '3.5 stars' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Clear rating' }));
+    expect(screen.getByText('Unrated')).toBeTruthy();
+    await fireEvent.click(screen.getByRole('radio', { name: '4.5 stars' }));
+    await fireEvent.input(screen.getByLabelText('Private notes'), {
+      target: { value: 'Best season' }
+    });
+
+    await screen.findByText('Changes saved');
+    expect(saveEntryTracking).toHaveBeenCalledTimes(2);
+    expect(saveEntryTracking.mock.calls[1][0]).toEqual(season1);
+    expect(saveEntryTracking.mock.calls[1][1]).toMatchObject({
+      rating: 9,
+      notes: 'Best season',
+      progress: { format: 'season', percentage: 0 }
+    });
+  });
+
+  it('preserves manual history edits across status changes, rolls back season progress, and restores failed checkboxes', async () => {
+    const seriesId = crypto.randomUUID();
+    const season1Id = await partId(seriesId, 'season', 1);
+    const manualSeasonId = await partId(seriesId, 'season', 2);
+    const ep1Id = await partId(season1Id, 'episode', 1);
+
+    const series: CatalogEntry = {
+      id: seriesId,
+      format: 'series',
+      title: 'Severance',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv', externalId: '95396' }],
+      metadata: { seriesStatus: 'ongoing' }
+    };
+    const season1: CatalogEntry = {
+      id: season1Id,
+      format: 'season',
+      title: 'Season 1',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-season', externalId: '2001' }],
+      metadata: { parentId: seriesId, number: 1 }
+    };
+    const manualSeason: CatalogEntry = {
+      id: manualSeasonId,
+      format: 'season',
+      title: 'Manual Season',
+      year: 2026,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { parentId: seriesId, number: 2 }
+    };
+    const manualEp1: CatalogEntry = {
+      id: ep1Id,
+      format: 'episode',
+      title: 'Manual Ep 1',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { parentId: season1Id, number: 1, runtime: 50, airDate: '2022-02-18' }
+    };
+
+    const { library, loadSeasonEpisodes, setEpisodeWatched, saveEntryTracking } = makeLibrary({
+      catalog: [series, season1, manualSeason, manualEp1],
+      items: [trackEntry(series, 1024)]
+    });
+    setEpisodeWatched.mockRejectedValueOnce(
+      new Error('Resolve the sync conflict before editing this entry.')
+    );
+
+    render(Editor, { library, initial: trackEntry(series, 1024), close: vi.fn() });
+
+    // Expanding manual season on a TMDB series does NOT hit TMDB.
+    await fireEvent.click(screen.getByRole('button', { name: /^Manual Season/ }));
+    expect(loadSeasonEpisodes).not.toHaveBeenCalled();
+
+    // Expanding TMDB season with only a manual episode DOES lazily fetch TMDB.
+    loadSeasonEpisodes.mockRejectedValueOnce(new Error('Offline'));
+    await fireEvent.click(screen.getByRole('button', { name: /^Season 1/ }));
+    await vi.waitFor(() => expect(loadSeasonEpisodes).toHaveBeenCalledExactlyOnceWith(seriesId, 1));
+
+    expect(await screen.findByText('Offline')).toBeTruthy();
+
+    // Failed checkbox toggle reverts the DOM checkbox back to unchecked.
+    const checkbox = screen.getByRole('checkbox', { name: /Manual Ep 1/ }) as HTMLInputElement;
+    expect(checkbox.checked).toBe(false);
+    await fireEvent.click(checkbox);
+    expect(
+      await screen.findByText('Resolve the sync conflict before editing this entry.')
+    ).toBeTruthy();
+    expect(checkbox.checked).toBe(false);
+
+    // Series notes flush when drilling into Season 1 and survive returning.
+    await fireEvent.click(screen.getByRole('tab', { name: 'Details' }));
+    await fireEvent.input(screen.getByLabelText('Private notes'), {
+      target: { value: 'Series draft' }
+    });
+    await fireEvent.click(screen.getByRole('tab', { name: 'Seasons (2)' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit Season 1' }));
+
+    // Opening an unloaded season retries the fetch even without expanding it again.
+    await vi.waitFor(() => expect(loadSeasonEpisodes).toHaveBeenCalledTimes(2));
+    expect(saveEntryTracking.mock.calls[0][0]).toEqual(series);
+    expect(saveEntryTracking.mock.calls[0][1].notes).toBe('Series draft');
+
+    // Season progress reverts from 100 when switching Completed -> Backlog.
+    const progressPct = screen.getByLabelText('Progress (%)') as HTMLInputElement;
+    await fireEvent.input(progressPct, { target: { value: '40' } });
+    await fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'completed' } });
+    expect(progressPct.value).toBe('100');
+    await fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'backlog' } });
+    expect(progressPct.value).toBe('40');
+
+    // Manual history edits survive subsequent status changes and details stays open on 2nd viewing.
+    await fireEvent.click(screen.getByRole('button', { name: 'Add viewing' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add viewing' }));
+    const detailsEl = screen.getByText('Viewing history (2)').closest('details')!;
+    expect(detailsEl.open).toBe(true);
+    await fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'queued' } });
+    expect(screen.getByText('Viewing history (2)')).toBeTruthy();
+
+    await screen.findByText('Changes saved');
+    expect(saveEntryTracking).toHaveBeenCalledTimes(2);
+    expect(saveEntryTracking.mock.calls[1][0]).toEqual(season1);
+    expect(saveEntryTracking.mock.calls[1][1].history).toHaveLength(2);
+
+    // Returning to series keeps Season 1 expanded and preserves series notes on Details.
+    await fireEvent.click(screen.getByRole('button', { name: 'Back to Severance' }));
+    expect(
+      (await screen.findByRole('button', { name: /^Season 1/ })).getAttribute('aria-expanded')
+    ).toBe('true');
+    await fireEvent.click(screen.getByRole('tab', { name: 'Details' }));
+    expect((screen.getByLabelText('Private notes') as HTMLTextAreaElement).value).toBe(
+      'Series draft'
+    );
   });
 });

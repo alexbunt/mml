@@ -19,13 +19,27 @@ import {
   comparePending,
   fromMovieTracking,
   groupLibrary,
+  markEpisodeUnwatched,
+  markEpisodeWatched,
   newTracking,
   progressEquals,
   reorderQueue,
   sortQueue,
+  today,
+  trackingSchema,
+  validateProgress,
+  watchEpisodeAgain,
   type LibraryEntry,
   type Tracking
 } from './tracking';
+import {
+  seasonEpisodesLoaded,
+  isTmdbSeason,
+  releasedSeasonEpisodes,
+  sortParts,
+  tmdbSeriesId,
+  type EpisodeEntry
+} from './tv';
 
 type TrackingWrite = { key: string; tracking: Tracking };
 
@@ -130,6 +144,40 @@ function rebase(current: Tracking, base: Tracking, target: Tracking): Tracking |
   return next;
 }
 
+// A first collection can return an existing membership from another device.
+// Rebase disjoint changes, but don't silently replace edits to the same field.
+function overlaps(local: Tracking, base: Tracking, remote: Tracking) {
+  return trackingFields.some(
+    (field) =>
+      field !== 'queueOrder' &&
+      !fieldEquals(field, local[field], base[field]) &&
+      !fieldEquals(field, remote[field], base[field]) &&
+      !fieldEquals(field, local[field], remote[field])
+  );
+}
+
+function catalogOperations(ops: CatalogOp[]) {
+  const predecessors = new Set(ops.map((op) => op.predecessor));
+  const tails = new Map<string, string>();
+  const waiting = new Set<string>();
+  for (const op of ops) {
+    if (!predecessors.has(op.key)) tails.set(op.entry.id, op.key);
+    if (op.after) waiting.add(op.after);
+  }
+  // One new operation per distinct entry in this transaction.
+  return (entry: CatalogEntry, rows: Row[], collect: boolean) => {
+    const key = crypto.randomUUID();
+    const predecessor = tails.get(entry.id);
+    if (!collect) return { key, entry, collect, predecessor };
+    // A pending tombstone must be acknowledged before the new membership.
+    const after = rows.find(
+      (row) => row.tracking.deleted && (row.pending || row.collect) && !waiting.has(row.entryId)
+    )?.entryId;
+    const localId = rows.some((row) => row.entryId === entry.id) ? crypto.randomUUID() : entry.id;
+    return { key, entry, collect, predecessor, after, localId };
+  };
+}
+
 const nextTimestamp = (item: Pick<Tracking, 'updatedAt'>) =>
   new Date(Math.max(Date.now(), Date.parse(item.updatedAt) + 1)).toISOString();
 
@@ -187,15 +235,19 @@ export class Library {
     }
     return map;
   });
+  private toLibraryEntry(row: Row): LibraryEntry | undefined {
+    const resolved = this.resolveEntry(row);
+    if (!resolved) return undefined;
+    const entry =
+      resolved.id === row.tracking.entryId ? resolved : { ...resolved, id: row.tracking.entryId };
+    return { entry, tracking: row.tracking };
+  }
   items = $derived.by(() => {
     const items: LibraryEntry[] = [];
     for (const row of this.rows) {
       if (row.tracking.deleted) continue;
-      const resolved = this.resolveEntry(row);
-      if (!resolved) continue;
-      const entry =
-        resolved.id === row.tracking.entryId ? resolved : { ...resolved, id: row.tracking.entryId };
-      items.push({ entry, tracking: row.tracking });
+      const item = this.toLibraryEntry(row);
+      if (item) items.push(item);
     }
     return items.sort((a, b) =>
       b.tracking.updatedAt > a.tracking.updatedAt
@@ -222,7 +274,49 @@ export class Library {
     }
     return map;
   });
+  private trackingByCatalogId = $derived.by(() => {
+    const map = new Map<string, LibraryEntry>();
+    for (const row of this.rows) {
+      if (row.tracking.deleted) continue;
+      const item = this.toLibraryEntry(row);
+      if (item) map.set(row.catalogId ?? row.entryId, item);
+    }
+    return map;
+  });
   groups = $derived(groupLibrary(this.items, this.catalog, this.aliases));
+
+  canonicalIdOf(entryId: string): string {
+    return this.aliases.get(entryId) ?? entryId;
+  }
+
+  itemFor(catalogId: string): LibraryEntry | undefined {
+    return this.trackingByCatalogId.get(catalogId);
+  }
+
+  async readEntryItem(catalogId: string): Promise<LibraryEntry | undefined> {
+    const normalizedId = catalogId.toLowerCase();
+    return this.db.transaction('r', this.table, this.entries, this.ops, async () => {
+      const [rows, cachedEntries, ops] = await Promise.all([
+        this.table.toArray(),
+        this.entries.toArray(),
+        this.ops.toArray()
+      ]);
+      const active = rows.find(
+        (row) => !row.tracking.deleted && (row.catalogId ?? row.entryId) === normalizedId
+      );
+      if (!active) return undefined;
+      const entries = projectCatalog(cachedEntries, ops);
+      const resolved =
+        entries.get(active.catalogId ?? active.entryId) ??
+        ops.find((op) => op.localId === active.entryId)?.entry;
+      if (!resolved) return undefined;
+      const entry =
+        resolved.id === active.tracking.entryId
+          ? resolved
+          : { ...resolved, id: active.tracking.entryId };
+      return { entry, tracking: active.tracking };
+    });
+  }
 
   group(items: readonly LibraryEntry[] = this.items) {
     return groupLibrary(items, this.catalog, this.aliases);
@@ -251,6 +345,10 @@ export class Library {
   private catalogETag?: string;
   private reconnect?: number;
   private reconnectDelay = 1500;
+  private catchupTimer?: number;
+  private catchupGeneration = 0;
+  private catchupSeries = new Set<string>();
+  private seasonLoads = new Map<string, Promise<EpisodeEntry[]>>();
 
   constructor(owner: string) {
     this.owner = owner;
@@ -426,8 +524,70 @@ export class Library {
       window.removeEventListener('offline', refresh);
       window.removeEventListener('focus', refresh);
       clearTimeout(this.reconnect);
+      this.cancelCatalogCatchup();
       this.db.close();
     };
+  }
+
+  private async hasUnloadedTmdbSeasons(seriesId: string): Promise<boolean> {
+    const catalog = await this.readProjectedCatalog();
+    const seasons = [...catalog.values()].filter(
+      (entry): entry is Extract<CatalogEntry, { format: 'season' }> =>
+        entry.format === 'season' && entry.metadata.parentId === seriesId && isTmdbSeason(entry)
+    );
+    if (!seasons.length) return false;
+    const bySeason = new Map<string, EpisodeEntry[]>();
+    for (const entry of catalog.values()) {
+      if (entry.format !== 'episode') continue;
+      const list = bySeason.get(entry.metadata.parentId) ?? [];
+      list.push(entry);
+      bySeason.set(entry.metadata.parentId, list);
+    }
+    return seasons.some((season) => !seasonEpisodesLoaded(season, bySeason.get(season.id) ?? []));
+  }
+
+  private cancelCatalogCatchup() {
+    ++this.catchupGeneration;
+    clearTimeout(this.catchupTimer);
+    this.catchupSeries.clear();
+  }
+
+  private scheduleCatalogCatchup(step = 0) {
+    const delays = [1500, 3000, 5000, 8000];
+    if (!navigator.onLine || !this.db.isOpen()) {
+      this.cancelCatalogCatchup();
+      return;
+    }
+    clearTimeout(this.catchupTimer);
+    const generation = ++this.catchupGeneration;
+    const isCurrent = () => generation === this.catchupGeneration;
+    const prune = async () => {
+      for (const id of [...this.catchupSeries]) {
+        const unloaded = await this.hasUnloadedTmdbSeasons(id);
+        if (!isCurrent()) return;
+        if (!unloaded) this.catchupSeries.delete(id);
+      }
+    };
+    this.catchupTimer = window.setTimeout(async () => {
+      if (!isCurrent() || !navigator.onLine || !this.db.isOpen()) return;
+      await prune();
+      if (!isCurrent() || !this.catchupSeries.size) return;
+      if (!this.syncing) {
+        await navigator.locks
+          .request('mml-sync-' + this.owner, () => {
+            if (isCurrent()) return this.pullCatalog();
+          })
+          .catch(() => {});
+      }
+      if (!isCurrent()) return;
+      await prune();
+      if (!isCurrent()) return;
+      if (this.catchupSeries.size && step + 1 < delays.length) {
+        this.scheduleCatalogCatchup(step + 1);
+      } else {
+        this.catchupSeries.clear();
+      }
+    }, delays[step]);
   }
 
   private scheduleReconnect() {
@@ -483,6 +643,7 @@ export class Library {
           entry: CatalogEntry;
           seasons: CatalogEntry[];
           library: LibraryEntry | null;
+          queued?: number;
         }
       | { message?: string }
       | null;
@@ -513,7 +674,311 @@ export class Library {
       this.catalogETag = '';
       if (track) this.trackingETag = '';
     });
+    if (typeof data.queued === 'number' && data.queued > 0) {
+      this.catchupSeries.add(entry.id);
+      this.scheduleCatalogCatchup();
+    }
     return { entry, seasons, library: data.library };
+  }
+
+  loadSeasonEpisodes(seriesId: string, seasonNumber: number): Promise<EpisodeEntry[]> {
+    const normalizedId = seriesId.toLowerCase();
+    const cacheKey = `${normalizedId}:${seasonNumber}`;
+    const inFlight = this.seasonLoads.get(cacheKey);
+    if (inFlight) return inFlight;
+
+    if (!navigator.onLine) {
+      return Promise.reject(new Error('Connect to load episodes for this season.'));
+    }
+
+    // Order the request and cache write together with catalog pulls in every tab.
+    const promise = navigator.locks
+      .request('mml-sync-' + this.owner, async () => {
+        const res = await this.request(
+          `catalog/tv/${encodeURIComponent(normalizedId)}/seasons/${seasonNumber}`,
+          { method: 'POST' }
+        );
+        const data = (await res.json().catch(() => null)) as
+          { season: CatalogEntry; episodes: CatalogEntry[] } | { message?: string } | null;
+        if (!res.ok) {
+          throw new Error(
+            data && 'message' in data && typeof data.message === 'string'
+              ? data.message
+              : 'Could not load season episodes.'
+          );
+        }
+        if (!data || !('episodes' in data) || !Array.isArray(data.episodes)) {
+          throw new Error('Could not load season episodes.');
+        }
+        const season = catalogEntrySchema.parse(data.season);
+        if (
+          season.format !== 'season' ||
+          season.metadata.parentId !== normalizedId ||
+          season.metadata.number !== seasonNumber
+        ) {
+          throw new Error('Unexpected season in episode response.');
+        }
+        const episodes = sortParts(
+          data.episodes.map((ep) => {
+            const parsed = catalogEntrySchema.parse(ep);
+            if (parsed.format !== 'episode' || parsed.metadata.parentId !== season.id) {
+              throw new Error('Unexpected episode in season response.');
+            }
+            return parsed;
+          })
+        );
+        await this.db.transaction('rw', this.entries, this.meta, async () => {
+          await this.entries.bulkPut([season, ...episodes]);
+          await this.meta.delete('catalogETag');
+        });
+        this.catalogETag = '';
+        return episodes;
+      })
+      .finally(() => {
+        this.seasonLoads.delete(cacheKey);
+      });
+
+    this.seasonLoads.set(cacheKey, promise);
+    return promise;
+  }
+
+  private async mutateTrackingEntries(
+    entryIds: readonly string[],
+    mutate: (item: LibraryEntry, existed: boolean) => boolean | void,
+    options?: {
+      baseQueueOrder?: number;
+      requireExisting?: boolean;
+      onWrite?: (tracking: Tracking) => void;
+    }
+  ): Promise<number> {
+    const uniqueIds = [...new Set(entryIds.map((id) => id.toLowerCase()))];
+    if (!uniqueIds.length) return 0;
+
+    const validateDraft = (tracking: Tracking, canonical: CatalogEntry) => {
+      const valid = trackingSchema.parse(tracking);
+      const progressError = validateProgress(valid.progress, canonical);
+      if (progressError) throw new Error(progressError);
+      return valid;
+    };
+
+    let updated = 0;
+    await this.db.transaction('rw', this.table, this.entries, this.ops, async () => {
+      const [ops, cachedEntries, allRows] = await Promise.all([
+        this.ops.toArray(),
+        this.entries.toArray(),
+        this.table.toArray()
+      ]);
+      const entries = projectCatalog(cachedEntries, ops);
+      const rowsByCatalogId = new Map<string, Row[]>();
+      for (const row of allRows) {
+        const key = row.catalogId ?? row.entryId;
+        const list = rowsByCatalogId.get(key) ?? [];
+        list.push(row);
+        rowsByCatalogId.set(key, list);
+      }
+
+      const operation = catalogOperations(ops);
+      for (const id of uniqueIds) {
+        const canonical = entries.get(id);
+        if (!canonical) throw new Error('This entry is not in the catalog.');
+        const rows = rowsByCatalogId.get(id) ?? [];
+        const active = rows.find((row) => !row.tracking.deleted);
+
+        if (active) {
+          const draft: LibraryEntry = {
+            entry: canonical,
+            tracking: structuredClone(active.tracking)
+          };
+          if (mutate(draft, true) === false) continue;
+          if (active.conflict) {
+            throw new Error('Resolve the sync conflict before editing this entry.');
+          }
+          const valid = validateDraft(draft.tracking, canonical);
+
+          const base = active.base ?? active.tracking;
+          const nextRow: Row = {
+            ...active,
+            tracking: {
+              ...valid,
+              entryId: active.entryId,
+              version: base.version,
+              updatedAt: nextTimestamp(active.tracking)
+            },
+            base,
+            pending: crypto.randomUUID(),
+            error: undefined
+          };
+          await this.table.put(nextRow);
+          options?.onWrite?.(nextRow.tracking);
+          updated++;
+          continue;
+        }
+
+        if (options?.requireExisting) {
+          throw new Error('This entry is no longer in your library.');
+        }
+        const op = operation(canonical, rows, true);
+        const localId = op.localId!;
+        const base: Tracking = {
+          ...newTracking(canonical, options?.baseQueueOrder ?? Date.now()),
+          entryId: localId
+        };
+        const draft: LibraryEntry = { entry: canonical, tracking: structuredClone(base) };
+        if (mutate(draft, false) === false) continue;
+        const valid = validateDraft(draft.tracking, canonical);
+
+        await this.ops.add(op);
+
+        const edited = rebase(valid, base, base);
+        const nextRow: Row = {
+          entryId: localId,
+          ...(localId !== canonical.id ? { catalogId: canonical.id } : {}),
+          tracking: {
+            ...valid,
+            entryId: localId,
+            version: 0,
+            updatedAt: edited ? nextTimestamp(base) : base.updatedAt
+          },
+          base,
+          collect: op.key,
+          ...(edited ? { pending: crypto.randomUUID() } : {})
+        };
+        await this.table.put(nextRow);
+        options?.onWrite?.(nextRow.tracking);
+        updated++;
+      }
+    });
+
+    if (updated > 0) void this.sync();
+    return updated;
+  }
+
+  async setEpisodeWatched(
+    episodeId: string,
+    watched: boolean,
+    currentDay = today()
+  ): Promise<void> {
+    await this.mutateTrackingEntries([episodeId], (item) => {
+      if (item.entry.format !== 'episode') throw new Error('Entry is not an episode.');
+      if ((item.tracking.status === 'completed') === watched) return false;
+      if (watched) markEpisodeWatched(item, currentDay);
+      else markEpisodeUnwatched(item);
+    });
+  }
+
+  async watchEpisodeAgain(episodeId: string, currentDay = today()): Promise<void> {
+    await this.mutateTrackingEntries([episodeId], (item) => {
+      if (item.entry.format !== 'episode') throw new Error('Entry is not an episode.');
+      watchEpisodeAgain(item, currentDay);
+    });
+  }
+
+  private async readProjectedCatalog() {
+    const [ops, cachedEntries] = await this.db.transaction('r', this.entries, this.ops, () =>
+      Promise.all([this.ops.toArray(), this.entries.toArray()])
+    );
+    return projectCatalog(cachedEntries, ops);
+  }
+
+  private episodesForSeason(
+    catalog: ReadonlyMap<string, CatalogEntry>,
+    seasonId: string
+  ): EpisodeEntry[] {
+    return [...catalog.values()].filter(
+      (entry): entry is EpisodeEntry =>
+        entry.format === 'episode' && entry.metadata.parentId === seasonId
+    );
+  }
+
+  async markSeasonWatched(
+    seasonId: string,
+    upToNumber?: number,
+    currentDay = today()
+  ): Promise<number> {
+    const catalog = await this.readProjectedCatalog();
+    const season = catalog.get(seasonId.toLowerCase());
+    if (season?.format !== 'season') throw new Error('Season not found.');
+    const series = catalog.get(season.metadata.parentId);
+    if (series?.format !== 'series') throw new Error('Series not found.');
+
+    let episodes = this.episodesForSeason(catalog, season.id);
+    if (
+      isTmdbSeason(season) &&
+      tmdbSeriesId(series) !== null &&
+      !seasonEpisodesLoaded(season, episodes)
+    ) {
+      await this.loadSeasonEpisodes(series.id, season.metadata.number);
+      // The response doesn't include pending manual additions.
+      episodes = this.episodesForSeason(await this.readProjectedCatalog(), season.id);
+    }
+    const released = releasedSeasonEpisodes(episodes, currentDay, upToNumber);
+    return this.mutateTrackingEntries(
+      released.map((ep) => ep.id),
+      (item) => {
+        if (item.tracking.status === 'completed') return false;
+        markEpisodeWatched(item, currentDay);
+      }
+    );
+  }
+
+  async saveEntryTracking(entry: CatalogEntry, next: Tracking): Promise<void>;
+  async saveEntryTracking(
+    entry: CatalogEntry,
+    next: Tracking,
+    draft: { base: Tracking; tracked: boolean }
+  ): Promise<Tracking>;
+  async saveEntryTracking(
+    entry: CatalogEntry,
+    next: Tracking,
+    draft?: { base: Tracking; tracked: boolean }
+  ): Promise<Tracking | void> {
+    const canonical = catalogEntrySchema.parse(entry);
+    const valid = trackingSchema.parse(next);
+    const progressError = validateProgress(valid.progress, canonical);
+    if (progressError) throw new Error(progressError);
+
+    // Only treat queueOrder as a local edit when the user explicitly queued the entry,
+    // so offline edits to other fields do not overwrite an existing server queueOrder.
+    const baseQueueOrder = valid.status === 'queued' ? 0 : valid.queueOrder;
+    let written: Tracking | undefined;
+    await this.mutateTrackingEntries(
+      [canonical.id],
+      (item, existed) => {
+        if (existed) {
+          if (!draft || overlaps(valid, draft.base, item.tracking)) {
+            throw new Error('This entry changed. Reopen it to see the latest edits.');
+          }
+          if (valid.deleted && rebase(item.tracking, draft.base, draft.base)) {
+            throw new Error('This entry changed. Reopen it to see the latest edits.');
+          }
+          const merged = rebase(valid, draft.base, item.tracking);
+          if (!merged || !rebase(merged, item.tracking, item.tracking)) {
+            written = item.tracking;
+            return false;
+          }
+          if (
+            merged.status === 'queued' &&
+            item.tracking.status === 'queued' &&
+            item.tracking.queueOrder !== draft.base.queueOrder
+          ) {
+            merged.queueOrder = item.tracking.queueOrder;
+          }
+          item.tracking = merged;
+          return;
+        }
+        item.tracking = {
+          ...valid,
+          entryId: item.tracking.entryId,
+          version: 0
+        };
+      },
+      {
+        baseQueueOrder,
+        requireExisting: draft?.tracked,
+        onWrite: (tracking) => (written = tracking)
+      }
+    );
+    if (draft) return written!;
   }
 
   async add(input: CatalogEntry, track: boolean) {
@@ -560,26 +1025,11 @@ export class Library {
       const collect = track && !rows.some(({ tracking }) => !tracking.deleted);
       if (!collect && entry === current) return;
 
-      // Never change a POST payload after assigning its idempotency key.
-      const key = crypto.randomUUID();
-      const predecessors = new Set(ops.map((op) => op.predecessor));
-      const predecessor = ops.find(
-        (op) => op.entry.id === entry.id && !predecessors.has(op.key)
-      )?.key;
-      if (!collect) {
-        await this.ops.add({ key, entry, collect, predecessor });
-        return;
-      }
-      // Leave the old tombstone in place until its PUT is acknowledged.
-      const waiting = rows.find(
-        (row) =>
-          row.tracking.deleted &&
-          (row.pending || row.collect) &&
-          !ops.some((op) => op.after === row.entryId)
-      );
-      const localId = rows.some((row) => row.entryId === entry.id) ? crypto.randomUUID() : entry.id;
+      const op = catalogOperations(ops)(entry, rows, collect);
+      await this.ops.add(op);
+      const { key, localId } = op;
+      if (!localId) return;
       const tracking = { ...newTracking(entry, Date.now()), entryId: localId };
-      await this.ops.add({ key, entry, collect, localId, after: waiting?.entryId, predecessor });
       await this.table.put({
         entryId: localId,
         ...(localId !== entry.id ? { catalogId: entry.id } : {}),
@@ -751,6 +1201,7 @@ export class Library {
 
   async destroy() {
     clearTimeout(this.reconnect);
+    this.cancelCatalogCatchup();
     await this.db.delete();
   }
 
@@ -922,7 +1373,11 @@ export class Library {
                 catalogId: undefined,
                 tracking: { ...edited, entryId: canonicalId },
                 base: dirty?.base ?? server,
-                pending: local?.pending
+                pending: local.pending,
+                conflict:
+                  !dirty && local.base && overlaps(local.tracking, local.base, server)
+                    ? server
+                    : dirty?.conflict
               }
             : (dirty ?? { entryId: canonicalId, tracking: server })
         );

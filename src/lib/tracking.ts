@@ -358,6 +358,9 @@ export function changeStatus(
 ) {
   if ('tracking' in target) {
     const { entry, tracking } = target;
+    if (entry.format === 'episode' && tracking.status === 'completed' && status === 'backlog') {
+      tracking.progress = initialProgress(entry.format);
+    }
     applyStatusTransition(tracking, status as TrackingStatus, today, {
       reset() {
         tracking.progress = initialProgress(entry.format);
@@ -384,6 +387,24 @@ export function changeStatus(
     }
   });
   target.status = status as LegacyStatus;
+}
+
+export function markEpisodeWatched(item: TrackableEntry, currentDay = today()): void {
+  changeStatus(item, 'completed', currentDay);
+}
+
+export function markEpisodeUnwatched(item: TrackableEntry): void {
+  changeStatus(item, 'backlog', today());
+}
+
+export function watchEpisodeAgain(item: TrackableEntry, currentDay = today()): void {
+  if (item.tracking.status !== 'completed') {
+    changeStatus(item, 'completed', currentDay);
+    return;
+  }
+  const bound = progressBound(item.entry);
+  if (bound !== null) item.tracking.progress = progressAt(item.entry.format, bound);
+  item.tracking.history.push({ started: null, finished: currentDay });
 }
 
 export function today() {

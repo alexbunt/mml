@@ -17,12 +17,23 @@ import {
   statusLabels,
   progressEquals,
   groupLibrary,
+  markEpisodeUnwatched,
+  markEpisodeWatched,
+  watchEpisodeAgain,
   type LibraryEntry,
   type Progress,
   type TrackingStatus
 } from '../src/lib/tracking';
 import { movieSchema } from '../src/lib/movie';
 import { film } from '../src/lib/server/tmdb';
+import {
+  seasonEpisodesLoaded,
+  isReleased,
+  isTmdbSeason,
+  releasedSeasonEpisodes,
+  sortParts,
+  tmdbSeriesId
+} from '../src/lib/tv';
 
 const create = (position = 1) =>
   newMovie(
@@ -708,4 +719,116 @@ test('one manual Queue handles mixed formats, active-only participation, filteri
     comicIssue.entry.id
   ]);
   expect(rebalanced.map((item) => item.tracking.queueOrder)).toEqual([1024, 2048, 3072]);
+});
+
+test('TV episode transitions handle mark watched, unwatch preserving history, and 1-click watch again', () => {
+  const item = trackEntry(episode, 1024, '2026-04-01T00:00:00.000Z');
+  changeStatus(item, 'in-progress', '2026-04-01');
+  item.tracking.progress = { format: 'episode', minutes: 12 };
+
+  // Mark watched closes open viewing and fills runtime progress.
+  markEpisodeWatched(item, '2026-04-02');
+  expect(item.tracking.status).toBe('completed');
+  expect(item.tracking.progress).toEqual({ format: 'episode', minutes: 24 });
+  expect(item.tracking.history).toEqual([{ started: '2026-04-01', finished: '2026-04-02' }]);
+
+  // Re-calling markEpisodeWatched on an already-completed episode is a no-op.
+  markEpisodeWatched(item, '2026-04-03');
+  expect(item.tracking.history).toEqual([{ started: '2026-04-01', finished: '2026-04-02' }]);
+
+  // Watch again keeps status completed and appends a new finished viewing entry.
+  watchEpisodeAgain(item, '2026-04-05');
+  expect(item.tracking.status).toBe('completed');
+  expect(item.tracking.progress).toEqual({ format: 'episode', minutes: 24 });
+  expect(item.tracking.history).toEqual([
+    { started: '2026-04-01', finished: '2026-04-02' },
+    { started: null, finished: '2026-04-05' }
+  ]);
+
+  // Toggling back to unwatched resets status to backlog and progress to 0 while preserving history.
+  markEpisodeUnwatched(item);
+  expect(item.tracking.status).toBe('backlog');
+  expect(item.tracking.progress).toEqual({ format: 'episode', minutes: 0 });
+  expect(item.tracking.history).toEqual([
+    { started: '2026-04-01', finished: '2026-04-02' },
+    { started: null, finished: '2026-04-05' }
+  ]);
+});
+
+test('TV release filtering and canonical season/episode sorting skip upcoming episodes and keep undated ones', () => {
+  expect(isReleased(null, '2026-04-10')).toBe(true);
+  expect(isReleased(undefined, '2026-04-10')).toBe(true);
+  expect(isReleased('2026-04-10', '2026-04-10')).toBe(true);
+  expect(isReleased('2026-04-09', '2026-04-10')).toBe(true);
+  expect(isReleased('2026-04-11', '2026-04-10')).toBe(false);
+
+  const s2 = {
+    ...season,
+    id: catalogFields(12, 'Season 2').id,
+    title: 'Season 2',
+    metadata: { parentId: anime.id, number: 2 }
+  };
+  expect(sortParts([s2, season]).map((s) => s.metadata.number)).toEqual([1, 2]);
+  expect(isTmdbSeason(season)).toBe(false);
+  expect(
+    isTmdbSeason({
+      ...season,
+      references: [{ provider: 'tmdb', mediaType: 'tv-season', externalId: '2001' }]
+    })
+  ).toBe(true);
+
+  const ep1 = {
+    ...episode,
+    id: catalogFields(21, 'Ep 1').id,
+    title: 'Ep 1',
+    metadata: { parentId: season.id, number: 1, runtime: 24, airDate: '2026-04-01' }
+  };
+  const ep2 = {
+    ...episode,
+    id: catalogFields(22, 'Ep 2').id,
+    title: 'Ep 2',
+    metadata: { parentId: season.id, number: 2, runtime: 24, airDate: null }
+  };
+  const ep3 = {
+    ...episode,
+    id: catalogFields(23, 'Ep 3').id,
+    title: 'Ep 3',
+    metadata: { parentId: season.id, number: 3, runtime: 24, airDate: '2026-04-10' }
+  };
+  const ep4 = {
+    ...episode,
+    id: catalogFields(24, 'Ep 4').id,
+    title: 'Ep 4',
+    metadata: { parentId: season.id, number: 4, runtime: 24, airDate: '2026-04-20' }
+  };
+
+  expect(sortParts([ep4, ep2, ep3, ep1]).map((e) => e.metadata.number)).toEqual([1, 2, 3, 4]);
+  const imported = {
+    ...ep2,
+    references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: '3002' }]
+  };
+  expect(seasonEpisodesLoaded(season, [imported])).toBe(false);
+  const loaded = { ...season, metadata: { ...season.metadata, loadedEpisodeNumbers: [2] } };
+  expect(seasonEpisodesLoaded(loaded, [ep1])).toBe(false);
+  expect(seasonEpisodesLoaded(loaded, [ep1, imported])).toBe(true);
+  expect(
+    seasonEpisodesLoaded(
+      { ...season, metadata: { ...season.metadata, loadedEpisodeNumbers: [] } },
+      []
+    )
+  ).toBe(true);
+  expect(
+    releasedSeasonEpisodes([ep4, ep2, ep3, ep1], '2026-04-10').map((e) => e.metadata.number)
+  ).toEqual([1, 2, 3]);
+  expect(
+    releasedSeasonEpisodes([ep4, ep2, ep3, ep1], '2026-04-10', 2).map((e) => e.metadata.number)
+  ).toEqual([1, 2]);
+
+  expect(
+    tmdbSeriesId({
+      ...anime,
+      references: [{ provider: 'tmdb', mediaType: 'tv', externalId: '95396' }]
+    })
+  ).toBe(95396);
+  expect(tmdbSeriesId(anime)).toBeNull();
 });

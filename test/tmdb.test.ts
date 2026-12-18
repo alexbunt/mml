@@ -1,10 +1,15 @@
 import { expect, test } from 'bun:test';
 import { catalogCandidateSchema, catalogEntrySchema, partId } from '../src/lib/catalog';
-import { reconcileTmdbSeason, reconcileTmdbSeries } from '../src/lib/server/catalog';
+import {
+  reconcileTmdbEpisode,
+  reconcileTmdbSeason,
+  reconcileTmdbSeries
+} from '../src/lib/server/catalog';
 import {
   mapTmdbSeriesStatus,
   multiSearch,
   tvSearch,
+  tvSeasonDetail,
   tvSeriesDetail
 } from '../src/lib/server/tmdb';
 
@@ -94,7 +99,7 @@ test('multiSearch keeps movies and TV series while ignoring people and other med
   });
 });
 
-test('tvSeriesDetail parses series status and non-zero seasons while omitting Season 0 Specials', () => {
+test('tvSeriesDetail parses series status and includes Season 0 Specials', () => {
   const detail = tvSeriesDetail.parse({
     id: 95396,
     name: 'Severance',
@@ -145,6 +150,16 @@ test('tvSeriesDetail parses series status and non-zero seasons while omitting Se
   });
 
   expect(detail.seasons).toEqual([
+    {
+      number: 0,
+      title: 'Specials',
+      year: 2022,
+      overview: 'Behind the scenes',
+      poster: 'https://image.tmdb.org/t/p/w500/specials.jpg',
+      airDate: '2022-02-01',
+      episodeCount: 3,
+      references: [{ provider: 'tmdb', mediaType: 'tv-season', externalId: '1000' }]
+    },
     {
       number: 1,
       title: 'Season 1',
@@ -281,6 +296,147 @@ test('reconcileTmdbSeason converges by deterministic partId and refuses to move 
     references: [{ provider: 'tmdb', mediaType: 'tv-season', externalId: '9999' }]
   });
   expect(reconcileTmdbSeason(seriesId, season1Id, season, [conflictingSlot])).toEqual({
+    kind: 'conflict'
+  });
+});
+
+test('tvSeasonDetail parses Specials episodes with airDate, runtime, still poster, and TMDB references', () => {
+  const parsed = tvSeasonDetail.parse({
+    id: 2000,
+    season_number: 0,
+    episodes: [
+      {
+        id: 3002,
+        episode_number: 2,
+        name: '  Half Loop  ',
+        overview: 'Helly trains.',
+        air_date: '2022-02-18',
+        runtime: 55,
+        still_path: '/ep2.jpg'
+      },
+      {
+        id: 3000,
+        episode_number: 0,
+        name: 'Ignored zero',
+        air_date: '2022-02-01',
+        runtime: 10
+      },
+      {
+        id: 3001,
+        episode_number: 1,
+        name: '   ',
+        overview: null,
+        air_date: 'bad-date',
+        runtime: -5,
+        still_path: '/../bad.jpg'
+      },
+      {
+        id: 30029,
+        episode_number: 2,
+        name: 'Duplicate episode 2',
+        air_date: '2022-02-18',
+        runtime: 40
+      }
+    ]
+  });
+
+  expect(parsed).toEqual({
+    seasonId: 2000,
+    seasonNumber: 0,
+    episodes: [
+      {
+        number: 1,
+        title: 'Episode 1',
+        year: null,
+        overview: '',
+        poster: null,
+        runtime: null,
+        airDate: null,
+        references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: '3001' }]
+      },
+      {
+        number: 2,
+        title: 'Half Loop',
+        year: 2022,
+        overview: 'Helly trains.',
+        poster: 'https://image.tmdb.org/t/p/w500/ep2.jpg',
+        runtime: 55,
+        airDate: '2022-02-18',
+        references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: '3002' }]
+      }
+    ]
+  });
+});
+
+test('rejects a TMDB season claiming the same episode in two slots', () => {
+  expect(
+    tvSeasonDetail.safeParse({
+      id: 2001,
+      season_number: 1,
+      episodes: [
+        { id: 3001, episode_number: 1 },
+        { id: 3001, episode_number: 2 }
+      ]
+    }).success
+  ).toBe(false);
+});
+
+test('reconcileTmdbEpisode converges by deterministic partId and rejects claimed reference conflicts', async () => {
+  const seriesId = '11111111-1111-4111-8111-111111111111';
+  const season1Id = await partId(seriesId, 'season', 1);
+  const ep1Id = await partId(season1Id, 'episode', 1);
+  const ep = {
+    number: 1,
+    title: 'Good News About Hell',
+    year: 2022,
+    overview: 'Mark gets promoted.',
+    poster: 'https://image.tmdb.org/t/p/w500/ep1.jpg',
+    runtime: 57,
+    airDate: '2022-02-18',
+    references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: '3001' }]
+  };
+
+  const created = reconcileTmdbEpisode(season1Id, ep1Id, ep, []);
+  expect(created.kind).toBe('create');
+  if (created.kind !== 'create') throw new Error('expected create');
+  expect(catalogEntrySchema.parse(created.entry)).toMatchObject({
+    id: ep1Id,
+    format: 'episode',
+    metadata: { parentId: season1Id, number: 1, runtime: 57, airDate: '2022-02-18' }
+  });
+
+  // Converge with manual episode (no references yet) -> attaches unclaimed reference and fills metadata.
+  const manualEp = catalogEntrySchema.parse({
+    ...created.entry,
+    title: 'Ep 1',
+    references: [],
+    metadata: { parentId: season1Id, number: 1, runtime: null, airDate: null }
+  });
+  const attached = reconcileTmdbEpisode(season1Id, ep1Id, ep, [manualEp]);
+  expect(attached.kind).toBe('update');
+  if (attached.kind !== 'update') throw new Error('expected update');
+  expect(attached.addedReferences).toEqual(ep.references);
+  expect(attached.entry.metadata).toEqual({
+    parentId: season1Id,
+    number: 1,
+    runtime: 57,
+    airDate: '2022-02-18'
+  });
+
+  // Reference claimed by another episode -> conflict.
+  const otherEp = catalogEntrySchema.parse({
+    ...created.entry,
+    id: '99999999-9999-4999-8999-999999999999',
+    metadata: { parentId: '88888888-8888-4888-8888-888888888888', number: 1 }
+  });
+  expect(reconcileTmdbEpisode(season1Id, ep1Id, ep, [otherEp])).toEqual({ kind: 'conflict' });
+
+  // Slot already has a different TMDB episode reference -> conflict.
+  const conflictingSlot = catalogEntrySchema.parse({
+    ...created.entry,
+    references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: '9999' }]
+  });
+  expect(reconcileTmdbEpisode(season1Id, ep1Id, ep, [conflictingSlot])).toEqual({
     kind: 'conflict'
   });
 });

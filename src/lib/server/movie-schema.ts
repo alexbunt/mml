@@ -10,6 +10,7 @@ import {
   pgTable,
   primaryKey,
   text,
+  timestamp,
   uniqueIndex,
   uuid
 } from 'drizzle-orm/pg-core';
@@ -154,4 +155,49 @@ export const catalogMutations = pgTable(
     collect: boolean().notNull()
   },
   (table) => [primaryKey({ columns: [table.userId, table.id] })]
+);
+
+export const fetchProviders = pgTable('fetch_providers', {
+  provider: text().primaryKey(),
+  paused: boolean().notNull().default(false),
+  cooldownUntil: timestamp('cooldown_until', { withTimezone: true }),
+  lastError: text('last_error'),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+});
+
+export const fetchJobs = pgTable(
+  'fetch_jobs',
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    dedupeKey: text('dedupe_key').notNull(),
+    provider: text().notNull(),
+    endpoint: text().notNull(),
+    kind: text().notNull(),
+    subjectId: uuid('subject_id').references(() => catalog.id, { onDelete: 'cascade' }),
+    parentId: uuid('parent_id').references(() => catalog.id, { onDelete: 'cascade' }),
+    label: text().notNull().default(''),
+    payload: jsonb().$type<Record<string, unknown>>().notNull(),
+    priority: integer().notNull().default(50),
+    status: text().notNull().default('queued'),
+    generation: integer().notNull().default(1),
+    leaseToken: uuid('lease_token'),
+    leasedUntil: timestamp('leased_until', { withTimezone: true }),
+    attempts: integer().notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(5),
+    nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
+    lastError: text('last_error'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  (table) => [
+    uniqueIndex('fetch_jobs_dedupe_key_idx').on(table.dedupeKey),
+    index('fetch_jobs_claim_idx').on(
+      table.provider,
+      table.status,
+      table.priority,
+      table.nextAttemptAt,
+      table.createdAt
+    ),
+    index('fetch_jobs_parent_idx').on(table.parentId)
+  ]
 );

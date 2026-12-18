@@ -16,11 +16,20 @@ import {
   type ProviderReference
 } from '../catalog';
 import type { Tracking } from '../tracking';
+import {
+  isTmdbSeason,
+  seasonEpisodesLoaded,
+  tmdbSeriesId,
+  type EpisodeEntry,
+  type SeasonEntry,
+  type SeriesEntry
+} from '../tv';
 import { db } from './db';
-import { catalog, catalogReferences, editions, tracking } from './movie-schema';
-import type { TmdbSeasonDetail, TmdbSeriesDetail } from './tmdb';
+import { catalog, catalogReferences, editions, fetchJobs, tracking } from './movie-schema';
+import { enqueueFetchJob, PRIORITY_IMPORT } from './fetch-queue';
+import type { TmdbEpisodeDetail, TmdbSeasonDetail, TmdbSeriesDetail } from './tmdb';
 
-type Executor = Pick<typeof db, 'select' | 'insert' | 'update' | 'execute'>;
+type Executor = Pick<typeof db, 'select' | 'insert' | 'update' | 'delete' | 'execute'>;
 
 // Drizzle strips column qualifiers in single-table selects; keep the outer ID explicit.
 const outerCatalogId = sql`${catalog}."id"`;
@@ -204,6 +213,9 @@ export async function writeCatalogEntry(tx: Executor, proposed: CatalogEntry) {
     if (match.kind === 'reuse') current = match.entry;
   }
 
+  if (!current && next.format === 'season' && next.metadata.loadedEpisodeNumbers !== undefined) {
+    return { message: 'Only a season import can mark episodes loaded.', status: 400 } as const;
+  }
   const entry = current ? extendEntry(current, next) : next;
   if (!entry) return identityConflict;
   if (entry === current) return { entry };
@@ -307,8 +319,6 @@ export async function attachVerifiedReferenceInDb(
 }
 
 type SeriesCandidate = Extract<CatalogCandidate, { format: 'series' }>;
-type SeriesEntry = Extract<CatalogEntry, { format: 'series' }>;
-type SeasonEntry = Extract<CatalogEntry, { format: 'season' }>;
 
 export function reconcileTmdbSeries(
   proposedId: string,
@@ -349,63 +359,89 @@ export function reconcileTmdbSeries(
   return { kind: 'create', entry } as const;
 }
 
+function reconcileTmdbPart<Entry extends SeasonEntry | EpisodeEntry>(
+  format: Entry['format'],
+  parentId: string,
+  entryId: string,
+  part: TmdbSeasonDetail | TmdbEpisodeDetail,
+  claims: readonly CatalogEntry[],
+  mergeMetadata: (existing?: Entry['metadata']) => Entry['metadata']
+) {
+  const id = entryId.toLowerCase();
+  const normalizedParentId = parentId.toLowerCase();
+  const refKeys = new Set(part.references.map(providerReferenceKey));
+  let slot: CatalogEntry | undefined;
+  for (const claim of claims) {
+    if (claim.id === id) {
+      slot = claim;
+    } else if (
+      refKeys.size &&
+      claim.references.some((ref) => refKeys.has(providerReferenceKey(ref)))
+    ) {
+      return { kind: 'conflict' } as const;
+    }
+  }
+  if (slot) {
+    if (
+      slot.format !== format ||
+      slot.metadata.parentId !== normalizedParentId ||
+      slot.metadata.number !== part.number
+    ) {
+      return { kind: 'conflict' } as const;
+    }
+    const existingKeys = new Set(slot.references.map(providerReferenceKey));
+    const missing = part.references.filter((ref) => !existingKeys.has(providerReferenceKey(ref)));
+    // Never overwrite or add conflicting provider references on a slot that already has claims.
+    if (slot.references.length && missing.length) return { kind: 'conflict' } as const;
+    const entry = {
+      ...slot,
+      title: part.title,
+      year: part.year,
+      poster: part.poster,
+      overview: part.overview,
+      references: missing.length ? [...slot.references, ...missing] : slot.references,
+      metadata: mergeMetadata((slot as Entry).metadata)
+    } as Entry;
+    return { kind: 'update', entry, addedReferences: missing } as const;
+  }
+  const entry = catalogEntrySchema.parse({
+    id,
+    format,
+    title: part.title,
+    year: part.year,
+    poster: part.poster,
+    overview: part.overview,
+    classifications: [],
+    references: part.references,
+    metadata: mergeMetadata(undefined)
+  }) as Entry;
+  return { kind: 'create', entry, addedReferences: part.references } as const;
+}
+
 export function reconcileTmdbSeason(
   seriesId: string,
   seasonId: string,
   season: TmdbSeasonDetail,
   claims: readonly CatalogEntry[]
 ) {
-  const id = seasonId.toLowerCase();
   const parentId = seriesId.toLowerCase();
-  const refKeys = new Set(season.references.map(providerReferenceKey));
-  let slot: CatalogEntry | undefined;
-  for (const claim of claims) {
-    if (claim.id === id) {
-      slot = claim;
-    } else if (refKeys.size && claim.references.some((ref) => refKeys.has(providerReferenceKey(ref)))) {
-      return { kind: 'conflict' } as const;
-    }
-  }
-  if (slot) {
-    if (slot.format !== 'season' || slot.metadata.parentId !== parentId || slot.metadata.number !== season.number) {
-      return { kind: 'conflict' } as const;
-    }
-    const existingKeys = new Set(slot.references.map(providerReferenceKey));
-    const missing = season.references.filter((ref) => !existingKeys.has(providerReferenceKey(ref)));
-    // Never overwrite or add conflicting provider references on a slot that already has claims.
-    if (slot.references.length && missing.length) return { kind: 'conflict' } as const;
-    const entry: SeasonEntry = {
-      ...slot,
-      title: season.title,
-      year: season.year,
-      poster: season.poster,
-      overview: season.overview,
-      references: missing.length ? [...slot.references, ...missing] : slot.references,
-      metadata: {
-        ...slot.metadata,
-        airDate: season.airDate,
-        ...(season.episodeCount !== undefined ? { episodeCount: season.episodeCount } : {})
-      }
-    };
-    return { kind: 'update', entry, addedReferences: missing } as const;
-  }
-  const entry = catalogEntrySchema.parse({
-    id,
-    format: 'season',
-    title: season.title,
-    year: season.year,
-    poster: season.poster,
-    overview: season.overview,
-    classifications: [],
-    references: season.references,
-    metadata: {
+  return reconcileTmdbPart<SeasonEntry>(
+    'season',
+    parentId,
+    seasonId,
+    season,
+    claims,
+    (existing) => ({
+      ...existing,
       parentId,
       number: season.number,
       airDate: season.airDate,
-      ...(season.episodeCount !== undefined ? { episodeCount: season.episodeCount } : {})
-    }
-  }) as SeasonEntry;
-  return { kind: 'create', entry, addedReferences: season.references } as const;
+      ...(season.episodeCount !== undefined ? { episodeCount: season.episodeCount } : {}),
+      ...(season.episodeCount !== undefined && season.episodeCount !== existing?.episodeCount
+        ? { loadedEpisodeNumbers: undefined }
+        : {})
+    })
+  );
 }
 
 async function persistTmdbEntry(
@@ -446,7 +482,12 @@ export async function importTmdbTvSeries(
   const proposedSeriesId = crypto.randomUUID().toLowerCase();
   await lockCatalogClaims(tx, [proposedSeriesId], detail.series.references);
   const seriesClaims = await findCatalogClaims(tx, [proposedSeriesId], detail.series.references);
-  const seriesPlan = reconcileTmdbSeries(proposedSeriesId, detail.series, refreshedAt, seriesClaims);
+  const seriesPlan = reconcileTmdbSeries(
+    proposedSeriesId,
+    detail.series,
+    refreshedAt,
+    seriesClaims
+  );
   if (seriesPlan.kind === 'conflict') return identityConflict;
 
   const seriesId = seriesPlan.entry.id;
@@ -463,9 +504,8 @@ export async function importTmdbTvSeries(
       : [];
 
   // Reconcile every season before writing anything so a conflict leaves zero partial rows.
-  const seasonPlans: Array<
-    Exclude<ReturnType<typeof reconcileTmdbSeason>, { kind: 'conflict' }>
-  > = [];
+  const seasonPlans: Array<Exclude<ReturnType<typeof reconcileTmdbSeason>, { kind: 'conflict' }>> =
+    [];
   for (let i = 0; i < detail.seasons.length; i++) {
     const seasonPlan = reconcileTmdbSeason(
       seriesId,
@@ -493,5 +533,170 @@ export async function importTmdbTvSeries(
         .where(inArray(catalog.id, seasonIds))) as SeasonEntry[])
     : [];
   savedSeasons.sort((a, b) => a.metadata.number - b.metadata.number);
+  const externalSeriesId = tmdbSeriesId(savedSeries as SeriesEntry);
+  if (externalSeriesId && savedSeasons.length) {
+    const existingEpisodes = (await tx
+      .select(catalogEntryColumns)
+      .from(catalog)
+      .where(
+        and(inArray(catalog.parentId, seasonIds), eq(catalog.format, 'episode'))
+      )) as EpisodeEntry[];
+    const bySeason = new Map<string, EpisodeEntry[]>();
+    for (const ep of existingEpisodes) {
+      const list = bySeason.get(ep.metadata.parentId) ?? [];
+      list.push(ep);
+      bySeason.set(ep.metadata.parentId, list);
+    }
+    const toQueue = savedSeasons.filter(
+      (season) =>
+        isTmdbSeason(season) && !seasonEpisodesLoaded(season, bySeason.get(season.id) ?? [])
+    );
+    for (const season of toQueue) {
+      await enqueueFetchJob(tx, {
+        dedupeKey: `tmdb:tv-season:${season.id}`,
+        provider: 'tmdb',
+        endpoint: 'tv-season',
+        kind: 'tmdb.tv_season',
+        subjectId: season.id,
+        parentId: seriesId,
+        label: `${savedSeries.title} · ${season.title}`,
+        payload: {
+          seasonId: season.id,
+          seriesId,
+          tmdbSeriesId: externalSeriesId,
+          seasonNumber: season.metadata.number
+        },
+        priority: PRIORITY_IMPORT
+      });
+    }
+  }
   return { entry: savedSeries as SeriesEntry, seasons: savedSeasons };
+}
+
+export function reconcileTmdbEpisode(
+  seasonId: string,
+  episodeId: string,
+  episode: TmdbEpisodeDetail,
+  claims: readonly CatalogEntry[]
+) {
+  const parentId = seasonId.toLowerCase();
+  return reconcileTmdbPart<EpisodeEntry>(
+    'episode',
+    parentId,
+    episodeId,
+    episode,
+    claims,
+    (existing) => ({
+      ...existing,
+      parentId,
+      number: episode.number,
+      runtime: episode.runtime ?? existing?.runtime ?? null,
+      airDate: episode.airDate
+    })
+  );
+}
+
+export async function importTmdbTvSeason(
+  tx: Executor,
+  seasonId: string,
+  episodes: readonly TmdbEpisodeDetail[],
+  expectedRevision?: number
+) {
+  const normalizedSeasonId = seasonId.toLowerCase();
+  const episodeIds = await Promise.all(
+    episodes.map((episode) => partId(normalizedSeasonId, 'episode', episode.number))
+  );
+  const allRefs = episodes.flatMap((episode) => episode.references);
+  await lockCatalogClaims(tx, [normalizedSeasonId, ...episodeIds], allRefs);
+
+  if (expectedRevision !== undefined) {
+    const [current] = await tx
+      .select({ revision: catalog.revision })
+      .from(catalog)
+      .where(eq(catalog.id, normalizedSeasonId));
+    if (current && current.revision !== expectedRevision) {
+      return {
+        message: 'Season changed while episodes were loading. Try again.',
+        kind: 'stale',
+        status: 409
+      } as const;
+    }
+  }
+
+  const claims = await findCatalogClaims(tx, [normalizedSeasonId, ...episodeIds], allRefs);
+  const season = claims.find((claim) => claim.id === normalizedSeasonId);
+  if (!season || season.format !== 'season') {
+    return { message: 'Season not found.', status: 404 } as const;
+  }
+
+  // Reconcile every episode before writing anything so a conflict leaves zero partial rows.
+  const episodePlans: Array<
+    Exclude<ReturnType<typeof reconcileTmdbEpisode>, { kind: 'conflict' }>
+  > = [];
+  for (let i = 0; i < episodes.length; i++) {
+    const plan = reconcileTmdbEpisode(normalizedSeasonId, episodeIds[i], episodes[i], claims);
+    if (plan.kind === 'conflict') return identityConflict;
+    episodePlans.push(plan);
+  }
+
+  // A shorter or newly supplied runtime must not invalidate anyone's saved minutes.
+  const previous = new Map(
+    claims
+      .filter((entry) => entry.format === 'episode')
+      .map((entry) => [entry.id, entry.metadata.runtime])
+  );
+  const tightened = episodePlans.filter(
+    ({ kind, entry }) =>
+      kind === 'update' &&
+      entry.metadata.runtime != null &&
+      entry.metadata.runtime < (previous.get(entry.id) ?? Infinity)
+  );
+  if (tightened.length) {
+    const maxima = await tx
+      .select({
+        id: tracking.entryId,
+        minutes: sql<number>`max((${tracking.progress}->>'minutes')::integer)`
+      })
+      .from(tracking)
+      .where(
+        inArray(
+          tracking.entryId,
+          tightened.map(({ entry }) => entry.id)
+        )
+      )
+      .groupBy(tracking.entryId);
+    const minutes = new Map(maxima.map((row) => [row.id, row.minutes]));
+    for (const { entry } of tightened) {
+      if ((minutes.get(entry.id) ?? 0) > entry.metadata.runtime!) {
+        entry.metadata.runtime = previous.get(entry.id) ?? null;
+      }
+    }
+  }
+  for (const plan of episodePlans) {
+    await persistTmdbEntry(tx, plan);
+  }
+
+  // Only a successful import can establish completeness, including an empty season.
+  season.metadata.loadedEpisodeNumbers = episodes.map((episode) => episode.number);
+  await tx
+    .update(catalog)
+    .set({ metadata: season.metadata, revision: sql`${catalog.revision} + 1` })
+    .where(eq(catalog.id, season.id));
+  await tx
+    .delete(fetchJobs)
+    .where(
+      and(
+        eq(fetchJobs.dedupeKey, `tmdb:tv-season:${normalizedSeasonId}`),
+        eq(fetchJobs.status, 'queued')
+      )
+    );
+
+  const savedEpisodes = (await tx
+    .select(catalogEntryColumns)
+    .from(catalog)
+    .where(
+      and(eq(catalog.parentId, normalizedSeasonId), eq(catalog.format, 'episode'))
+    )) as EpisodeEntry[];
+  savedEpisodes.sort((a, b) => a.metadata.number - b.metadata.number);
+  return { season, episodes: savedEpisodes };
 }
