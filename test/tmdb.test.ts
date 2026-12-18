@@ -224,8 +224,9 @@ test('reconcileTmdbSeries converges on exact (tmdb, tv, id), updates status/refr
   expect(converged.entry.id).toBe(seriesId);
   expect(converged.entry.metadata).toEqual({ seriesStatus: 'ended', refreshedAt });
   const partial = reconcileTmdbSeries(seriesId, detail.series, undefined, [existing]);
-  expect(partial.kind === 'update' && partial.entry.metadata.refreshedAt)
-    .toBe('2026-01-01T00:00:00.000Z');
+  expect(partial.kind === 'update' && partial.entry.metadata.refreshedAt).toBe(
+    '2026-01-01T00:00:00.000Z'
+  );
 
   // A different format claiming the same reference must conflict instead of mutating.
   const wrongFormat = catalogEntrySchema.parse({

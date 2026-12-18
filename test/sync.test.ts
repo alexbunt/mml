@@ -1675,7 +1675,9 @@ test.skipIf(!integration)(
     const account = await registerUser();
     const base = 1_000_000 + Math.floor(Math.random() * 100_000);
     const initial = tvSeriesDetail.parse({
-      id: base, name: 'Before', status: 'Returning Series',
+      id: base,
+      name: 'Before',
+      status: 'Returning Series',
       seasons: [{ id: base + 1, season_number: 1, episode_count: 1 }]
     });
     const imported = await db.transaction((tx) =>
@@ -1684,30 +1686,46 @@ test.skipIf(!integration)(
     if ('status' in imported) throw new Error(imported.message);
     const saved = await save(account, imported.entry, true);
     const originalEpisode = tvSeasonDetail.parse({
-      id: base + 1, season_number: 1,
+      id: base + 1,
+      season_number: 1,
       episodes: [{ id: base + 6, episode_number: 3, name: 'Retained' }]
     });
-    await db.transaction((tx) => importTmdbTvSeason(tx, imported.seasons[0].id, originalEpisode.episodes));
-    const [job] = await db.insert(fetchJobs).values({
-      dedupeKey: `refresh-test:${crypto.randomUUID()}`,
-      provider: `test-${crypto.randomUUID()}`, endpoint: 'tv-detail', kind: 'tmdb.tv_refresh',
-      subjectId: imported.entry.id, parentId: imported.entry.id, payload: {},
-      status: 'running', leaseToken: crypto.randomUUID(), leasedUntil: new Date(Date.now() + 60_000)
-    }).returning();
+    await db.transaction((tx) =>
+      importTmdbTvSeason(tx, imported.seasons[0].id, originalEpisode.episodes)
+    );
+    const [job] = await db
+      .insert(fetchJobs)
+      .values({
+        dedupeKey: `refresh-test:${crypto.randomUUID()}`,
+        provider: `test-${crypto.randomUUID()}`,
+        endpoint: 'tv-detail',
+        kind: 'tmdb.tv_refresh',
+        subjectId: imported.entry.id,
+        parentId: imported.entry.id,
+        payload: {},
+        status: 'running',
+        leaseToken: crypto.randomUUID(),
+        leasedUntil: new Date(Date.now() + 60_000)
+      })
+      .returning();
     const responses: Record<string, unknown> = {
       [`tv/${base}`]: {
-        id: base, name: 'After', status: 'Ended',
+        id: base,
+        name: 'After',
+        status: 'Ended',
         seasons: [
           { id: base + 2, season_number: 0, episode_count: 1 },
           { id: base + 1, season_number: 1, episode_count: 2 }
         ]
       },
       [`tv/${base}/season/0`]: {
-        id: base + 2, season_number: 0,
+        id: base + 2,
+        season_number: 0,
         episodes: [{ id: base + 3, episode_number: 1, name: 'Special' }]
       },
       [`tv/${base}/season/1`]: {
-        id: base + 1, season_number: 1,
+        id: base + 1,
+        season_number: 1,
         episodes: [
           { id: base + 4, episode_number: 1, name: 'Updated', runtime: 45 },
           { id: base + 5, episode_number: 2, name: 'New', air_date: '2025-01-01' }
@@ -1721,28 +1739,47 @@ test.skipIf(!integration)(
       return { ok: true, data: schema.parse(responses[path]) };
     }) as unknown as typeof tmdbSafe;
     const payload = { seriesId: imported.entry.id, tmdbSeriesId: base };
-    expect(await refreshTmdbSeries(payload, { database: db, job }, fetcher))
-      .toMatchObject({ kind: 'retryable' });
+    expect(await refreshTmdbSeries(payload, { database: db, job }, fetcher)).toMatchObject({
+      kind: 'retryable'
+    });
     const [unchanged] = await findCatalogClaims(db, [imported.entry.id], []);
-    expect(unchanged).toMatchObject({ title: 'Before', metadata: { refreshedAt: '2020-01-01T00:00:00.000Z' } });
-    expect(await findCatalogClaims(db, [await partId(imported.entry.id, 'season', 0)], [])).toEqual([]);
+    expect(unchanged).toMatchObject({
+      title: 'Before',
+      metadata: { refreshedAt: '2020-01-01T00:00:00.000Z' }
+    });
+    expect(await findCatalogClaims(db, [await partId(imported.entry.id, 'season', 0)], [])).toEqual(
+      []
+    );
 
-    await db.update(fetchJobs).set({ leaseToken: crypto.randomUUID() }).where(eq(fetchJobs.id, job.id));
+    await db
+      .update(fetchJobs)
+      .set({ leaseToken: crypto.randomUUID() })
+      .where(eq(fetchJobs.id, job.id));
     fail = false;
-    expect(await refreshTmdbSeries(payload, { database: db, job }, fetcher))
-      .toMatchObject({ kind: 'retryable', message: 'Refresh lease expired.' });
+    expect(await refreshTmdbSeries(payload, { database: db, job }, fetcher)).toMatchObject({
+      kind: 'retryable',
+      message: 'Refresh lease expired.'
+    });
     await db.update(fetchJobs).set({ leaseToken: job.leaseToken }).where(eq(fetchJobs.id, job.id));
     const validSeason = responses[`tv/${base}/season/1`];
     responses[`tv/${base}/season/1`] = {
-      id: base + 1, season_number: 1,
+      id: base + 1,
+      season_number: 1,
       episodes: [{ id: base + 3, episode_number: 1, name: 'Conflicting identity' }]
     };
     await expect(refreshTmdbSeries(payload, { database: db, job }, fetcher)).rejects.toThrow();
     const [afterConflict] = await findCatalogClaims(db, [imported.entry.id], []);
-    expect(afterConflict).toMatchObject({ title: 'Before', metadata: { refreshedAt: '2020-01-01T00:00:00.000Z' } });
-    expect(await findCatalogClaims(db, [await partId(imported.entry.id, 'season', 0)], [])).toEqual([]);
+    expect(afterConflict).toMatchObject({
+      title: 'Before',
+      metadata: { refreshedAt: '2020-01-01T00:00:00.000Z' }
+    });
+    expect(await findCatalogClaims(db, [await partId(imported.entry.id, 'season', 0)], [])).toEqual(
+      []
+    );
     responses[`tv/${base}/season/1`] = validSeason;
-    expect(await refreshTmdbSeries(payload, { database: db, job }, fetcher)).toMatchObject({ kind: 'ok' });
+    expect(await refreshTmdbSeries(payload, { database: db, job }, fetcher)).toMatchObject({
+      kind: 'ok'
+    });
     const specialId = await partId(imported.entry.id, 'season', 0);
     const seasonId = imported.seasons[0].id;
     const [updated, special, episode] = await Promise.all([
@@ -1751,13 +1788,17 @@ test.skipIf(!integration)(
       findCatalogClaims(db, [await partId(seasonId, 'episode', 2)], [])
     ]);
     expect(updated[0]).toMatchObject({ title: 'After', metadata: { seriesStatus: 'ended' } });
-    expect((updated[0] as typeof imported.entry).metadata.refreshedAt).not.toBe('2020-01-01T00:00:00.000Z');
+    expect((updated[0] as typeof imported.entry).metadata.refreshedAt).not.toBe(
+      '2020-01-01T00:00:00.000Z'
+    );
     expect(special[0]).toMatchObject({ metadata: { number: 0, loadedEpisodeNumbers: [1] } });
     expect(episode[0]).toMatchObject({ title: 'New', metadata: { airDate: '2025-01-01' } });
     const [retained] = await findCatalogClaims(db, [await partId(seasonId, 'episode', 3)], []);
     expect(retained).toMatchObject({ title: 'Retained' });
     const library = await json<LibraryEntry[]>(await get('tracking', account));
-    expect(library.find((item) => item.entry.id === imported.entry.id)?.tracking).toEqual(saved.library?.tracking);
+    expect(library.find((item) => item.entry.id === imported.entry.id)?.tracking).toEqual(
+      saved.library?.tracking
+    );
     await db.delete(fetchJobs).where(eq(fetchJobs.id, job.id));
     await db.delete(user).where(eq(user.id, account.id));
   },
@@ -1769,57 +1810,119 @@ test.skipIf(!integration)(
   async () => {
     const account = await registerUser();
     const tmdbId = 1_500_000 + Math.floor(Math.random() * 100_000);
-    const initial = entry('Before', 2020, [
-      { provider: 'tmdb', mediaType: 'movie', externalId: String(tmdbId) },
-      { provider: 'imdb', mediaType: 'movie', externalId: `tt${tmdbId}` }
-    ], 90);
+    const initial = entry(
+      'Before',
+      2020,
+      [
+        { provider: 'tmdb', mediaType: 'movie', externalId: String(tmdbId) },
+        { provider: 'imdb', mediaType: 'movie', externalId: `tt${tmdbId}` }
+      ],
+      90
+    );
     if (initial.format !== 'movie') throw new Error('Expected movie');
     initial.metadata.refreshedAt = '2020-01-01T00:00:00.000Z';
     initial.classifications = ['Drama'];
     initial.editions = [{ id: crypto.randomUUID(), title: 'Director cut', runtime: 100 }];
     const saved = await save(account, initial, true);
     const movieId = saved.entry.id;
-    const [job] = await db.insert(fetchJobs).values({
-      dedupeKey: `refresh-test:${crypto.randomUUID()}`,
-      provider: `test-${crypto.randomUUID()}`, endpoint: 'movie-detail', kind: 'tmdb.movie_refresh',
-      subjectId: movieId, parentId: movieId, payload: {},
-      status: 'running', leaseToken: crypto.randomUUID(), leasedUntil: new Date(Date.now() + 60_000)
-    }).returning();
+    const [job] = await db
+      .insert(fetchJobs)
+      .values({
+        dedupeKey: `refresh-test:${crypto.randomUUID()}`,
+        provider: `test-${crypto.randomUUID()}`,
+        endpoint: 'movie-detail',
+        kind: 'tmdb.movie_refresh',
+        subjectId: movieId,
+        parentId: movieId,
+        payload: {},
+        status: 'running',
+        leaseToken: crypto.randomUUID(),
+        leasedUntil: new Date(Date.now() + 60_000)
+      })
+      .returning();
     const payload = { movieId, tmdbMovieId: tmdbId };
-    const failure = (async () => ({ ok: false, kind: 'rate_limited', message: 'Slow down', retryAfterMs: 5000 })) as unknown as typeof tmdbSafe;
-    expect(await refreshTmdbMovie(payload, { database: db, job }, failure))
-      .toMatchObject({ kind: 'rate_limited', retryAfterMs: 5000 });
+    const failure = (async () => ({
+      ok: false,
+      kind: 'rate_limited',
+      message: 'Slow down',
+      retryAfterMs: 5000
+    })) as unknown as typeof tmdbSafe;
+    expect(await refreshTmdbMovie(payload, { database: db, job }, failure)).toMatchObject({
+      kind: 'rate_limited',
+      retryAfterMs: 5000
+    });
     const fetcher = (async (_path: string, schema: { parse: (value: unknown) => unknown }) => ({
-      ok: true, data: schema.parse({
-        id: tmdbId, title: 'After', release_date: '2025-02-01', overview: 'Updated', runtime: 120
+      ok: true,
+      data: schema.parse({
+        id: tmdbId,
+        title: 'After',
+        release_date: '2025-02-01',
+        overview: 'Updated',
+        runtime: 120
       })
     })) as unknown as typeof tmdbSafe;
-    await db.update(fetchJobs).set({ leaseToken: crypto.randomUUID() }).where(eq(fetchJobs.id, job.id));
-    expect(await refreshTmdbMovie(payload, { database: db, job }, fetcher))
-      .toMatchObject({ kind: 'retryable', message: 'Refresh lease expired.' });
+    await db
+      .update(fetchJobs)
+      .set({ leaseToken: crypto.randomUUID() })
+      .where(eq(fetchJobs.id, job.id));
+    expect(await refreshTmdbMovie(payload, { database: db, job }, fetcher)).toMatchObject({
+      kind: 'retryable',
+      message: 'Refresh lease expired.'
+    });
     const [unchanged] = await findCatalogClaims(db, [movieId], []);
-    expect(unchanged).toMatchObject({ title: 'Before', metadata: { runtime: 90, refreshedAt: '2020-01-01T00:00:00.000Z' } });
-    await db.update(fetchJobs).set({ leaseToken: job.leaseToken, leasedUntil: new Date(0) }).where(eq(fetchJobs.id, job.id));
-    expect(await refreshTmdbMovie(payload, { database: db, job }, fetcher))
-      .toMatchObject({ kind: 'retryable', message: 'Refresh lease expired.' });
-    await db.update(fetchJobs).set({ leasedUntil: new Date(Date.now() + 60_000) }).where(eq(fetchJobs.id, job.id));
-    const conflictingFetcher = (async (_path: string, schema: { parse: (value: unknown) => unknown }) => ({
-      ok: true, data: schema.parse({ id: tmdbId + 1, title: 'Wrong movie' })
+    expect(unchanged).toMatchObject({
+      title: 'Before',
+      metadata: { runtime: 90, refreshedAt: '2020-01-01T00:00:00.000Z' }
+    });
+    await db
+      .update(fetchJobs)
+      .set({ leaseToken: job.leaseToken, leasedUntil: new Date(0) })
+      .where(eq(fetchJobs.id, job.id));
+    expect(await refreshTmdbMovie(payload, { database: db, job }, fetcher)).toMatchObject({
+      kind: 'retryable',
+      message: 'Refresh lease expired.'
+    });
+    await db
+      .update(fetchJobs)
+      .set({ leasedUntil: new Date(Date.now() + 60_000) })
+      .where(eq(fetchJobs.id, job.id));
+    const conflictingFetcher = (async (
+      _path: string,
+      schema: { parse: (value: unknown) => unknown }
+    ) => ({
+      ok: true,
+      data: schema.parse({ id: tmdbId + 1, title: 'Wrong movie' })
     })) as unknown as typeof tmdbSafe;
-    await expect(refreshTmdbMovie({ movieId, tmdbMovieId: tmdbId + 1 }, { database: db, job }, conflictingFetcher))
-      .rejects.toThrow('TMDB movie identity conflict.');
+    await expect(
+      refreshTmdbMovie(
+        { movieId, tmdbMovieId: tmdbId + 1 },
+        { database: db, job },
+        conflictingFetcher
+      )
+    ).rejects.toThrow('TMDB movie identity conflict.');
     const [afterConflict] = await findCatalogClaims(db, [movieId], []);
-    expect(afterConflict).toMatchObject({ title: 'Before', metadata: { refreshedAt: '2020-01-01T00:00:00.000Z' } });
+    expect(afterConflict).toMatchObject({
+      title: 'Before',
+      metadata: { refreshedAt: '2020-01-01T00:00:00.000Z' }
+    });
     expect(await refreshTmdbMovie(payload, { database: db, job }, fetcher)).toEqual({ kind: 'ok' });
     const [updated] = await findCatalogClaims(db, [movieId], []);
     expect(updated).toMatchObject({
-      title: 'After', year: 2025, overview: 'Updated', classifications: ['Drama'],
-      metadata: { runtime: 120 }, editions: initial.editions
+      title: 'After',
+      year: 2025,
+      overview: 'Updated',
+      classifications: ['Drama'],
+      metadata: { runtime: 120 },
+      editions: initial.editions
     });
     expect(updated.references).toEqual(saved.entry.references);
-    expect(updated.format === 'movie' && updated.metadata.refreshedAt).not.toBe('2020-01-01T00:00:00.000Z');
+    expect(updated.format === 'movie' && updated.metadata.refreshedAt).not.toBe(
+      '2020-01-01T00:00:00.000Z'
+    );
     const library = await json<LibraryEntry[]>(await get('tracking', account));
-    expect(library.find((item) => item.entry.id === movieId)?.tracking).toEqual(saved.library?.tracking);
+    expect(library.find((item) => item.entry.id === movieId)?.tracking).toEqual(
+      saved.library?.tracking
+    );
     await db.delete(fetchJobs).where(eq(fetchJobs.id, job.id));
     await db.delete(user).where(eq(user.id, account.id));
   },
@@ -1831,32 +1934,53 @@ test.skipIf(!integration)(
   async () => {
     const account = await registerUser();
     const tmdbId = 1_600_000 + Math.floor(Math.random() * 100_000);
-    const saved = await save(account, entry('Join movie', 2025, [
-      { provider: 'tmdb', mediaType: 'movie', externalId: String(tmdbId) }
-    ]));
+    const saved = await save(
+      account,
+      entry('Join movie', 2025, [
+        { provider: 'tmdb', mediaType: 'movie', externalId: String(tmdbId) }
+      ])
+    );
     const movieId = saved.entry.id;
     const token = crypto.randomUUID();
-    const [job] = await db.insert(fetchJobs).values({
-      dedupeKey: `tmdb:movie-refresh:${movieId}`, provider: 'tmdb', endpoint: 'movie-detail',
-      kind: 'tmdb.movie_refresh', subjectId: movieId, parentId: movieId,
-      payload: { movieId, tmdbMovieId: tmdbId }, status: 'running', leaseToken: token,
-      leasedUntil: new Date(Date.now() + 60_000)
-    }).returning();
+    const [job] = await db
+      .insert(fetchJobs)
+      .values({
+        dedupeKey: `tmdb:movie-refresh:${movieId}`,
+        provider: 'tmdb',
+        endpoint: 'movie-detail',
+        kind: 'tmdb.movie_refresh',
+        subjectId: movieId,
+        parentId: movieId,
+        payload: { movieId, tmdbMovieId: tmdbId },
+        status: 'running',
+        leaseToken: token,
+        leasedUntil: new Date(Date.now() + 60_000)
+      })
+      .returning();
     const headers = { cookie: account.cookie, origin, 'X-MML-User': account.id };
     const path = `${origin}/api/catalog/movie/${movieId}/refresh`;
     expect((await fetch(`${path}?jobId=invalid`, { headers })).status).toBe(400);
-    expect((await fetch(`${origin}/api/catalog/movie/not-a-uuid/refresh`, { method: 'POST', headers })).status).toBe(404);
-    const responses = await Promise.all(Array.from({ length: 2 }, () => fetch(path, { method: 'POST', headers })));
+    expect(
+      (await fetch(`${origin}/api/catalog/movie/not-a-uuid/refresh`, { method: 'POST', headers }))
+        .status
+    ).toBe(404);
+    const responses = await Promise.all(
+      Array.from({ length: 2 }, () => fetch(path, { method: 'POST', headers }))
+    );
     for (const response of responses)
       expect(await json(response)).toEqual({ jobId: job.id, status: 'running' });
     const [current] = await db.select().from(fetchJobs).where(eq(fetchJobs.id, job.id));
     expect(current.generation).toBe(job.generation);
     expect(current.leaseToken).toBe(token);
-    expect(await json(await fetch(`${path}?jobId=${job.id}`, { headers })))
-      .toEqual({ jobId: job.id, status: 'running' });
+    expect(await json(await fetch(`${path}?jobId=${job.id}`, { headers }))).toEqual({
+      jobId: job.id,
+      status: 'running'
+    });
     await db.delete(fetchJobs).where(eq(fetchJobs.id, job.id));
-    expect(await json(await fetch(`${path}?jobId=${job.id}`, { headers })))
-      .toEqual({ jobId: job.id, status: 'completed' });
+    expect(await json(await fetch(`${path}?jobId=${job.id}`, { headers }))).toEqual({
+      jobId: job.id,
+      status: 'completed'
+    });
     await db.delete(user).where(eq(user.id, account.id));
   },
   20000
@@ -1868,28 +1992,45 @@ test.skipIf(!integration)(
     const account = await registerUser();
     const base = 1_200_000 + Math.floor(Math.random() * 100_000);
     const imported = await db.transaction((tx) =>
-      importTmdbTvSeries(tx, tvSeriesDetail.parse({ id: base, name: 'Join test', seasons: [] }),
-        '2020-01-01T00:00:00.000Z', false)
+      importTmdbTvSeries(
+        tx,
+        tvSeriesDetail.parse({ id: base, name: 'Join test', seasons: [] }),
+        '2020-01-01T00:00:00.000Z',
+        false
+      )
     );
     if ('status' in imported) throw new Error(imported.message);
     const seriesId = imported.entry.id;
     const token = crypto.randomUUID();
-    const [job] = await db.insert(fetchJobs).values({
-      dedupeKey: `tmdb:tv-refresh:${seriesId}`, provider: 'tmdb', endpoint: 'tv-detail',
-      kind: 'tmdb.tv_refresh', subjectId: seriesId, parentId: seriesId,
-      payload: { seriesId, tmdbSeriesId: base }, status: 'running', leaseToken: token,
-      leasedUntil: new Date(Date.now() + 60_000)
-    }).returning();
+    const [job] = await db
+      .insert(fetchJobs)
+      .values({
+        dedupeKey: `tmdb:tv-refresh:${seriesId}`,
+        provider: 'tmdb',
+        endpoint: 'tv-detail',
+        kind: 'tmdb.tv_refresh',
+        subjectId: seriesId,
+        parentId: seriesId,
+        payload: { seriesId, tmdbSeriesId: base },
+        status: 'running',
+        leaseToken: token,
+        leasedUntil: new Date(Date.now() + 60_000)
+      })
+      .returning();
     const headers = { cookie: account.cookie, origin, 'X-MML-User': account.id };
     const path = `${origin}/api/catalog/tv/${seriesId}/refresh`;
-    const responses = await Promise.all(Array.from({ length: 2 }, () => fetch(path, { method: 'POST', headers })));
+    const responses = await Promise.all(
+      Array.from({ length: 2 }, () => fetch(path, { method: 'POST', headers }))
+    );
     for (const response of responses)
       expect(await json(response)).toEqual({ jobId: job.id, status: 'running' });
     const [current] = await db.select().from(fetchJobs).where(eq(fetchJobs.id, job.id));
     expect(current.generation).toBe(job.generation);
     expect(current.leaseToken).toBe(token);
-    expect(await json(await fetch(`${path}?jobId=${job.id}`, { headers })))
-      .toEqual({ jobId: job.id, status: 'running' });
+    expect(await json(await fetch(`${path}?jobId=${job.id}`, { headers }))).toEqual({
+      jobId: job.id,
+      status: 'running'
+    });
     await db.delete(fetchJobs).where(eq(fetchJobs.id, job.id));
     await db.delete(user).where(eq(user.id, account.id));
   },

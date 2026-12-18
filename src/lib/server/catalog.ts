@@ -326,7 +326,11 @@ export async function refreshTmdbMovieInDb(
 ) {
   await lockCatalogClaims(tx, [movieId], candidate.references);
   const claims = await findCatalogClaims(tx, [movieId], candidate.references);
-  const match = reconcileCatalogIdentity({ id: movieId, references: candidate.references }, claims, (claim) => claim);
+  const match = reconcileCatalogIdentity(
+    { id: movieId, references: candidate.references },
+    claims,
+    (claim) => claim
+  );
   if (match.kind !== 'reuse' || match.entry.id !== movieId || match.entry.format !== 'movie')
     return identityConflict;
   const entry = catalogEntrySchema.parse({

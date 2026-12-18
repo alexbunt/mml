@@ -16,15 +16,19 @@ export const POST: RequestHandler = async ({ params }) => {
   const entry = row as CatalogEntry | undefined;
   if (!entry || entry.format !== 'movie')
     return Response.json({ message: 'Movie not found.' }, { status: 404 });
-  const ref = entry.references.find((item) => item.provider === 'tmdb' && item.mediaType === 'movie');
+  const ref = entry.references.find(
+    (item) => item.provider === 'tmdb' && item.mediaType === 'movie'
+  );
   const externalId = Number(ref?.externalId);
   if (!Number.isInteger(externalId) || externalId <= 0)
     return Response.json({ message: 'Movie is not linked to TMDB.' }, { status: 400 });
 
   return enqueueTmdbRefresh({
     dedupeKey: `tmdb:movie-refresh:${movieId}`,
-    endpoint: 'movie-detail', kind: TMDB_MOVIE_REFRESH_KIND,
-    subjectId: movieId, label: entry.title,
+    endpoint: 'movie-detail',
+    kind: TMDB_MOVIE_REFRESH_KIND,
+    subjectId: movieId,
+    label: entry.title,
     payload: { movieId, tmdbMovieId: externalId }
   });
 };

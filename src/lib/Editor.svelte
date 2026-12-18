@@ -1104,7 +1104,8 @@
               try {
                 if (refreshTarget) await library.refreshMedia(refreshTarget, true);
               } catch (error) {
-                refreshError = error instanceof Error ? error.message : 'Could not refresh from TMDB.';
+                refreshError =
+                  error instanceof Error ? error.message : 'Could not refresh from TMDB.';
               } finally {
                 refreshingCatalog = false;
               }

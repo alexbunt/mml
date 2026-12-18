@@ -46,9 +46,24 @@ describe('Movie refresh', () => {
     const now = Date.parse('2026-12-18T00:00:00Z');
     expect(isMediaRefreshStale(movie, now)).toBe(true);
     expect(isMediaRefreshStale(entry, now)).toBe(false);
-    expect(isMediaRefreshStale({ ...movie, references: [{ provider: 'tmdb', mediaType: 'movie', externalId: 'invalid' }] }, now)).toBe(false);
-    expect(isMediaRefreshStale({ ...movie, metadata: { runtime: 100, refreshedAt: '2026-12-11T00:00:01Z' } }, now)).toBe(false);
-    expect(isMediaRefreshStale({ ...movie, metadata: { runtime: 100, refreshedAt: '2026-12-11T00:00:00Z' } }, now)).toBe(true);
+    expect(
+      isMediaRefreshStale(
+        { ...movie, references: [{ provider: 'tmdb', mediaType: 'movie', externalId: 'invalid' }] },
+        now
+      )
+    ).toBe(false);
+    expect(
+      isMediaRefreshStale(
+        { ...movie, metadata: { runtime: 100, refreshedAt: '2026-12-11T00:00:01Z' } },
+        now
+      )
+    ).toBe(false);
+    expect(
+      isMediaRefreshStale(
+        { ...movie, metadata: { runtime: 100, refreshedAt: '2026-12-11T00:00:00Z' } },
+        now
+      )
+    ).toBe(true);
   });
 
   it('refreshes in the background, joins manual requests and reloads confirmed data', async () => {
@@ -57,7 +72,8 @@ describe('Movie refresh', () => {
     const tracked = trackEntry(movie, 1024);
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
-      if (path === `/api/catalog/movie/${movie.id}/refresh` && init?.method === 'POST') return Response.json({ jobId: 'job-1', status: 'queued' });
+      if (path === `/api/catalog/movie/${movie.id}/refresh` && init?.method === 'POST')
+        return Response.json({ jobId: 'job-1', status: 'queued' });
       if (path.includes('/refresh?')) {
         updated = true;
         return Response.json({ status: 'completed' });
@@ -71,7 +87,11 @@ describe('Movie refresh', () => {
     const library = new Library('user-a');
     await library.refresh();
     const joined = library.refreshMedia(movie, true);
-    expect(fetchMock.mock.calls.filter(([path, init]) => String(path).includes('/refresh') && init?.method === 'POST')).toHaveLength(1);
+    expect(
+      fetchMock.mock.calls.filter(
+        ([path, init]) => String(path).includes('/refresh') && init?.method === 'POST'
+      )
+    ).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1000);
     await joined;
     expect(library.catalog[0]?.title).toBe('Updated movie');
@@ -84,12 +104,30 @@ describe('TV refresh staleness', () => {
     const now = Date.parse('2026-12-18T00:00:00Z');
     expect(isMediaRefreshStale(series, now)).toBe(true);
     expect(isMediaRefreshStale({ ...series, references: [] }, now)).toBe(false);
-    const recent = { ...series, metadata: { seriesStatus: 'ongoing' as const, refreshedAt: '2026-12-17T00:00:01Z' } };
+    const recent = {
+      ...series,
+      metadata: { seriesStatus: 'ongoing' as const, refreshedAt: '2026-12-17T00:00:01Z' }
+    };
     expect(isMediaRefreshStale(recent, now)).toBe(false);
-    expect(isMediaRefreshStale({ ...recent, metadata: { ...recent.metadata, refreshedAt: '2026-12-17T00:00:00Z' } }, now)).toBe(true);
+    expect(
+      isMediaRefreshStale(
+        { ...recent, metadata: { ...recent.metadata, refreshedAt: '2026-12-17T00:00:00Z' } },
+        now
+      )
+    ).toBe(true);
     for (const status of ['ended', 'canceled'] as const) {
-      expect(isMediaRefreshStale({ ...recent, metadata: { seriesStatus: status, refreshedAt: '2026-12-11T00:00:01Z' } }, now)).toBe(false);
-      expect(isMediaRefreshStale({ ...recent, metadata: { seriesStatus: status, refreshedAt: '2026-12-11T00:00:00Z' } }, now)).toBe(true);
+      expect(
+        isMediaRefreshStale(
+          { ...recent, metadata: { seriesStatus: status, refreshedAt: '2026-12-11T00:00:01Z' } },
+          now
+        )
+      ).toBe(false);
+      expect(
+        isMediaRefreshStale(
+          { ...recent, metadata: { seriesStatus: status, refreshedAt: '2026-12-11T00:00:00Z' } },
+          now
+        )
+      ).toBe(true);
     }
   });
 });
@@ -101,21 +139,33 @@ describe('TV refresh', () => {
     const tracked = trackEntry(series, 1024);
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
-      if (path.includes('/refresh') && init?.method === 'POST') return Response.json({ jobId: 'job-1', status: 'queued' });
+      if (path.includes('/refresh') && init?.method === 'POST')
+        return Response.json({ jobId: 'job-1', status: 'queued' });
       if (path.includes('/refresh?')) {
         updated = true;
         return Response.json({ jobId: 'job-1', status: 'completed' });
       }
-      if (path === '/api/catalog') return Response.json([{ ...series, title: updated ? 'Updated series' : series.title }]);
-      if (path === '/api/tracking') return Response.json([{ ...tracked, entry: { ...series, title: updated ? 'Updated series' : series.title } }]);
+      if (path === '/api/catalog')
+        return Response.json([{ ...series, title: updated ? 'Updated series' : series.title }]);
+      if (path === '/api/tracking')
+        return Response.json([
+          { ...tracked, entry: { ...series, title: updated ? 'Updated series' : series.title } }
+        ]);
       return Response.json([]);
     });
     vi.stubGlobal('fetch', fetchMock);
     const library = new Library('user-a');
     await library.refresh();
     const joined = library.refreshMedia(series, true);
-    expect(fetchMock.mock.calls.filter(([path, init]) => String(path).includes('/refresh') && init?.method === 'POST')).toHaveLength(1);
-    expect(fetchMock).toHaveBeenCalledWith(`/api/catalog/tv/${series.id}/refresh`, expect.objectContaining({ method: 'POST' }));
+    expect(
+      fetchMock.mock.calls.filter(
+        ([path, init]) => String(path).includes('/refresh') && init?.method === 'POST'
+      )
+    ).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      `/api/catalog/tv/${series.id}/refresh`,
+      expect.objectContaining({ method: 'POST' })
+    );
     await vi.advanceTimersByTimeAsync(1000);
     await joined;
     expect(library.catalog[0]?.title).toBe('Updated series');
@@ -124,11 +174,15 @@ describe('TV refresh', () => {
 
   it('retains confirmed data when a refresh job fails', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (init?.method === 'POST') return Response.json({ jobId: 'job-1', status: 'running' });
-      if (String(input).includes('/refresh?')) return Response.json({ jobId: 'job-1', status: 'failed', message: 'TMDB unavailable' });
-      return Response.json([]);
-    }));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === 'POST') return Response.json({ jobId: 'job-1', status: 'running' });
+        if (String(input).includes('/refresh?'))
+          return Response.json({ jobId: 'job-1', status: 'failed', message: 'TMDB unavailable' });
+        return Response.json([]);
+      })
+    );
     const library = new Library('user-a');
     library.catalog = [series];
     const refresh = library.refreshMedia(series, true);

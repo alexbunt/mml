@@ -18,12 +18,15 @@ export const POST: RequestHandler = async ({ params }) => {
   if (!entry || entry.format !== 'series')
     return Response.json({ message: 'Series not found.' }, { status: 404 });
   const externalId = tmdbSeriesId(entry);
-  if (!externalId) return Response.json({ message: 'Series is not linked to TMDB.' }, { status: 400 });
+  if (!externalId)
+    return Response.json({ message: 'Series is not linked to TMDB.' }, { status: 400 });
 
   return enqueueTmdbRefresh({
     dedupeKey: `tmdb:tv-refresh:${seriesId}`,
-    endpoint: 'tv-detail', kind: TMDB_TV_REFRESH_KIND,
-    subjectId: seriesId, label: entry.title,
+    endpoint: 'tv-detail',
+    kind: TMDB_TV_REFRESH_KIND,
+    subjectId: seriesId,
+    label: entry.title,
     payload: { seriesId, tmdbSeriesId: externalId }
   });
 };
