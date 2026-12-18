@@ -212,7 +212,7 @@
   let originalProgress = $state(0);
   let autoProgress = $state(false);
 
-  let seriesTab = $state<'seasons' | 'details'>('seasons');
+  let seriesTab = $state<'details' | 'seasons'>('details');
   let canonicalSeries = $derived.by((): SeriesEntry | undefined => {
     if (!item || item.entry.format !== 'series') return undefined;
     const canonicalId = library.canonicalIdOf(item.entry.id);
@@ -914,22 +914,22 @@
           <button
             type="button"
             role="tab"
-            class={{ active: seriesTab === 'seasons' }}
-            aria-selected={seriesTab === 'seasons'}
-            disabled={busy}
-            onclick={() => (seriesTab = 'seasons')}
-          >
-            Seasons ({seriesSeasonCount})
-          </button>
-          <button
-            type="button"
-            role="tab"
             class={{ active: seriesTab === 'details' }}
             aria-selected={seriesTab === 'details'}
             disabled={busy}
             onclick={() => (seriesTab = 'details')}
           >
             Details
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class={{ active: seriesTab === 'seasons' }}
+            aria-selected={seriesTab === 'seasons'}
+            disabled={busy}
+            onclick={() => (seriesTab = 'seasons')}
+          >
+            Seasons ({seriesSeasonCount})
           </button>
         </div>
       {/if}

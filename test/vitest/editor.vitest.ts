@@ -762,7 +762,8 @@ describe('Editor.svelte', () => {
       close: vi.fn()
     });
 
-    // Add Season 2
+    // Switch to Seasons tab and add Season 2
+    await fireEvent.click(screen.getByRole('tab', { name: 'Seasons (1)' }));
     await fireEvent.input(screen.getByLabelText('Season title'), {
       target: { value: 'Season Two' }
     });
@@ -894,6 +895,7 @@ describe('Editor.svelte', () => {
       });
 
     render(Editor, { library, initial: trackEntry(series, 1024), close: vi.fn() });
+    await fireEvent.click(screen.getByRole('tab', { name: 'Seasons (2)' }));
 
     // Seasons appear in canonical season-number order (Season 1 before Season 2).
     const seasonButtons = screen.getAllByRole('button', { name: /^Season [12]/ });
@@ -978,7 +980,8 @@ describe('Editor.svelte', () => {
 
     render(Editor, { library, initial: trackEntry(series, 1024), close: vi.fn() });
 
-    // Expand Season 1 and open Episode 1 in the full editor.
+    // Switch to Seasons tab, expand Season 1, and open Episode 1 in the full editor.
+    await fireEvent.click(screen.getByRole('tab', { name: 'Seasons (1)' }));
     await fireEvent.click(screen.getByRole('button', { name: /^Season 1/ }));
     await fireEvent.click(screen.getByRole('button', { name: /E1: Good News About Hell/ }));
 
@@ -1101,6 +1104,7 @@ describe('Editor.svelte', () => {
     );
 
     render(Editor, { library, initial: trackEntry(series, 1024), close: vi.fn() });
+    await fireEvent.click(screen.getByRole('tab', { name: 'Seasons (2)' }));
 
     // Expanding manual season on a TMDB series does NOT hit TMDB.
     await fireEvent.click(screen.getByRole('button', { name: /^Manual Season/ }));

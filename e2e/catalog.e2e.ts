@@ -175,6 +175,7 @@ test('groups tracked episodes and chapters once without tracking their parents',
   await expect(tv).toHaveCount(1);
   await tv.click();
   const editor = page.getByRole('dialog', { name: 'Edit TV series' });
+  await editor.getByRole('tab', { name: /^Seasons/ }).click();
   await editor.getByRole('button', { name: new RegExp(`^${season.title}`) }).click();
   const watched = editor.getByRole('checkbox', { name: `Mark ${episode.title} watched` });
   await expect(watched).not.toBeChecked();

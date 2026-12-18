@@ -675,6 +675,7 @@ describe('Dashboard.svelte', () => {
     expect(screen.getByRole('dialog', { name: 'Edit TV series' })).toBeTruthy();
 
     // Expanding unloaded Season 2 lazily fetches and renders S2E1.
+    await fireEvent.click(await screen.findByRole('tab', { name: 'Seasons (2)' }));
     await fireEvent.click(await screen.findByRole('button', { name: /^Season 2/ }));
     expect(await screen.findByText(/Hello, Ms\. Cobel/)).toBeTruthy();
 
