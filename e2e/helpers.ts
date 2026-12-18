@@ -166,7 +166,10 @@ export async function addManualMovie(page: Page, input: ManualMovieInput, track 
   if (priority !== undefined) await editor.getByLabel('Priority').selectOption(priority);
   if (progress !== undefined) await editor.getByLabel('Progress (min)').fill(String(progress));
   if (rating !== undefined) {
-    await editor.getByLabel('Rating').selectOption({ label: `${rating} / 10` });
+    const stars = rating / 2;
+    await editor
+      .getByRole('radio', { name: `${stars} ${stars === 1 ? 'star' : 'stars'}` })
+      .click();
   }
   if (favourite) await editor.getByRole('button', { name: 'Favourite' }).click();
   if (tags?.length) await editor.getByLabel('Tags').fill(tags.join(', '));

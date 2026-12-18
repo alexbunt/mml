@@ -700,8 +700,8 @@ describe('Editor.svelte', () => {
     const resultBtn = await screen.findByRole('button', { name: 'Severance 2022 TV' });
     await fireEvent.click(resultBtn);
 
-    expect(await screen.findByRole('heading', { name: 'Severance 2022' })).toBeTruthy();
-    expect(screen.getByText(/TV series · Ongoing · 2 seasons/)).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Severance' })).toBeTruthy();
+    expect(screen.getByText(/TV series · 2022 · Ongoing · 2 seasons/)).toBeTruthy();
     expect(request).toHaveBeenNthCalledWith(1, 'search?q=Severance&format=tv');
     expect(request).toHaveBeenNthCalledWith(2, 'search/95396?format=tv');
 
@@ -980,8 +980,14 @@ describe('Editor.svelte', () => {
 
     render(Editor, { library, initial: trackEntry(series, 1024), close: vi.fn() });
 
+    // Series modal shows year in the metadata line (not the title) and keeps Favourite visible across tabs.
+    expect(screen.getByRole('heading', { name: 'Severance' })).toBeTruthy();
+    expect(screen.getByText('TV series · 2022 · Ongoing')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Favourite' })).toBeTruthy();
+
     // Switch to Seasons tab, expand Season 1, and open Episode 1 in the full editor.
     await fireEvent.click(screen.getByRole('tab', { name: 'Seasons (1)' }));
+    expect(screen.getByRole('button', { name: 'Favourite' })).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: /^Season 1/ }));
     await fireEvent.click(screen.getByRole('button', { name: /E1: Good News About Hell/ }));
 
@@ -996,11 +1002,12 @@ describe('Editor.svelte', () => {
     );
     expect(saveEntryTracking).not.toHaveBeenCalled();
 
-    // Fix progress, set status queued, rating, priority, favourite, tags, notes, and add + edit history.
+    // Fix progress, set status queued, rating (4.5 stars = 9), priority, favourite, tags, notes, and add + edit history.
     await fireEvent.input(screen.getByLabelText('Progress (min)'), { target: { value: '30' } });
     await fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'queued' } });
     await fireEvent.change(screen.getByLabelText('Priority'), { target: { value: 'high' } });
-    await fireEvent.change(screen.getByLabelText('Rating'), { target: { value: '9.5' } });
+    await fireEvent.click(screen.getByRole('radio', { name: '4.5 stars' }));
+    expect(screen.getByText('4.5 / 5')).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'Favourite' }));
     await fireEvent.input(screen.getByLabelText('Tags'), { target: { value: 'pilot, thriller' } });
     await fireEvent.input(screen.getByLabelText('Private notes'), {
@@ -1016,7 +1023,7 @@ describe('Editor.svelte', () => {
     expect(saveEntryTracking.mock.calls[0][1]).toMatchObject({
       status: 'queued',
       priority: 'high',
-      rating: 9.5,
+      rating: 9,
       favourite: true,
       tags: ['pilot', 'thriller'],
       notes: 'Great opening scene',
@@ -1029,7 +1036,10 @@ describe('Editor.svelte', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Edit Season 1' }));
     expect(screen.getByRole('heading', { name: 'Edit season' })).toBeTruthy();
 
-    await fireEvent.change(screen.getByLabelText('Rating'), { target: { value: '9' } });
+    await fireEvent.click(screen.getByRole('radio', { name: '3.5 stars' }));
+    await fireEvent.click(screen.getByRole('radio', { name: '3.5 stars' }));
+    expect(screen.getByText('Unrated')).toBeTruthy();
+    await fireEvent.click(screen.getByRole('radio', { name: '4.5 stars' }));
     await fireEvent.input(screen.getByLabelText('Private notes'), {
       target: { value: 'Best season' }
     });

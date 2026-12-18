@@ -53,7 +53,7 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     await page.locator('section.cards button.card', { hasText: 'Online Base' }).click();
     const editDialog = page.getByRole('dialog', { name: 'Edit movie' });
     await expect(editDialog).toBeVisible();
-    await editDialog.getByLabel('Rating').selectOption({ label: '9 / 10' });
+    await editDialog.getByRole('radio', { name: '4.5 stars' }).click();
     await editDialog.getByLabel('Private notes').fill('Edited while offline');
     await editDialog.getByRole('button', { name: 'Save changes' }).click();
     await expect(editDialog).toBeHidden();
@@ -124,7 +124,7 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
       await expect(syncedBase).toBeVisible();
       await syncedBase.click();
       await expect(secondDialog.getByLabel('Private notes')).toHaveValue('Edited while offline');
-      await expect(secondDialog.getByLabel('Rating')).toHaveValue('9');
+      await expect(secondDialog.getByRole('radio', { name: '4.5 stars' })).toBeChecked();
     } finally {
       await secondContext.close();
     }
@@ -154,13 +154,13 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
 
       // Device A syncs newer changes while Device B still has the original notes.
       for (const [title, notes, rating] of [
-        ['Conflict Keep Local', 'Server edit A1', '8 / 10'],
-        ['Conflict Use Server', 'Server edit A2', '9 / 10']
+        ['Conflict Keep Local', 'Server edit A1', '4 stars'],
+        ['Conflict Use Server', 'Server edit A2', '4.5 stars']
       ] as const) {
         await pageA.locator('section.cards button.card', { hasText: title }).click();
         const dialogA = pageA.getByRole('dialog', { name: 'Edit movie' });
         await dialogA.getByLabel('Private notes').fill(notes);
-        await dialogA.getByLabel('Rating').selectOption({ label: rating });
+        await dialogA.getByRole('radio', { name: rating }).click();
         await dialogA.getByRole('button', { name: 'Save changes' }).click();
         await expect(dialogA).toBeHidden();
       }
@@ -171,13 +171,13 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
       await expect(pageB.locator('header').getByText('Offline')).toBeVisible();
 
       for (const [title, notes, rating] of [
-        ['Conflict Keep Local', 'Local edit B1', '6 / 10'],
-        ['Conflict Use Server', 'Local edit B2', '5 / 10']
+        ['Conflict Keep Local', 'Local edit B1', '3 stars'],
+        ['Conflict Use Server', 'Local edit B2', '2.5 stars']
       ] as const) {
         await pageB.locator('section.cards button.card', { hasText: title }).click();
         const dialogB = pageB.getByRole('dialog', { name: 'Edit movie' });
         await dialogB.getByLabel('Private notes').fill(notes);
-        await dialogB.getByLabel('Rating').selectOption({ label: rating });
+        await dialogB.getByRole('radio', { name: rating }).click();
         await dialogB.getByRole('button', { name: 'Save changes' }).click();
         await expect(dialogB).toBeHidden();
       }
@@ -212,13 +212,13 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
       await pageA.locator('section.cards button.card', { hasText: 'Conflict Keep Local' }).click();
       const dialogA = pageA.getByRole('dialog', { name: 'Edit movie' });
       await expect(dialogA.getByLabel('Private notes')).toHaveValue('Local edit B1');
-      await expect(dialogA.getByLabel('Rating')).toHaveValue('6');
+      await expect(dialogA.getByRole('radio', { name: '3 stars' })).toBeChecked();
       await dialogA.getByRole('button', { name: 'Close' }).click();
       await expect(dialogA).toBeHidden();
 
       await pageA.locator('section.cards button.card', { hasText: 'Conflict Use Server' }).click();
       await expect(dialogA.getByLabel('Private notes')).toHaveValue('Server edit A2');
-      await expect(dialogA.getByLabel('Rating')).toHaveValue('9');
+      await expect(dialogA.getByRole('radio', { name: '4.5 stars' })).toBeChecked();
     } finally {
       await contextB.close();
     }
@@ -606,7 +606,7 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
         await pageC.locator('section.cards button.card', { hasText: 'Perfect Blue' }).click();
         const dialogC = pageC.getByRole('dialog', { name: 'Edit movie' });
         await expect(dialogC.getByLabel('Progress (min)')).toHaveValue('35');
-        await expect(dialogC.getByLabel('Rating')).toHaveValue('9.5');
+        await expect(dialogC.getByText('4.75 / 5')).toBeVisible();
         await expect(dialogC.getByLabel('Tags')).toHaveValue('anime');
         await expect(dialogC.getByLabel('Private notes')).toHaveValue('edit A');
         await expect(dialogC.getByText('Viewing history (1)')).toBeVisible();
@@ -647,7 +647,7 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     const editDialog = page.getByRole('dialog', { name: 'Edit movie' });
     await editDialog.getByLabel('Status').selectOption('in-progress');
     await editDialog.getByLabel('Progress (min)').fill('45');
-    await editDialog.getByLabel('Rating').selectOption({ label: '8.5 / 10' });
+    await editDialog.getByRole('radio', { name: '4.5 stars' }).click();
     await editDialog.getByRole('button', { name: 'Favourite' }).click();
     await editDialog.getByLabel('Tags').fill('neo-noir');
     await editDialog.getByRole('button', { name: 'Save changes' }).click();

@@ -5,6 +5,7 @@
     ArrowLeft,
     Heart,
     Search,
+    Star,
     X,
     Plus,
     Trash2,
@@ -211,6 +212,18 @@
   let historyOpen = $state(false);
   let originalProgress = $state(0);
   let autoProgress = $state(false);
+  let hoverRating = $state<number | null>(null);
+  let displayRating = $derived(hoverRating ?? item?.tracking.rating ?? null);
+
+  function starFill(star: number, rating: number | null): number {
+    if (rating === null) return 0;
+    return Math.max(0, Math.min(1, rating / 2 - (star - 1))) * 100;
+  }
+
+  function starLabel(score: number): string {
+    const stars = score / 2;
+    return `${stars} ${stars === 1 ? 'star' : 'stars'}`;
+  }
 
   let seriesTab = $state<'details' | 'seasons'>('details');
   let canonicalSeries = $derived.by((): SeriesEntry | undefined => {
@@ -603,8 +616,7 @@
     {#if data.poster}<img src={data.poster} alt="" width="92" />{/if}
     <div>
       <h3 tabindex="-1" {@attach focusHeading && focus}>
-        {data.title}
-        {data.year ?? ''}
+        {data.title}{#if data.format !== 'series' && data.year}{' '}{data.year}{/if}
       </h3>
       {#if data.format === 'movie' && data.metadata.runtime !== null}
         <p class="text-sm">{data.metadata.runtime} min</p>
@@ -612,6 +624,7 @@
         <p class="text-sm">
           {[
             'TV series',
+            data.year,
             data.metadata.seriesStatus && seriesStatusLabels[data.metadata.seriesStatus],
             previewSeasonCount !== null &&
               `${previewSeasonCount} ${previewSeasonCount === 1 ? 'season' : 'seasons'}`
@@ -671,7 +684,22 @@
 >
   <div class="between mb-6">
     <h2 id="editor-title">{item ? formatMeta[item.entry.format].heading : 'Add media'}</h2>
-    <button class="icon" aria-label="Close" disabled={busy} onclick={close}><X size={20} /></button>
+    <div class="header-actions">
+      {#if item && !confirmDelete}
+        <button
+          type="button"
+          class={['fav-badge', { loved: item.tracking.favourite }]}
+          disabled={busy}
+          aria-pressed={item.tracking.favourite}
+          onclick={() => {
+            if (item) item.tracking.favourite = !item.tracking.favourite;
+          }}
+        >
+          <Heart size={15} fill={item.tracking.favourite ? 'currentColor' : 'none'} />Favourite
+        </button>
+      {/if}
+      <button class="icon" aria-label="Close" disabled={busy} onclick={close}><X size={20} /></button>
+    </div>
   </div>
   {#if !item && !entry}
     <div class="format-toggle mb-3" role="group" aria-label="Search format">
@@ -989,46 +1017,105 @@
               />
             </label>
           {/if}
-          <label>
-            Rating<select bind:value={item.tracking.rating} disabled={busy}>
-              <option value={null}>Unrated</option>
-              {#each Array.from({ length: 19 }, (_, i) => 10 - i / 2) as score (score)}<option
-                  value={score}
+          <div class="rating-field">
+            <span class="field-label" id="rating-label">Rating</span>
+            <div class="rating-control">
+              <div
+                class="stars"
+                role="radiogroup"
+                tabindex="-1"
+                aria-labelledby="rating-label"
+                onmouseleave={() => (hoverRating = null)}
+              >
+                {#each [1, 2, 3, 4, 5] as star (star)}
+                  {@const fill = starFill(star, displayRating)}
+                  {@const halfScore = star * 2 - 1}
+                  {@const fullScore = star * 2}
+                  <span class="star-slot">
+                    <span class="star-empty" aria-hidden="true">
+                      <Star size={22} />
+                    </span>
+                    {#if fill > 0}
+                      <span
+                        class="star-fill"
+                        style:clip-path={`inset(0 ${100 - fill}% 0 0)`}
+                        aria-hidden="true"
+                      >
+                        <Star size={22} fill="currentColor" />
+                      </span>
+                    {/if}
+                    <button
+                      type="button"
+                      role="radio"
+                      class="star-half left"
+                      aria-label={starLabel(halfScore)}
+                      aria-checked={item.tracking.rating === halfScore}
+                      disabled={busy}
+                      onmouseenter={() => (hoverRating = halfScore)}
+                      onclick={() => {
+                        if (item) {
+                          item.tracking.rating =
+                            item.tracking.rating === halfScore ? null : halfScore;
+                        }
+                      }}
+                    ></button>
+                    <button
+                      type="button"
+                      role="radio"
+                      class="star-half right"
+                      aria-label={starLabel(fullScore)}
+                      aria-checked={item.tracking.rating === fullScore}
+                      disabled={busy}
+                      onmouseenter={() => (hoverRating = fullScore)}
+                      onclick={() => {
+                        if (item) {
+                          item.tracking.rating =
+                            item.tracking.rating === fullScore ? null : fullScore;
+                        }
+                      }}
+                    ></button>
+                  </span>
+                {/each}
+              </div>
+              <span class="rating-value">
+                {displayRating !== null ? `${displayRating / 2} / 5` : 'Unrated'}
+              </span>
+              {#if item.tracking.rating !== null}
+                <button
+                  type="button"
+                  class="rating-clear"
+                  aria-label="Clear rating"
+                  disabled={busy}
+                  onclick={() => {
+                    if (item) item.tracking.rating = null;
+                    hoverRating = null;
+                  }}
                 >
-                  {score} / 10
-                </option>{/each}
-            </select>
-          </label>
+                  <X size={14} />
+                </button>
+              {/if}
+            </div>
+          </div>
         </div>
-        <div class="between">
-          <button
-            type="button"
-            class="secondary"
-            class:loved={item.tracking.favourite}
-            disabled={busy}
-            aria-pressed={item.tracking.favourite}
-            onclick={() => {
-              if (item) item.tracking.favourite = !item.tracking.favourite;
-            }}
-          >
-            <Heart size={16} fill={item.tracking.favourite ? 'currentColor' : 'none'} />Favourite
-          </button>
-          {#if item.entry.format === 'movie' && item.tracking.status === 'completed' && originalStatus === 'completed'}<button
-              type="button"
-              class="link"
-              disabled={busy}
-              onclick={() => setStatus('in-progress')}
-            >
-              <RotateCcw size={15} />Rewatch
-            </button>{:else if item.entry.format === 'episode' && item.tracking.status === 'completed'}<button
-              type="button"
-              class="link"
-              disabled={busy}
-              onclick={appendViewing}
-            >
-              <RotateCcw size={15} />Watch again
-            </button>{/if}
-        </div>
+        {#if (item.entry.format === 'movie' && item.tracking.status === 'completed' && originalStatus === 'completed') || (item.entry.format === 'episode' && item.tracking.status === 'completed')}
+          <div class="between">
+            {#if item.entry.format === 'movie' && item.tracking.status === 'completed' && originalStatus === 'completed'}<button
+                type="button"
+                class="link"
+                disabled={busy}
+                onclick={() => setStatus('in-progress')}
+              >
+                <RotateCcw size={15} />Rewatch
+              </button>{:else}<button
+                type="button"
+                class="link"
+                disabled={busy}
+                onclick={appendViewing}
+              >
+                <RotateCcw size={15} />Watch again
+              </button>{/if}
+          </div>
+        {/if}
         {#if item.tracking.history.length}
           <details bind:open={historyOpen}>
             <summary>Viewing history ({item.tracking.history.length})</summary>
@@ -1173,6 +1260,102 @@
     flex-wrap: wrap;
     justify-content: flex-end;
     gap: 8px;
+  }
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .fav-badge {
+    padding: 5px 12px;
+    border-radius: 999px;
+    font-size: 0.8rem;
+    background: var(--surface);
+    color: var(--muted);
+    gap: 6px;
+  }
+  .fav-badge:hover {
+    background: #45475a;
+    color: var(--text);
+  }
+  .fav-badge.loved {
+    color: var(--red);
+    background: color-mix(in srgb, var(--red) 15%, var(--surface));
+  }
+  .rating-field {
+    display: grid;
+    gap: 7px;
+    min-width: 0;
+  }
+  .field-label {
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .rating-control {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-height: 40px;
+  }
+  .stars {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .star-slot {
+    position: relative;
+    width: 24px;
+    height: 24px;
+    flex-shrink: 0;
+  }
+  .star-empty,
+  .star-fill {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+  .star-empty {
+    color: #45475a;
+  }
+  .star-fill {
+    color: #f9e2af;
+  }
+  .star-half {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 50%;
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+  .star-half.left {
+    left: 0;
+    border-radius: 4px 0 0 4px;
+  }
+  .star-half.right {
+    right: 0;
+    border-radius: 0 4px 4px 0;
+  }
+  .rating-value {
+    font-size: 0.8rem;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .rating-clear {
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border-radius: 999px;
+    color: var(--muted);
+  }
+  .rating-clear:hover {
+    background: var(--surface);
+    color: var(--text);
   }
   .loved {
     color: var(--red);
