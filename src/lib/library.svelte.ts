@@ -469,6 +469,51 @@ export class Library {
     void this.sync();
   }
 
+  async importTmdbSeries(tmdbId: number, track: boolean) {
+    const res = await this.request('catalog/tv', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': crypto.randomUUID()
+      },
+      body: JSON.stringify({ tmdbId, track })
+    });
+    const data = (await res.json().catch(() => null)) as
+      | {
+          entry: CatalogEntry;
+          seasons: CatalogEntry[];
+          library: LibraryEntry | null;
+        }
+      | { message?: string }
+      | null;
+    if (!res.ok) {
+      throw new Error(
+        data && 'message' in data && typeof data.message === 'string'
+          ? data.message
+          : 'Could not import TV series.'
+      );
+    }
+    if (!data || !('entry' in data) || !Array.isArray(data.seasons)) {
+      throw new Error('Could not import TV series.');
+    }
+    const entry = catalogEntrySchema.parse(data.entry);
+    const seasons = data.seasons.map((season) => catalogEntrySchema.parse(season));
+    await this.db.transaction('rw', this.entries, this.table, this.meta, async () => {
+      await this.entries.bulkPut([entry, ...seasons]);
+      if (data.library) {
+        const existing = await this.table.get(entry.id);
+        if (!existing?.pending && !existing?.collect) {
+          await this.table.put({ entryId: entry.id, tracking: data.library.tracking });
+        }
+      }
+      await this.meta.delete('catalogETag');
+      if (track) await this.meta.delete('trackingETag');
+    });
+    this.catalogETag = '';
+    if (track) this.trackingETag = '';
+    return { entry, seasons, library: data.library };
+  }
+
   async add(input: CatalogEntry, track: boolean) {
     input = catalogEntrySchema.parse(input);
     if (isPart(input) && (input.id === input.metadata.parentId || input.id === volumeId(input)))

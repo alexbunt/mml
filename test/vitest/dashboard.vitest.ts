@@ -525,7 +525,7 @@ describe('Dashboard.svelte', () => {
 
     render(Dashboard, { session, user: session.user! });
     await screen.findByRole('heading', { name: 'Start your library' });
-    await fireEvent.click(screen.getByRole('button', { name: 'Add movie' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Add manually' }));
     await fireEvent.input(screen.getByRole('textbox', { name: 'Title' }), {
       target: { value: 'Uncollected movie' }
@@ -551,6 +551,44 @@ describe('Dashboard.svelte', () => {
       expect(screen.queryByText('1 pending')).toBeNull();
       expect(screen.queryByRole('alert')).toBeNull();
     });
+  });
+
+  it('displays TV series alongside movies in the Library and opens the TV series editor', async () => {
+    const movie = makeLibraryEntry({ title: 'Dune', year: 2021 });
+    const tvSeries: CatalogEntry = {
+      id: crypto.randomUUID(),
+      format: 'series',
+      title: 'Severance',
+      year: 2022,
+      poster: null,
+      overview: 'Office mystery',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv', externalId: '95396' }],
+      metadata: { seriesStatus: 'ongoing' }
+    };
+    const season1: CatalogEntry = {
+      id: await partId(tvSeries.id, 'season', 1),
+      format: 'season',
+      title: 'Season 1',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-season', externalId: '2001' }],
+      metadata: { parentId: tvSeries.id, number: 1, airDate: '2022-02-18', episodeCount: 9 }
+    };
+    const tvItem = trackEntry(tvSeries, 2048);
+
+    renderDashboard([movie, tvItem], undefined, () => [movie.entry, tvSeries, season1]);
+
+    const duneCard = await screen.findByRole('button', { name: /Dune/ });
+    const tvCard = screen.getByRole('button', { name: /Severance.*TV/ });
+    expect(duneCard).toBeTruthy();
+    expect(tvCard).toBeTruthy();
+
+    await fireEvent.click(tvCard);
+    expect(screen.getByRole('dialog', { name: 'Edit TV series' })).toBeTruthy();
+    expect(await screen.findByText('Seasons (1)')).toBeTruthy();
   });
 
   it('hides account data when administrator requests return invalid data or reject access', async () => {

@@ -20,6 +20,7 @@
     Download,
     LogOut,
     Film,
+    Tv,
     Play,
     SlidersHorizontal
   } from '@lucide/svelte';
@@ -108,6 +109,15 @@
     return rows;
   });
   const groups = $derived(library.group(filtered));
+  const seriesWithNonTvParts = $derived.by(() => {
+    const ids = new Set<string>();
+    for (const entry of library.catalog) {
+      if (entry.format === 'volume' || entry.format === 'chapter' || entry.format === 'issue') {
+        ids.add(entry.metadata.parentId);
+      }
+    }
+    return ids;
+  });
 
   function reset() {
     query = priority = status = tag = '';
@@ -211,6 +221,9 @@
 {#snippet poster(entry: CatalogEntry)}
   <div class="poster">
     {#if entry.poster}<img src={entry.poster} loading="lazy" alt="" />
+    {:else if entry.format === 'series'}
+      <Tv size={26} />
+      <strong>{entry.title}</strong>
     {:else}<Film size={26} />
       {#if entry.format === 'movie'}<strong>{entry.title}</strong>{/if}
     {/if}
@@ -221,9 +234,9 @@
   <div class="grow min-w-0">
     <h3 class="truncate">{title}</h3>
     <p>
-      {item.entry.year ? item.entry.year + ' · ' : ''}{statusLabels(item.entry.format)[
-        item.tracking.status
-      ]}
+      {#if item.entry.format === 'series'}TV · {/if}{item.entry.year
+        ? item.entry.year + ' · '
+        : ''}{statusLabels(item.entry.format)[item.tracking.status]}
     </p>
   </div>
   {#if item.tracking.favourite || item.tracking.rating}
@@ -236,7 +249,7 @@
 {/snippet}
 
 {#snippet itemCard(item: LibraryEntry)}
-  {#if item.entry.format === 'movie'}
+  {#if item.entry.format === 'movie' || item.entry.format === 'series'}
     <button class:row={!grid} class:card={grid} onclick={() => (editing = item)}>
       {@render poster(item.entry)}
       {@render itemLabel(item)}
@@ -357,7 +370,7 @@
   {/each}
   <div class="between mb-7">
     <h1>{tab === 'Library' ? 'My library' : tab}</h1>
-    <button class="primary" onclick={() => (editing = null)}><Plus size={19} />Add movie</button>
+    <button class="primary" onclick={() => (editing = null)}><Plus size={19} />Add</button>
   </div>
   {#if library.loading}
     <p class="line" role="status">
@@ -508,7 +521,7 @@
         <p>{hasNonMovies ? 'No matching entries.' : 'No matching movies.'}</p>
       {:else if tab === 'Library'}
         {#each groups as { root, items } (root.id)}
-          {#if root.format !== 'series' && items.length === 1 && items[0].entry.format === root.format}
+          {#if items.length === 1 && items[0].entry.format === root.format && (root.format !== 'series' || !seriesWithNonTvParts.has(root.id))}
             {@render itemCard(items[0])}
           {:else}
             <details class="group">

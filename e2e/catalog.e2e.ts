@@ -38,10 +38,10 @@ test('separates shared Dune catalog entries from private library and tracking', 
   });
   await signUp(alice, uniqueUser('catalog-alice'));
   const aliceId = (await getSessionUserId(alice))!;
-  const aliceDialog = alice.getByRole('dialog', { name: 'Add movie' });
-  const search = aliceDialog.getByLabel('Search movies');
+  const aliceDialog = alice.getByRole('dialog', { name: 'Add media' });
+  const search = aliceDialog.getByLabel('Search movies and TV');
   const searchProvider = async () => {
-    await alice.getByRole('button', { name: 'Add movie', exact: true }).click();
+    await alice.getByRole('button', { name: 'Add', exact: true }).click();
     await search.fill(title);
     await aliceDialog.getByRole('button', { name: 'Search', exact: true }).click();
   };
@@ -91,9 +91,9 @@ test('separates shared Dune catalog entries from private library and tracking', 
     await expect(bob.locator('main .row')).toHaveCount(0);
     await bobNav.getByRole('button', { name: 'Library', exact: true }).click();
 
-    await bob.getByRole('button', { name: 'Add movie', exact: true }).click();
-    const bobDialog = bob.getByRole('dialog', { name: 'Add movie' });
-    await bobDialog.getByLabel('Search movies').fill(title);
+    await bob.getByRole('button', { name: 'Add', exact: true }).click();
+    const bobDialog = bob.getByRole('dialog', { name: 'Add media' });
+    await bobDialog.getByLabel('Search movies and TV').fill(title);
     await expect(bobDialog.getByRole('button', { name: /1984.*Add to library$/ })).toBeEnabled();
     const addRecent = bobDialog.getByRole('button', { name: /2021.*Add to library$/ });
     await expect(addRecent).toBeEnabled();
@@ -405,9 +405,9 @@ test('converges concurrent exact-reference adds after a lost response and signal
 
     // Both users open the same search candidate before either commits it to the catalog.
     for (const userPage of [alice, bob]) {
-      await userPage.getByRole('button', { name: 'Add movie', exact: true }).click();
-      const dialog = userPage.getByRole('dialog', { name: 'Add movie' });
-      await dialog.getByLabel('Search movies').fill(title);
+      await userPage.getByRole('button', { name: 'Add', exact: true }).click();
+      const dialog = userPage.getByRole('dialog', { name: 'Add media' });
+      await dialog.getByLabel('Search movies and TV').fill(title);
       await dialog.getByRole('button', { name: 'Search', exact: true }).click();
       await dialog.getByRole('button', { name: /1988/ }).click();
     }
@@ -426,8 +426,8 @@ test('converges concurrent exact-reference adds after a lost response and signal
       { times: 1 }
     );
 
-    const aliceDialog = alice.getByRole('dialog', { name: 'Add movie' });
-    const bobDialog = bob.getByRole('dialog', { name: 'Add movie' });
+    const aliceDialog = alice.getByRole('dialog', { name: 'Add media' });
+    const bobDialog = bob.getByRole('dialog', { name: 'Add media' });
 
     // Concurrently: Alice chooses Add to library (lost response); Bob chooses Add to catalog.
     await Promise.all([

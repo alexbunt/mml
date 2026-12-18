@@ -1,7 +1,46 @@
 import { error } from '@sveltejs/kit';
 import { z } from 'zod';
-import type { CatalogCandidate } from '../catalog';
+import {
+  catalogCandidateSchema,
+  type CatalogCandidate,
+  type ProviderReference,
+  type SeriesStatus
+} from '../catalog';
 import { posterPattern } from '../movie';
+
+const isoDate = z.iso.date();
+
+function parseYear(date: string | null | undefined): number | null {
+  const year = Number(date?.slice(0, 4));
+  return Number.isInteger(year) && year >= 1800 && year <= 9999 ? year : null;
+}
+
+function parseAirDate(date: string | null | undefined): string | null {
+  if (!date) return null;
+  const parsed = isoDate.safeParse(date);
+  return parsed.success ? parsed.data : null;
+}
+
+function parsePoster(path: string | null | undefined): string | null {
+  const poster = path ? 'https://image.tmdb.org/t/p/w500' + path : null;
+  return poster && posterPattern.test(poster) ? poster : null;
+}
+
+export function mapTmdbSeriesStatus(status: string | null | undefined): SeriesStatus {
+  switch (status) {
+    case 'Returning Series':
+    case 'In Production':
+    case 'Planned':
+    case 'Pilot':
+      return 'ongoing';
+    case 'Ended':
+      return 'ended';
+    case 'Canceled':
+      return 'canceled';
+    default:
+      return 'unknown';
+  }
+}
 
 export const film = z
   .object({
@@ -12,28 +51,143 @@ export const film = z
     poster_path: z.string().nullish(),
     runtime: z.int().nullish()
   })
-  .transform((item): CatalogCandidate => {
-    const year = Number(item.release_date?.slice(0, 4));
-    const poster = item.poster_path ? 'https://image.tmdb.org/t/p/w500' + item.poster_path : null;
+  .transform((item): Extract<CatalogCandidate, { format: 'movie' }> => ({
+    format: 'movie',
+    title: item.title.trim().slice(0, 500),
+    year: parseYear(item.release_date),
+    overview: (item.overview ?? '').slice(0, 20000),
+    metadata: {
+      runtime:
+        item.runtime && item.runtime > 0 && item.runtime <= 2147483647 ? item.runtime : null
+    },
+    classifications: [],
+    references: [{ provider: 'tmdb', mediaType: 'movie', externalId: String(item.id) }],
+    poster: parsePoster(item.poster_path)
+  }));
+
+export const tvSearch = z
+  .object({
+    id: z.int().positive(),
+    name: z.string(),
+    first_air_date: z.string().nullish(),
+    overview: z.string().nullish(),
+    poster_path: z.string().nullish()
+  })
+  .transform((item): Extract<CatalogCandidate, { format: 'series' }> => ({
+    format: 'series',
+    title: item.name.trim().slice(0, 500),
+    year: parseYear(item.first_air_date),
+    overview: (item.overview ?? '').slice(0, 20000),
+    metadata: {},
+    classifications: [],
+    references: [{ provider: 'tmdb', mediaType: 'tv', externalId: String(item.id) }],
+    poster: parsePoster(item.poster_path)
+  }));
+
+export const multiSearch = z.object({
+  results: z
+    .array(z.looseObject({ media_type: z.string() }))
+    .transform((items, ctx): CatalogCandidate[] => {
+      const out: CatalogCandidate[] = [];
+      for (const item of items) {
+        if (item.media_type === 'movie') {
+          const parsed = film.safeParse(item);
+          if (!parsed.success) {
+            ctx.addIssue({ code: 'custom', message: 'Invalid movie result.' });
+            return z.NEVER;
+          }
+          if (catalogCandidateSchema.safeParse(parsed.data).success) out.push(parsed.data);
+        } else if (item.media_type === 'tv') {
+          const parsed = tvSearch.safeParse(item);
+          if (!parsed.success) {
+            ctx.addIssue({ code: 'custom', message: 'Invalid TV result.' });
+            return z.NEVER;
+          }
+          if (catalogCandidateSchema.safeParse(parsed.data).success) out.push(parsed.data);
+        }
+      }
+      return out;
+    })
+});
+
+const rawSeason = z.object({
+  id: z.int().positive(),
+  season_number: z.int(),
+  name: z.string().nullish(),
+  air_date: z.string().nullish(),
+  episode_count: z.int().nullish(),
+  overview: z.string().nullish(),
+  poster_path: z.string().nullish()
+});
+
+export type TmdbSeasonDetail = {
+  number: number;
+  title: string;
+  year: number | null;
+  overview: string;
+  poster: string | null;
+  airDate: string | null;
+  episodeCount?: number;
+  references: ProviderReference[];
+};
+
+export type TmdbSeriesDetail = {
+  series: Extract<CatalogCandidate, { format: 'series' }>;
+  seasons: TmdbSeasonDetail[];
+};
+
+export const tvSeriesDetail = z
+  .object({
+    id: z.int().positive(),
+    name: z.string(),
+    first_air_date: z.string().nullish(),
+    overview: z.string().nullish(),
+    poster_path: z.string().nullish(),
+    status: z.string().nullish(),
+    seasons: z.array(rawSeason).default([])
+  })
+  .transform((item): TmdbSeriesDetail => {
+    const seen = new Set<number>();
+    const seasons: TmdbSeasonDetail[] = [];
+    for (const season of item.seasons) {
+      // Omit TMDB Season 0 ("Specials") and any invalid negative numbers.
+      if (season.season_number <= 0 || seen.has(season.season_number)) continue;
+      seen.add(season.season_number);
+      const airDate = parseAirDate(season.air_date);
+      const count = season.episode_count;
+      const episodeCount =
+        typeof count === 'number' && count >= 0 && count <= 2147483647 ? count : undefined;
+      seasons.push({
+        number: season.season_number,
+        title: season.name?.trim().slice(0, 500) || `Season ${season.season_number}`,
+        year: parseYear(season.air_date),
+        overview: (season.overview ?? '').slice(0, 20000),
+        poster: parsePoster(season.poster_path),
+        airDate,
+        ...(episodeCount !== undefined ? { episodeCount } : {}),
+        references: [{ provider: 'tmdb', mediaType: 'tv-season', externalId: String(season.id) }]
+      });
+    }
+    seasons.sort((a, b) => a.number - b.number);
     return {
-      format: 'movie',
-      title: item.title.trim().slice(0, 500),
-      year: Number.isInteger(year) && year >= 1800 && year <= 9999 ? year : null,
-      overview: (item.overview ?? '').slice(0, 20000),
-      metadata: {
-        runtime:
-          item.runtime && item.runtime > 0 && item.runtime <= 2147483647 ? item.runtime : null
+      series: {
+        format: 'series',
+        title: item.name.trim().slice(0, 500),
+        year: parseYear(item.first_air_date),
+        overview: (item.overview ?? '').slice(0, 20000),
+        metadata: { seriesStatus: mapTmdbSeriesStatus(item.status) },
+        classifications: [],
+        references: [{ provider: 'tmdb', mediaType: 'tv', externalId: String(item.id) }],
+        poster: parsePoster(item.poster_path)
       },
-      classifications: [],
-      references: [{ provider: 'tmdb', mediaType: 'movie', externalId: String(item.id) }],
-      poster: poster && posterPattern.test(poster) ? poster : null
+      seasons
     };
   });
 
 export async function tmdb<T>(path: string, schema: z.ZodType<T>): Promise<T> {
   // SvelteKit's virtual env module doesn't exist when Bun imports the film parser directly.
   const { TMDB_TOKEN: token } = await import('$app/env/private');
-  if (!token) error(503, 'TMDB search is not configured. Add a movie manually or set TMDB_TOKEN.');
+  if (!token) error(503, 'TMDB search is not configured. Add an entry manually or set TMDB_TOKEN.');
   const response = await fetch('https://api.themoviedb.org/3/' + path, {
     headers: { Authorization: 'Bearer ' + token },
     signal: AbortSignal.timeout(8000)
