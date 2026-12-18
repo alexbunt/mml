@@ -42,6 +42,9 @@ The default status of a **Catalog entry** when first added to a **Library**.
 **Queue**:
 The ordered subset of a user’s **Library** with the status “Queued”.
 
+**Caught up**:
+A derived state for an actively tracked ongoing **Catalog entry** when every released structural part has been watched, distinct from completing a finished work.
+
 **Review**:
 A user’s assessment of a **Catalog entry**, shareable through their **Profile**.
 

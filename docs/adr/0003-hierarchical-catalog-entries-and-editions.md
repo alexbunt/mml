@@ -12,6 +12,6 @@ Structural parts of a work—seasons, episodes, volumes, chapters, and issues—
 
 - A **Catalog entry** can belong to parent entries—including chapters or issues linked both to a series and to a collected volume—while continuous progress within an entry (such as minutes, pages, or percentage) stays on **Tracking** rather than becoming child entries.
 - Child **Catalog entries** can be populated from metadata providers or created on demand when a user tracks or curates an uncataloged part of an ongoing or manual work.
-- **Library** views group tracked parts under their root series. A chapter linked through both series and volume appears once. Grouping neither adds the series to the **Library** nor creates or updates parent **Tracking**. It calculates no completion percentage and propagates no status.
+- **Library** views group tracked parts under their root series. A chapter linked through both series and volume appears once. Grouping neither adds the series to the **Library** nor creates or updates parent **Tracking**; any series-level roll-up or **Caught up** display state is derived at read time (see **ADR 0004**).
 - A user can own several **Editions** without tracking the work, or track it without owning any. Changing **Ownership** never changes progress, rating or history. Tying progress to an **Edition** would require deciding how to convert units such as pages and minutes when switching releases.
 - **Collection** memberships may pin an **Edition** of their **Catalog entry** without requiring or granting **Ownership**.
