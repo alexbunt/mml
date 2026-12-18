@@ -1,6 +1,6 @@
 # Compute series roll-up and Caught up state at read time
 
-**Library** views compute series progress, the next unwatched released part, and the **Caught up** state at read time from child **Tracking** and shared **Catalog** metadata rather than mutating parent **Tracking** or adding a stored `caught-up` status. Keeping roll-up derived avoids write-amplification and sync conflicts on parent rows during concurrent or offline episode edits, and lets ongoing series naturally leave **Caught up** when new parts release without a background job rewriting user **Tracking**.
+**Library** views compute series progress, the next unwatched released part, and the **Caught up** state at read time from child **Tracking** and shared **Catalog** metadata rather than mutating parent **Tracking** or adding a stored `caught-up` status. Keeping roll-up derived avoids write-amplification and conflicts on parent rows during concurrent episode edits, and lets ongoing series naturally leave **Caught up** when new parts release without a background job rewriting user **Tracking**.
 
 ## Considered Options
 

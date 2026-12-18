@@ -6,11 +6,11 @@ When a vendored skill says “call the Skill tool,” omp agents use `read` on `
 
 ## mml workflows
 
-| Task         | Example prompt                                                                               | What to expect                                                                                                                                                                                                                                        |
-| ------------ | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Svelte 5     | `/skill:svelte-core-bestpractices Review the library dashboard's derived state`              | Runes and component guidance from the [official Svelte skill](https://github.com/sveltejs/ai-tools/tree/32e081d9b0e5f444bbdfda1cdad6a67a57275692/tools/skills/svelte-core-bestpractices). Ask for Svelte MCP docs or autofixer diagnostics if needed. |
-| Auth         | `/skill:mml-better-auth Review the session change against the installed Better Auth version` | Loads the pinned official Better Auth guide on demand and applies it to mml's Drizzle, session, and tenant rules. Needs network access to read the upstream skill and versioned docs; no Better Auth MCP or separate skill install.                   |
-| Offline sync | `/skill:mml-offline-sync Verify that a pending edit survives reconnect`                      | Chooses targeted Vitest, live API, or Playwright cases and reports the evidence and gaps. Use disposable accounts and a local test database for stateful checks.                                                                                      |
+| Task           | Example prompt                                                                               | What to expect                                                                                                                                                                                                                                        |
+| -------------- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Svelte 5       | `/skill:svelte-core-bestpractices Review the library dashboard's derived state`              | Runes and component guidance from the [official Svelte skill](https://github.com/sveltejs/ai-tools/tree/32e081d9b0e5f444bbdfda1cdad6a67a57275692/tools/skills/svelte-core-bestpractices). Ask for Svelte MCP docs or autofixer diagnostics if needed. |
+| Auth           | `/skill:mml-better-auth Review the session change against the installed Better Auth version` | Loads the pinned official Better Auth guide on demand and applies it to mml's Drizzle, session, and tenant rules. Needs network access to read the upstream skill and versioned docs; no Better Auth MCP or separate skill install.                   |
+| Confirmed data | `/skill:mml-offline-sync Verify a concurrent Tracking edit`                                  | Chooses targeted domain, live API, or Playwright cases for online reads and writes; reports evidence and gaps. Use disposable accounts and a local test database for stateful checks.                                                                 |
 
 ### Svelte MCP
 
@@ -32,7 +32,7 @@ The [tracker configuration](issue-tracker.md) points to `alexbunt/mml`. Publishi
 | -------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `ask-matt`                 | Choose a skill or workflow for the current task.                                                                  |
 | `grill-with-docs`          | Settle design questions one at a time; record agreed terms and decisions in the glossary or ADRs where warranted. |
-| `to-spec`                  | Publish an already-discussed plan as a spec; e.g. “turn this reconnect design into a spec.”                       |
+| `to-spec`                  | Publish an already-discussed plan as a spec; e.g. “turn this concurrency design into a spec.”                     |
 | `to-tickets`               | Split a spec or plan into independently verifiable slices with explicit blockers; pass the spec issue number.     |
 | `implement`                | Build one agreed slice or ready GitHub issue; e.g. `/skill:implement #42`.                                        |
 | `implement-spec`           | Work the ready tickets of an entire spec in dependency order on an integration branch. Pass the parent spec.      |
@@ -44,7 +44,7 @@ The [tracker configuration](issue-tracker.md) points to `alexbunt/mml`. Publishi
 
 | Skill name                      | When to use it                                                                                                                            |
 | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `diagnosing-bugs`               | Get a reliable red signal before hypothesizing about a hard bug; e.g. a reproducible reconnect failure.                                   |
+| `diagnosing-bugs`               | Get a reliable red signal before hypothesizing about a hard bug; e.g. a reproducible save failure.                                        |
 | `tdd`                           | Add or change a behavior test-first, one vertical slice at a time.                                                                        |
 | `code-review`                   | Review against both standards and the spec; give a baseline and the requirement, e.g. `/skill:code-review since origin/main against #42`. |
 | `pr`                            | Draft a PR body with evidence, the change's blast radius, and merge or rollback risk.                                                     |

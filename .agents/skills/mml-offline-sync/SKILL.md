@@ -1,25 +1,21 @@
 ---
 name: mml-offline-sync
-description: Verify changes to mml offline sync, concurrent writes, account switching, tombstones, reconnects, or service-worker caching.
+description: Verify mml confirmed data, request failures and retries, concurrent mutations, focus refresh, or account isolation.
 ---
 
-# Verify offline sync
+# Verify confirmed data and concurrent mutations
 
-Select the smallest test that observes the changed behavior. Read the affected paths in `src/lib/library.svelte.ts`, `src/hooks.server.ts`, `src/routes/api/movies/+server.ts`, or `src/service-worker/index.ts`. Use disposable users and a local test database, not a personal library. Use one browser context with two tabs for shared IndexedDB and Web Locks, separate contexts for separate devices.
+Select the smallest test that observes the changed behavior. Read the affected client store, API and server paths. Use disposable users and a local test database, not a personal library; use separate browser contexts for separate devices or accounts.
 
-| Case                              | Evidence                                                                                                                                                                                                    |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Edit during a pending `PUT`       | Hold the first response, make a newer edit, then release it. The newer edit stays pending, uses the acknowledged version on the next write, and reaches a fresh context.                                    |
-| Two devices edit the same version | Let one write win and verify the other gets `409`. Exercise the affected **Keep local** or **Use server** path and check the resulting synced value.                                                        |
-| Sign-out or account switch        | With a pending edit for A in a stale tab, sign in as B. B cannot see A's cache; a stale `X-MML-User` fails rather than sending A's work as B. Check the persisted state of both users.                      |
-| Tombstone and re-add              | Delete while offline and re-add the same TMDB title. On reconnect the tombstone goes first; a fresh context shows one active copy, not a resurrected row or a duplicate error.                              |
-| Reconnect or lost response        | Reload offline with pending work, reconnect, and verify server state in a fresh context. A retry of an acknowledged write must not apply it twice; a transient failure or `304` must not drop pending work. |
-| App shell                         | Wait for service-worker control, reload `/` offline, and verify no `/api/*` response is cached.                                                                                                             |
+| Case | Evidence |
+| --- | --- |
+| Confirmed save and fresh device | Hold a write response: its control shows loading and the edit is not reported saved. Release it and verify the confirmed value in the initiating tab and a fresh device. |
+| Connection failure | After loading, fail a read or save: last-confirmed data remains visibly stale, loading stops, and explicit retry is offered. A fresh load with the instance unreachable must not present cached data as current. |
+| Lost response | Commit a write but lose its response; retry the same operation explicitly. Verify one effect and that a replay cannot reverse a later Tracking or Ownership change. |
+| Concurrent Tracking | Two devices edit the same version. The stale save conflicts, reloads confirmed data and preserves its draft for copying; applying it requires a new edit. Competing first saves must not overwrite each other or leave default-only membership. |
+| Concurrent Queue | Change Queue membership or ordering in another session, then submit a stale move: the whole move is rejected and the Queue reloads. An unrelated Tracking edit on another queued entry must not block a move; renumbering is atomic. |
+| Focus and accounts | Change data elsewhere, then focus the original tab: confirmed data refreshes without erasing an unsaved draft. Switch accounts and verify private data isolation; a stale `X-MML-User` cannot submit one user's work as another. |
+| Restore and season watch | Re-add an untracked entry and verify retained Tracking; a restored Queued entry goes to the end. A season-wide watch commits all affected episodes or none, and an incomplete episode list yields an explanation. |
+| Provider outage | With TMDB unavailable, verify existing Catalog data, manual entry and individually imported episode watches remain usable. |
 
-## Test entry points
-
-- Store state, in-flight writes, ordering and backoff: `bun run test:vitest test/vitest/library.vitest.ts`.
-- Live versions, idempotency and tenant checks: `MML_INTEGRATION=true bun test test/sync.test.ts` against the app at `http://localhost:5173` backed by a disposable database. Without the flag these cases skip.
-- Browser behavior: `bun run build`, then `bun run test:e2e e2e/offline-sync.e2e.ts` with a disposable PostgreSQL database and Playwright Chromium available. Playwright migrates and starts the built app. Use `e2e/auth.e2e.ts` for account lifecycle or `e2e/service-worker.e2e.ts` for caching, and `--grep` to select the affected case.
-
-Treat table rows as verification scenarios, not a claim that the existing suite covers every branch. If a selected case isn't covered, exercise the missing assertion with a focused test or an isolated browser check. Report the case, observed result, and any layer that did not run.
+Use focused domain tests for ordering and transitions, authenticated API-to-PostgreSQL tests for concurrency, idempotency and tenant boundaries, and browser-to-application-to-PostgreSQL tests for confirmed UI, retry and focus behavior. Choose the relevant existing test entry points and run only the affected cases. Treat the table as scenarios, not a claim of existing coverage: exercise missing assertions with a focused test or isolated browser check. Report each case, observed result and any layer that did not run.
