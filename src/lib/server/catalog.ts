@@ -29,9 +29,10 @@ import {
   catalog,
   catalogReferences,
   editions,
-  seasonFetchQueue,
+  fetchJobs,
   tracking
 } from './movie-schema';
+import { enqueueFetchJob, PRIORITY_IMPORT } from './fetch-queue';
 import type { TmdbEpisodeDetail, TmdbSeasonDetail, TmdbSeriesDetail } from './tmdb';
 
 type Executor = Pick<typeof db, 'select' | 'insert' | 'update' | 'delete' | 'execute'>;
@@ -552,22 +553,27 @@ export async function importTmdbTvSeries(
       list.push(ep);
       bySeason.set(ep.metadata.parentId, list);
     }
-    const toQueue = savedSeasons
-      .filter(
-        (season) =>
-          isTmdbSeason(season) && !seasonEpisodesLoaded(season, bySeason.get(season.id) ?? [])
-      )
-      .map((season) => ({
-        seasonId: season.id,
-        seriesId,
-        tmdbSeriesId: externalSeriesId,
-        seasonNumber: season.metadata.number
-      }));
-    if (toQueue.length) {
-      await tx
-        .insert(seasonFetchQueue)
-        .values(toQueue)
-        .onConflictDoNothing({ target: seasonFetchQueue.seasonId });
+    const toQueue = savedSeasons.filter(
+      (season) =>
+        isTmdbSeason(season) && !seasonEpisodesLoaded(season, bySeason.get(season.id) ?? [])
+    );
+    for (const season of toQueue) {
+      await enqueueFetchJob(tx, {
+        dedupeKey: `tmdb:tv-season:${season.id}`,
+        provider: 'tmdb',
+        endpoint: 'tv-season',
+        kind: 'tmdb.tv_season',
+        subjectId: season.id,
+        parentId: seriesId,
+        label: `${savedSeries.title} · ${season.title}`,
+        payload: {
+          seasonId: season.id,
+          seriesId,
+          tmdbSeriesId: externalSeriesId,
+          seasonNumber: season.metadata.number
+        },
+        priority: PRIORITY_IMPORT
+      });
     }
   }
   return { entry: savedSeries as SeriesEntry, seasons: savedSeasons };
@@ -667,7 +673,14 @@ export async function importTmdbTvSeason(
     .update(catalog)
     .set({ metadata: season.metadata, revision: sql`${catalog.revision} + 1` })
     .where(eq(catalog.id, season.id));
-  await tx.delete(seasonFetchQueue).where(eq(seasonFetchQueue.seasonId, normalizedSeasonId));
+  await tx
+    .delete(fetchJobs)
+    .where(
+      and(
+        eq(fetchJobs.dedupeKey, `tmdb:tv-season:${normalizedSeasonId}`),
+        eq(fetchJobs.status, 'queued')
+      )
+    );
 
   const savedEpisodes = (await tx
     .select(catalogEntryColumns)

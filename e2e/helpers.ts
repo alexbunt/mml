@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 
 export type TestUser = {
   name: string;
@@ -127,6 +127,18 @@ export async function waitForServiceWorkerReady(page: Page) {
     .toBe(true);
 }
 
+export async function setRating(editor: Locator, value: number) {
+  const stars = value / 2;
+  const radio = editor.getByRole('radio', { name: `${stars} ${stars === 1 ? 'star' : 'stars'}` });
+  await radio.click();
+  await expect(radio).toBeChecked();
+}
+
+export async function closeEditor(editor: Locator) {
+  await editor.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(editor).toBeHidden();
+}
+
 export async function addManualMovie(page: Page, input: ManualMovieInput, track = true) {
   await page.getByRole('button', { name: 'Add', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Add media' });
@@ -165,16 +177,10 @@ export async function addManualMovie(page: Page, input: ManualMovieInput, track 
   if (status !== undefined) await editor.getByLabel('Status').selectOption(status);
   if (priority !== undefined) await editor.getByLabel('Priority').selectOption(priority);
   if (progress !== undefined) await editor.getByLabel('Progress (min)').fill(String(progress));
-  if (rating !== undefined) {
-    const stars = rating / 2;
-    await editor
-      .getByRole('radio', { name: `${stars} ${stars === 1 ? 'star' : 'stars'}` })
-      .click();
-  }
+  if (rating !== undefined) await setRating(editor, rating);
   if (favourite) await editor.getByRole('button', { name: 'Favourite' }).click();
   if (tags?.length) await editor.getByLabel('Tags').fill(tags.join(', '));
   if (notes !== undefined) await editor.getByLabel('Private notes').fill(notes);
 
-  await editor.getByRole('button', { name: 'Save changes' }).click();
-  await expect(editor).toBeHidden();
+  await closeEditor(editor);
 }

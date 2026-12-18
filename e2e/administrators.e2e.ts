@@ -188,12 +188,14 @@ test.describe('Instance administrators on a fresh database', () => {
 
       await test.step('Promote and demote through account settings; reject the existing session', async () => {
         await laterPage.goto('/');
-        await laterPage.getByRole('button', { name: 'Account settings' }).click();
+        await laterPage.getByRole('button', { name: 'Account menu' }).click();
+        await laterPage.getByRole('menuitem', { name: 'Account settings' }).click();
         await expect(laterPage.getByRole('dialog', { name: 'Account settings' })).toBeVisible();
         await expect(laterPage.getByRole('button', { name: manageAdministrators })).toHaveCount(0);
 
         await admin.page.goto('/');
-        await admin.page.getByRole('button', { name: 'Account settings' }).click();
+        await admin.page.getByRole('button', { name: 'Account menu' }).click();
+        await admin.page.getByRole('menuitem', { name: 'Account settings' }).click();
         await admin.page.getByRole('button', { name: manageAdministrators }).click();
         const dialog = admin.page.getByRole('dialog', { name: manageAdministrators });
         const row = dialog.getByRole('row').filter({ hasText: later.user.email });

@@ -1,26 +1,11 @@
 import type { RequestHandler } from '@sveltejs/kit';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { administration, user } from '#lib/server/auth-schema.ts';
-import { db } from '#lib/server/db.ts';
+import { withAdministrator } from '#lib/server/admin.ts';
+import { user } from '#lib/server/auth-schema.ts';
 
 const fields = { id: user.id, name: user.name, email: user.email, admin: user.admin };
 const roleChange = z.strictObject({ id: z.string().min(1), admin: z.boolean() });
-type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
-
-function withAdministrator(userId: string, action: (tx: Transaction) => Promise<Response>) {
-  return db.transaction(
-    async (tx) => {
-      // Check the live role only after acquiring the lock used by role changes.
-      await tx.select({ singleton: administration.singleton }).from(administration).for('update');
-      const [actor] = await tx.select({ admin: user.admin }).from(user).where(eq(user.id, userId));
-      if (!actor?.admin)
-        return Response.json({ message: 'Administrator access required.' }, { status: 403 });
-      return action(tx);
-    },
-    { isolationLevel: 'read committed' }
-  );
-}
 
 export const GET: RequestHandler = ({ locals }) =>
   withAdministrator(locals.user!.id, async (tx) =>

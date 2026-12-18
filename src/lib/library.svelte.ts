@@ -346,6 +346,7 @@ export class Library {
   private reconnect?: number;
   private reconnectDelay = 1500;
   private catchupTimer?: number;
+  private catchupGeneration = 0;
   private catchupSeries = new Set<string>();
   private seasonLoads = new Map<string, Promise<EpisodeEntry[]>>();
 
@@ -523,8 +524,7 @@ export class Library {
       window.removeEventListener('offline', refresh);
       window.removeEventListener('focus', refresh);
       clearTimeout(this.reconnect);
-      clearTimeout(this.catchupTimer);
-      this.catchupSeries.clear();
+      this.cancelCatalogCatchup();
       this.db.close();
     };
   }
@@ -548,35 +548,47 @@ export class Library {
     return seasons.some((season) => !seasonEpisodesLoaded(season, bySeason.get(season.id) ?? []));
   }
 
-  private scheduleCatalogCatchup(seriesId: string, step = 0) {
+  private cancelCatalogCatchup() {
+    ++this.catchupGeneration;
+    clearTimeout(this.catchupTimer);
+    this.catchupSeries.clear();
+  }
+
+  private scheduleCatalogCatchup(step = 0) {
     const delays = [1500, 3000, 5000, 8000];
-    if (step === 0) this.catchupSeries.add(seriesId);
-    if (step >= delays.length || !navigator.onLine || !this.db.isOpen()) {
-      this.catchupSeries.clear();
+    if (!navigator.onLine || !this.db.isOpen()) {
+      this.cancelCatalogCatchup();
       return;
     }
     clearTimeout(this.catchupTimer);
-    this.catchupTimer = window.setTimeout(() => {
-      void (async () => {
-        if (!navigator.onLine || !this.db.isOpen()) return;
-        for (const id of [...this.catchupSeries]) {
-          if (!(await this.hasUnloadedTmdbSeasons(id))) this.catchupSeries.delete(id);
-        }
-        if (!this.catchupSeries.size) return;
-        if (!this.syncing) {
-          await navigator.locks
-            .request('mml-sync-' + this.owner, () => this.pullCatalog())
-            .catch(() => {});
-        }
-        for (const id of [...this.catchupSeries]) {
-          if (!(await this.hasUnloadedTmdbSeasons(id))) this.catchupSeries.delete(id);
-        }
-        if (this.catchupSeries.size && step + 1 < delays.length) {
-          this.scheduleCatalogCatchup(seriesId, step + 1);
-        } else {
-          this.catchupSeries.clear();
-        }
-      })();
+    const generation = ++this.catchupGeneration;
+    const isCurrent = () => generation === this.catchupGeneration;
+    const prune = async () => {
+      for (const id of [...this.catchupSeries]) {
+        const unloaded = await this.hasUnloadedTmdbSeasons(id);
+        if (!isCurrent()) return;
+        if (!unloaded) this.catchupSeries.delete(id);
+      }
+    };
+    this.catchupTimer = window.setTimeout(async () => {
+      if (!isCurrent() || !navigator.onLine || !this.db.isOpen()) return;
+      await prune();
+      if (!isCurrent() || !this.catchupSeries.size) return;
+      if (!this.syncing) {
+        await navigator.locks
+          .request('mml-sync-' + this.owner, () => {
+            if (isCurrent()) return this.pullCatalog();
+          })
+          .catch(() => {});
+      }
+      if (!isCurrent()) return;
+      await prune();
+      if (!isCurrent()) return;
+      if (this.catchupSeries.size && step + 1 < delays.length) {
+        this.scheduleCatalogCatchup(step + 1);
+      } else {
+        this.catchupSeries.clear();
+      }
     }, delays[step]);
   }
 
@@ -665,7 +677,8 @@ export class Library {
       if (track) this.trackingETag = '';
     });
     if (typeof data.queued === 'number' && data.queued > 0) {
-      this.scheduleCatalogCatchup(entry.id);
+      this.catchupSeries.add(entry.id);
+      this.scheduleCatalogCatchup();
     }
     return { entry, seasons, library: data.library };
   }
@@ -680,8 +693,9 @@ export class Library {
       return Promise.reject(new Error('Connect to load episodes for this season.'));
     }
 
-    const promise = (async () => {
-      try {
+    // Order the request and cache write together with catalog pulls in every tab.
+    const promise = navigator.locks
+      .request('mml-sync-' + this.owner, async () => {
         const res = await this.request(
           `catalog/tv/${encodeURIComponent(normalizedId)}/seasons/${seasonNumber}`,
           { method: 'POST' }
@@ -715,18 +729,16 @@ export class Library {
             return parsed;
           })
         );
-        await navigator.locks.request('mml-sync-' + this.owner, async () => {
-          await this.db.transaction('rw', this.entries, this.meta, async () => {
-            await this.entries.bulkPut([season, ...episodes]);
-            await this.meta.delete('catalogETag');
-          });
-          this.catalogETag = '';
+        await this.db.transaction('rw', this.entries, this.meta, async () => {
+          await this.entries.bulkPut([season, ...episodes]);
+          await this.meta.delete('catalogETag');
         });
+        this.catalogETag = '';
         return episodes;
-      } finally {
+      })
+      .finally(() => {
         this.seasonLoads.delete(cacheKey);
-      }
-    })();
+      });
 
     this.seasonLoads.set(cacheKey, promise);
     return promise;
@@ -735,7 +747,11 @@ export class Library {
   private async mutateTrackingEntries(
     entryIds: readonly string[],
     mutate: (item: LibraryEntry, existed: boolean) => boolean | void,
-    options?: { baseQueueOrder?: number }
+    options?: {
+      baseQueueOrder?: number;
+      requireExisting?: boolean;
+      onWrite?: (tracking: Tracking) => void;
+    }
   ): Promise<number> {
     const uniqueIds = [...new Set(entryIds.map((id) => id.toLowerCase()))];
     if (!uniqueIds.length) return 0;
@@ -763,18 +779,10 @@ export class Library {
         rowsByCatalogId.set(key, list);
       }
 
-      // Validate upfront so bulk mutations abort atomically without partial writes.
-      for (const id of uniqueIds) {
-        if (!entries.has(id)) throw new Error('This entry is not in the catalog.');
-        const active = rowsByCatalogId.get(id)?.find((row) => !row.tracking.deleted);
-        if (active?.conflict) {
-          throw new Error('Resolve the sync conflict before editing this entry.');
-        }
-      }
-
       const operation = catalogOperations(ops);
       for (const id of uniqueIds) {
-        const canonical = entries.get(id)!;
+        const canonical = entries.get(id);
+        if (!canonical) throw new Error('This entry is not in the catalog.');
         const rows = rowsByCatalogId.get(id) ?? [];
         const active = rows.find((row) => !row.tracking.deleted);
 
@@ -784,6 +792,9 @@ export class Library {
             tracking: structuredClone(active.tracking)
           };
           if (mutate(draft, true) === false) continue;
+          if (active.conflict) {
+            throw new Error('Resolve the sync conflict before editing this entry.');
+          }
           const valid = validateDraft(draft.tracking, canonical);
 
           const base = active.base ?? active.tracking;
@@ -800,10 +811,14 @@ export class Library {
             error: undefined
           };
           await this.table.put(nextRow);
+          options?.onWrite?.(nextRow.tracking);
           updated++;
           continue;
         }
 
+        if (options?.requireExisting) {
+          throw new Error('This entry is no longer in your library.');
+        }
         const op = operation(canonical, rows, true);
         const localId = op.localId!;
         const base: Tracking = {
@@ -831,6 +846,7 @@ export class Library {
           ...(edited ? { pending: crypto.randomUUID() } : {})
         };
         await this.table.put(nextRow);
+        options?.onWrite?.(nextRow.tracking);
         updated++;
       }
     });
@@ -907,7 +923,17 @@ export class Library {
     );
   }
 
-  async saveEntryTracking(entry: CatalogEntry, next: Tracking): Promise<void> {
+  async saveEntryTracking(entry: CatalogEntry, next: Tracking): Promise<void>;
+  async saveEntryTracking(
+    entry: CatalogEntry,
+    next: Tracking,
+    draft: { base: Tracking; tracked: boolean }
+  ): Promise<Tracking>;
+  async saveEntryTracking(
+    entry: CatalogEntry,
+    next: Tracking,
+    draft?: { base: Tracking; tracked: boolean }
+  ): Promise<Tracking | void> {
     const canonical = catalogEntrySchema.parse(entry);
     const valid = trackingSchema.parse(next);
     const progressError = validateProgress(valid.progress, canonical);
@@ -916,18 +942,45 @@ export class Library {
     // Only treat queueOrder as a local edit when the user explicitly queued the entry,
     // so offline edits to other fields do not overwrite an existing server queueOrder.
     const baseQueueOrder = valid.status === 'queued' ? 0 : valid.queueOrder;
-    await this.mutateTrackingEntries(
-      [canonical.id],
-      (item, existed) => {
-        if (existed) throw new Error('This entry changed. Reopen it to see the latest edits.');
-        item.tracking = {
-          ...valid,
-          entryId: item.tracking.entryId,
-          version: 0
-        };
-      },
-      { baseQueueOrder }
-    );
+     let written: Tracking | undefined;
+     await this.mutateTrackingEntries(
+       [canonical.id],
+       (item, existed) => {
+         if (existed) {
+           if (!draft || overlaps(valid, draft.base, item.tracking)) {
+             throw new Error('This entry changed. Reopen it to see the latest edits.');
+           }
+           if (valid.deleted && rebase(item.tracking, draft.base, draft.base)) {
+             throw new Error('This entry changed. Reopen it to see the latest edits.');
+           }
+           const merged = rebase(valid, draft.base, item.tracking);
+           if (!merged || !rebase(merged, item.tracking, item.tracking)) {
+             written = item.tracking;
+             return false;
+           }
+           if (
+             merged.status === 'queued' &&
+             item.tracking.status === 'queued' &&
+             item.tracking.queueOrder !== draft.base.queueOrder
+           ) {
+             merged.queueOrder = item.tracking.queueOrder;
+           }
+           item.tracking = merged;
+           return;
+         }
+         item.tracking = {
+           ...valid,
+           entryId: item.tracking.entryId,
+           version: 0
+         };
+       },
+       {
+         baseQueueOrder,
+         requireExisting: draft?.tracked,
+         onWrite: (tracking) => (written = tracking)
+       }
+     );
+    if (draft) return written!;
   }
 
   async add(input: CatalogEntry, track: boolean) {
@@ -1150,8 +1203,7 @@ export class Library {
 
   async destroy() {
     clearTimeout(this.reconnect);
-    clearTimeout(this.catchupTimer);
-    this.catchupSeries.clear();
+    this.cancelCatalogCatchup();
     await this.db.delete();
   }
 

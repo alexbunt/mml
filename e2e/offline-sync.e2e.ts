@@ -2,7 +2,9 @@ import { expect, test } from '@playwright/test';
 import type { LibraryEntry } from '../src/lib/tracking';
 import {
   addManualMovie,
+  closeEditor,
   getSessionUserId,
+  setRating,
   signIn,
   signUp,
   uniqueUser,
@@ -50,13 +52,15 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     await addManualMovie(page, { title: duneTitle, year: 1984 }, false);
     await addManualMovie(page, { title: duneTitle, year: 2021, tags: ['offline'] });
 
+    const pending = page.locator('header small', { hasText: 'pending' });
+    await expect(pending).toHaveText('3 pending');
     await page.locator('section.cards button.card', { hasText: 'Online Base' }).click();
     const editDialog = page.getByRole('dialog', { name: 'Edit movie' });
     await expect(editDialog).toBeVisible();
-    await editDialog.getByRole('radio', { name: '4.5 stars' }).click();
     await editDialog.getByLabel('Private notes').fill('Edited while offline');
-    await editDialog.getByRole('button', { name: 'Save changes' }).click();
-    await expect(editDialog).toBeHidden();
+    await expect(pending).toHaveText('4 pending');
+    await setRating(editDialog, 9);
+    await closeEditor(editDialog);
 
     await page.locator('section.cards button.card', { hasText: 'Delete While Offline' }).click();
     await expect(editDialog).toBeVisible();
@@ -64,13 +68,13 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     await editDialog.getByRole('button', { name: 'Remove movie' }).click();
     await expect(editDialog).toBeHidden();
 
-    await expect(page.locator('header').getByText('5 pending', { exact: true })).toBeVisible();
+    await expect(pending).toHaveText('5 pending');
 
     // Both types of pending catalog writes must survive a second offline reload.
     await page.reload();
     await expect(page.getByRole('heading', { name: 'My library' })).toBeVisible();
     await expect(page.locator('header').getByText('Offline')).toBeVisible();
-    await expect(page.locator('header').getByText('5 pending', { exact: true })).toBeVisible();
+    await expect(pending).toHaveText('5 pending');
     const cards = page.locator('section.cards button.card');
     await expect(cards.filter({ hasText: savedTitle })).toContainText('2000 · Backlog');
     await expect(cards.filter({ hasText: duneTitle })).toHaveCount(1);
@@ -80,9 +84,10 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     await expect(addDialog.getByRole('button', { name: /1984.*Add to library$/ })).toBeEnabled();
     await expect(addDialog.getByRole('button', { name: /2021.*In library$/ })).toBeDisabled();
     await addDialog.getByRole('button', { name: 'Close' }).click();
-    await expect(
-      page.locator('section.cards button.card', { hasText: 'Online Base' })
-    ).toBeVisible();
+    await cards.filter({ hasText: 'Online Base' }).click();
+    await expect(editDialog.getByLabel('Private notes')).toHaveValue('Edited while offline');
+    await expect(editDialog.getByRole('radio', { name: '4.5 stars' })).toBeChecked();
+    await closeEditor(editDialog);
     await expect(
       page.locator('section.cards button.card', { hasText: 'Delete While Offline' })
     ).toHaveCount(0);
@@ -152,34 +157,32 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
         pageB.locator('section.cards button.card', { hasText: 'Conflict Use Server' })
       ).toBeVisible();
 
-      // Device A syncs newer changes while Device B still has the original notes.
-      for (const [title, notes, rating] of [
-        ['Conflict Keep Local', 'Server edit A1', '4 stars'],
-        ['Conflict Use Server', 'Server edit A2', '4.5 stars']
-      ] as const) {
-        await pageA.locator('section.cards button.card', { hasText: title }).click();
-        const dialogA = pageA.getByRole('dialog', { name: 'Edit movie' });
-        await dialogA.getByLabel('Private notes').fill(notes);
-        await dialogA.getByRole('radio', { name: rating }).click();
-        await dialogA.getByRole('button', { name: 'Save changes' }).click();
-        await expect(dialogA).toBeHidden();
-      }
-      await waitForSynced(pageA);
-
-      // Device B goes offline and edits those stale copies.
       await contextB.setOffline(true);
       await expect(pageB.locator('header').getByText('Offline')).toBeVisible();
 
+      // Device A syncs newer changes while Device B still has the original notes.
       for (const [title, notes, rating] of [
-        ['Conflict Keep Local', 'Local edit B1', '3 stars'],
-        ['Conflict Use Server', 'Local edit B2', '2.5 stars']
+        ['Conflict Keep Local', 'Server edit A1', 8],
+        ['Conflict Use Server', 'Server edit A2', 9]
+      ] as const) {
+        await pageA.locator('section.cards button.card', { hasText: title }).click();
+        const dialogA = pageA.getByRole('dialog', { name: 'Edit movie' });
+        await setRating(dialogA, rating);
+        await dialogA.getByLabel('Private notes').fill(notes);
+        await closeEditor(dialogA);
+      }
+      await waitForSynced(pageA);
+
+      // Device B edits its stale copies offline.
+      for (const [title, notes, rating] of [
+        ['Conflict Keep Local', 'Local edit B1', 6],
+        ['Conflict Use Server', 'Local edit B2', 5]
       ] as const) {
         await pageB.locator('section.cards button.card', { hasText: title }).click();
         const dialogB = pageB.getByRole('dialog', { name: 'Edit movie' });
+        await setRating(dialogB, rating);
         await dialogB.getByLabel('Private notes').fill(notes);
-        await dialogB.getByRole('radio', { name: rating }).click();
-        await dialogB.getByRole('button', { name: 'Save changes' }).click();
-        await expect(dialogB).toBeHidden();
+        await closeEditor(dialogB);
       }
       await expect(pageB.locator('header').getByText('2 pending')).toBeVisible();
 
@@ -647,11 +650,10 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     const editDialog = page.getByRole('dialog', { name: 'Edit movie' });
     await editDialog.getByLabel('Status').selectOption('in-progress');
     await editDialog.getByLabel('Progress (min)').fill('45');
-    await editDialog.getByRole('radio', { name: '4.5 stars' }).click();
+    await setRating(editDialog, 9);
     await editDialog.getByRole('button', { name: 'Favourite' }).click();
     await editDialog.getByLabel('Tags').fill('neo-noir');
-    await editDialog.getByRole('button', { name: 'Save changes' }).click();
-    await expect(editDialog).toBeHidden();
+    await closeEditor(editDialog);
 
     await expect(heroCard).toContainText('2020 · Watching');
     await expect(page.locator('.watching button', { hasText: 'Offline Hero' })).toContainText(
@@ -670,8 +672,7 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     await heroCard.click();
     await editDialog.getByLabel('Status').selectOption('completed');
     await expect(editDialog.getByLabel('Progress (min)')).toHaveValue('120');
-    await editDialog.getByRole('button', { name: 'Save changes' }).click();
-    await expect(editDialog).toBeHidden();
+    await closeEditor(editDialog);
 
     const nav = page.getByRole('navigation', { name: 'Library views' });
     await nav.getByRole('button', { name: 'History', exact: true }).click();
@@ -681,8 +682,7 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
     await expect(editDialog.getByLabel('Status')).toHaveValue('in-progress');
     await expect(editDialog.getByLabel('Progress (min)')).toHaveValue('0');
     await expect(editDialog.getByText('Viewing history (2)')).toBeVisible();
-    await editDialog.getByRole('button', { name: 'Save changes' }).click();
-    await expect(editDialog).toBeHidden();
+    await closeEditor(editDialog);
     await expect(page.locator('main > button.row')).toHaveCount(2);
 
     // Add a second queued movie offline and reorder in Queue.
@@ -724,7 +724,11 @@ test.describe('Offline-first sync, conflict resolution & TMDB search', () => {
 
       const freshNav = freshPage.getByRole('navigation', { name: 'Library views' });
       await freshNav.getByRole('button', { name: 'Favourites', exact: true }).click();
-      await expect(freshHero).toBeVisible();
+      await freshHero.click();
+      const freshEditor = freshPage.getByRole('dialog', { name: 'Edit movie' });
+      await expect(freshEditor.getByRole('radio', { name: '4.5 stars' })).toBeChecked();
+      await expect(freshEditor.getByLabel('Tags')).toHaveValue('neo-noir');
+      await closeEditor(freshEditor);
 
       await freshNav.getByRole('button', { name: 'History', exact: true }).click();
       await expect(freshPage.locator('main > button.row')).toHaveCount(2);

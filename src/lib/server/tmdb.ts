@@ -7,6 +7,7 @@ import {
   type SeriesStatus
 } from '../catalog';
 import { posterPattern } from '../movie';
+import { upstreamLimiter, type RequestLane } from './upstream-limiter';
 
 const isoDate = z.iso.date();
 
@@ -245,7 +246,19 @@ export type TmdbFetchResult<T> =
       message: string;
     };
 
-export async function tmdbSafe<T>(path: string, schema: z.ZodType<T>): Promise<TmdbFetchResult<T>> {
+function tmdbEndpointGroup(path: string): string {
+  if (path.startsWith('search/')) return 'search';
+  if (/^tv\/\d+\/season\/\d+/.test(path)) return 'tv-season';
+  if (path.startsWith('tv/')) return 'tv-detail';
+  if (path.startsWith('movie/')) return 'movie-detail';
+  return 'default';
+}
+
+export async function tmdbSafe<T>(
+  path: string,
+  schema: z.ZodType<T>,
+  options?: { lane?: RequestLane; endpoint?: string }
+): Promise<TmdbFetchResult<T>> {
   // SvelteKit's virtual env module doesn't exist when Bun imports the film parser directly.
   const { TMDB_TOKEN: token } = await import('$app/env/private');
   if (!token) {
@@ -255,48 +268,57 @@ export async function tmdbSafe<T>(path: string, schema: z.ZodType<T>): Promise<T
       message: 'TMDB search is not configured. Add an entry manually or set TMDB_TOKEN.'
     };
   }
-  const response = await fetch('https://api.themoviedb.org/3/' + path, {
-    headers: { Authorization: 'Bearer ' + token },
-    signal: AbortSignal.timeout(8000)
-  }).catch(() => null);
-  if (!response) {
-    return {
-      ok: false,
-      kind: 'upstream',
-      message: 'TMDB is unavailable. Check the API token or try again later.'
-    };
-  }
-  if (response.status === 429) {
-    const retryHeader = Number(response.headers.get('Retry-After'));
-    const retryAfterMs =
-      Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader * 1000 : undefined;
-    return {
-      ok: false,
-      kind: 'rate_limited',
-      retryAfterMs,
-      message: 'TMDB rate limit exceeded.'
-    };
-  }
-  if (response.status === 404) {
-    return { ok: false, kind: 'not_found', message: 'TMDB resource not found.' };
-  }
-  if (!response.ok) {
-    return {
-      ok: false,
-      kind: 'upstream',
-      message: 'TMDB is unavailable. Check the API token or try again later.'
-    };
-  }
-  const raw = await response.json().catch(() => null);
-  const data = schema.safeParse(raw);
-  if (!data.success) {
-    return { ok: false, kind: 'invalid', message: 'Unexpected TMDB data.' };
-  }
-  return { ok: true, data: data.data };
+  const lane = options?.lane ?? 'interactive';
+  const endpoint = options?.endpoint ?? tmdbEndpointGroup(path);
+  return upstreamLimiter.schedule('tmdb', endpoint, lane, async () => {
+    const response = await fetch('https://api.themoviedb.org/3/' + path, {
+      headers: { Authorization: 'Bearer ' + token },
+      signal: AbortSignal.timeout(8000)
+    }).catch(() => null);
+    if (!response) {
+      return {
+        ok: false,
+        kind: 'upstream',
+        message: 'TMDB is unavailable. Check the API token or try again later.'
+      };
+    }
+    if (response.status === 429) {
+      const retryHeader = Number(response.headers.get('Retry-After'));
+      const retryAfterMs =
+        Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader * 1000 : undefined;
+      upstreamLimiter.setCooldown('tmdb', Date.now() + (retryAfterMs ?? 10_000));
+      return {
+        ok: false,
+        kind: 'rate_limited',
+        retryAfterMs,
+        message: 'TMDB rate limit exceeded.'
+      };
+    }
+    if (response.status === 404) {
+      return { ok: false, kind: 'not_found', message: 'TMDB resource not found.' };
+    }
+    if (!response.ok) {
+      return {
+        ok: false,
+        kind: 'upstream',
+        message: 'TMDB is unavailable. Check the API token or try again later.'
+      };
+    }
+    const raw = await response.json().catch(() => null);
+    const data = schema.safeParse(raw);
+    if (!data.success) {
+      return { ok: false, kind: 'invalid', message: 'Unexpected TMDB data.' };
+    }
+    return { ok: true, data: data.data };
+  });
 }
 
-export async function tmdb<T>(path: string, schema: z.ZodType<T>): Promise<T> {
-  const result = await tmdbSafe(path, schema);
+export async function tmdb<T>(
+  path: string,
+  schema: z.ZodType<T>,
+  options?: { lane?: RequestLane; endpoint?: string }
+): Promise<T> {
+  const result = await tmdbSafe(path, schema, options);
   if (result.ok) return result.data;
   error(result.kind === 'unconfigured' ? 503 : 502, result.message);
 }

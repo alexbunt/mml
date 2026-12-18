@@ -157,28 +157,47 @@ export const catalogMutations = pgTable(
   (table) => [primaryKey({ columns: [table.userId, table.id] })]
 );
 
-export const seasonFetchQueue = pgTable(
-  'season_fetch_queue',
+export const fetchProviders = pgTable('fetch_providers', {
+  provider: text().primaryKey(),
+  paused: boolean().notNull().default(false),
+  cooldownUntil: timestamp('cooldown_until', { withTimezone: true }),
+  lastError: text('last_error'),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+});
+
+export const fetchJobs = pgTable(
+  'fetch_jobs',
   {
-    seasonId: uuid('season_id')
-      .primaryKey()
-      .references(() => catalog.id, { onDelete: 'cascade' }),
-    seriesId: uuid('series_id')
-      .notNull()
-      .references(() => catalog.id, { onDelete: 'cascade' }),
-    tmdbSeriesId: integer('tmdb_series_id').notNull(),
-    seasonNumber: integer('season_number').notNull(),
+    id: uuid().primaryKey().defaultRandom(),
+    dedupeKey: text('dedupe_key').notNull(),
+    provider: text().notNull(),
+    endpoint: text().notNull(),
+    kind: text().notNull(),
+    subjectId: uuid('subject_id').references(() => catalog.id, { onDelete: 'cascade' }),
+    parentId: uuid('parent_id').references(() => catalog.id, { onDelete: 'cascade' }),
+    label: text().notNull().default(''),
+    payload: jsonb().$type<Record<string, unknown>>().notNull(),
+    priority: integer().notNull().default(50),
+    status: text().notNull().default('queued'),
+    generation: integer().notNull().default(1),
+    leaseToken: uuid('lease_token'),
+    leasedUntil: timestamp('leased_until', { withTimezone: true }),
     attempts: integer().notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(5),
     nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
+    lastError: text('last_error'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-    lastError: text('last_error')
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
   },
   (table) => [
-    index('season_fetch_queue_due_idx').on(
+    uniqueIndex('fetch_jobs_dedupe_key_idx').on(table.dedupeKey),
+    index('fetch_jobs_claim_idx').on(
+      table.provider,
+      table.status,
+      table.priority,
       table.nextAttemptAt,
-      table.createdAt,
-      table.seasonNumber
+      table.createdAt
     ),
-    index('season_fetch_queue_series_idx').on(table.seriesId)
+    index('fetch_jobs_parent_idx').on(table.parentId)
   ]
 );

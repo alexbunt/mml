@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
-import { addManualMovie, signUp, uniqueUser, waitForSynced } from './helpers';
+import { addManualMovie, closeEditor, signUp, uniqueUser, waitForSynced } from './helpers';
 
 test.describe('Library CRUD, tracking, queue, filtering & export', () => {
   test('tracks a movie from Backlog to Watching, Watched, History, and Rewatch', async ({
@@ -26,14 +26,13 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await expect(editDialog.getByLabel('Runtime (min)', { exact: true })).toHaveCount(0);
     await editDialog.getByLabel('Status').selectOption('in-progress');
     await editDialog.getByLabel('Progress (min)').fill('60');
-    await editDialog.getByRole('button', { name: 'Save changes' }).click();
-    await expect(editDialog).toBeHidden();
+    const watchingCard = page.locator('.watching button', { hasText: 'Inception' });
+    await expect(watchingCard).toContainText('60 / 148 min');
+    await closeEditor(editDialog);
     await waitForSynced(page);
 
     // Appears in Continue watching with progress bar.
     await expect(page.getByRole('heading', { name: 'Continue watching' })).toBeVisible();
-    const watchingCard = page.locator('.watching button', { hasText: 'Inception' });
-    await expect(watchingCard).toContainText('60 / 148 min');
     const progress = watchingCard.locator('progress');
     await expect(progress).toHaveAttribute('value', '60');
     await expect(progress).toHaveAttribute('max', '148');
@@ -45,8 +44,7 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     const progressInput = editDialog.getByLabel('Progress (min)');
     await expect(progressInput).toHaveValue('148');
     await expect(progressInput).toBeDisabled();
-    await editDialog.getByRole('button', { name: 'Save changes' }).click();
-    await expect(editDialog).toBeHidden();
+    await closeEditor(editDialog);
     await waitForSynced(page);
 
     await expect(page.getByRole('heading', { name: 'Continue watching' })).toBeHidden();
@@ -70,11 +68,15 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await expect(editDialog.getByLabel('Status')).toHaveValue('in-progress');
     await expect(editDialog.getByLabel('Progress (min)')).toHaveValue('0');
     await expect(editDialog.getByText('Viewing history (2)')).toBeVisible();
-    await editDialog.getByRole('button', { name: 'Save changes' }).click();
-    await expect(editDialog).toBeHidden();
+    await closeEditor(editDialog);
     await waitForSynced(page);
+    await page.reload();
+    await page
+      .getByRole('navigation', { name: 'Library views' })
+      .getByRole('button', { name: 'History' })
+      .click();
 
-    // History now lists both viewings, and Continue watching shows 0 / 148 min.
+    // History retains both viewings, and Continue watching shows 0 / 148 min.
     await expect(historyRows).toHaveCount(2);
     await expect(page.locator('main')).toContainText('Started');
     await expect(page.locator('main')).toContainText('Watched');
@@ -227,7 +229,8 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await addManualMovie(page, { title: 'Export Two', year: 2024, favourite: true });
     await waitForSynced(page);
 
-    await page.getByRole('button', { name: 'Account settings' }).click();
+    await page.getByRole('button', { name: 'Account menu' }).click();
+    await page.getByRole('menuitem', { name: 'Account settings' }).click();
     const accountDialog = page.getByRole('dialog', { name: 'Account settings' });
     await expect(accountDialog).toBeVisible();
 
@@ -269,7 +272,7 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
 
     // Cancel returns to editing without deleting.
     await editDialog.getByRole('button', { name: 'Cancel' }).click();
-    await expect(editDialog.getByRole('button', { name: 'Save changes' })).toBeVisible();
+    await expect(editDialog.getByLabel('Status')).toHaveValue('backlog');
 
     // Confirm deletion.
     await editDialog.getByRole('button', { name: 'Remove movie' }).click();

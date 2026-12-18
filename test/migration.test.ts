@@ -17,9 +17,10 @@ import {
   catalogMutations,
   catalogReferences,
   editions,
+  fetchJobs,
+  fetchProviders,
   ownership,
   ownershipMutations,
-  seasonFetchQueue,
   tracking
 } from '../src/lib/server/movie-schema';
 import type { LibraryEntry } from '../src/lib/tracking';
@@ -83,7 +84,8 @@ test.skipIf(!integration)(
         expect(await db.select().from(catalogReferences)).toEqual([]);
         expect(await db.select().from(tracking)).toEqual([]);
         expect(await db.select().from(catalogMutations)).toEqual([]);
-        expect(await db.select().from(seasonFetchQueue)).toEqual([]);
+        expect(await db.select().from(fetchJobs)).toEqual([]);
+        expect(await db.select().from(fetchProviders)).toEqual([]);
       } finally {
         await sql.end();
       }
@@ -160,7 +162,7 @@ test.skipIf(!integration)(
 
         await execMigrationFile(sql, 'drizzle/0004_cross_media_catalog_and_tracking.sql');
         await execMigrationFile(sql, 'drizzle/0005_parts_and_editions.sql');
-        await execMigrationFile(sql, 'drizzle/0006_season_fetch_queue.sql');
+        await execMigrationFile(sql, 'drizzle/0006_fetch_queue.sql');
 
         // Verify converted data through Drizzle against the new schema.
         const db = drizzle(sql, { schema: { ...authSchema, ...mediaSchema } });

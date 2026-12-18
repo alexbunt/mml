@@ -56,6 +56,32 @@ function seriesEntry(title: string): Extract<CatalogEntry, { format: 'series' }>
   };
 }
 
+async function makeTvSeason(title: string, tmdbId: number) {
+  const series = seriesEntry(title);
+  series.references = [{ provider: 'tmdb', mediaType: 'tv', externalId: String(tmdbId) }];
+  const season: Extract<CatalogEntry, { format: 'season' }> = {
+    ...series,
+    id: await partId(series.id, 'season', 1),
+    format: 'season',
+    title: 'Season 1',
+    references: [{ provider: 'tmdb', mediaType: 'tv-season', externalId: String(tmdbId * 10) }],
+    metadata: { parentId: series.id, number: 1, episodeCount: 1 }
+  };
+  const episode: Extract<CatalogEntry, { format: 'episode' }> = {
+    ...season,
+    id: await partId(season.id, 'episode', 1),
+    format: 'episode',
+    title: 'Pilot',
+    references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: String(tmdbId * 100) }],
+    metadata: { parentId: season.id, number: 1, runtime: 42 }
+  };
+  const loadedSeason = {
+    ...season,
+    metadata: { ...season.metadata, loadedEpisodeNumbers: [1] }
+  };
+  return { series, season, loadedSeason, episode };
+}
+
 function makeLegacyMovie(overrides: Partial<LegacyMovie> = {}): LegacyMovie {
   return {
     ...newMovie(
@@ -126,6 +152,23 @@ describe('Library sync engine & offline store', () => {
       await lib.destroy();
     });
     return { lib, owner, stop };
+  }
+
+  function captureCatchupTimers() {
+    const scheduled: Array<{ delay: number; run: () => Promise<void> }> = [];
+    const realSetTimeout = window.setTimeout.bind(window);
+    vi.spyOn(window, 'setTimeout').mockImplementation(((
+      fn: TimerHandler,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (typeof delay === 'number' && delay >= 1500 && typeof fn === 'function') {
+        scheduled.push({ delay, run: async () => void (await fn(...args)) });
+        return 900000 + scheduled.length;
+      }
+      return realSetTimeout(fn, delay, ...args);
+    }) as typeof window.setTimeout);
+    return scheduled;
   }
 
   beforeEach(() => {
@@ -2242,8 +2285,11 @@ describe('Library sync engine & offline store', () => {
     // Concurrent calls for the same season share one network request.
     const loadA = lib.loadSeasonEpisodes(seriesId, 1);
     const loadB = lib.loadSeasonEpisodes(seriesId, 1);
-    expect(seasonFetchCount).toBe(1);
-    gate.resolve(Response.json({ season: season1, episodes: [ep1, ep2] }));
+    try {
+      await vi.waitFor(() => expect(seasonFetchCount).toBe(1));
+    } finally {
+      gate.resolve(Response.json({ season: season1, episodes: [ep1, ep2] }));
+    }
     const [resA, resB] = await Promise.all([loadA, loadB]);
     expect(resA.map((e) => e.id)).toEqual([ep1Id, ep2Id]);
     expect(resB.map((e) => e.id)).toEqual([ep1Id, ep2Id]);
@@ -2267,6 +2313,54 @@ describe('Library sync engine & offline store', () => {
     await expect(offlineLib.loadSeasonEpisodes(seriesId, 2)).rejects.toThrow(
       'Connect to load episodes for this season.'
     );
+  });
+
+  it('serializes a season request against an in-flight catalog pull', async () => {
+    const { series, season, loadedSeason, episode } = await makeTvSeason('Severance', 95396);
+    const releasePull = deferred<void>();
+    const order: string[] = [];
+    let holdPull = false;
+    let pullStarted = false;
+    fetchSpy.mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path === `/api/catalog/tv/${series.id}/seasons/1` && init?.method === 'POST') {
+        order.push('season request');
+        return Response.json({ season: loadedSeason, episodes: [episode] });
+      }
+      if (path === '/api/tracking') return Response.json([]);
+      if (path === '/api/catalog') {
+        if (holdPull) {
+          pullStarted = true;
+          await releasePull.promise;
+          order.push('catalog response');
+        }
+        return Response.json([series, season]);
+      }
+      throw new Error(`Unexpected fetch: ${path}`);
+    });
+
+    const { lib } = createLibrary();
+    await vi.waitFor(() => {
+      expect(lib.catalog).toHaveLength(2);
+      expect(lib.syncing).toBe(false);
+    });
+
+    holdPull = true;
+    const pull = lib.sync();
+    try {
+      await vi.waitFor(() => expect(pullStarted).toBe(true));
+      const load = lib.loadSeasonEpisodes(series.id, 1);
+      releasePull.resolve();
+      const [, episodes] = await Promise.all([pull, load]);
+      expect(episodes).toEqual([episode]);
+      expect(order).toEqual(['catalog response', 'season request']);
+      await vi.waitFor(() =>
+        expect(lib.catalog).toEqual(expect.arrayContaining([loadedSeason, episode]))
+      );
+    } finally {
+      releasePull.resolve();
+      await pull;
+    }
   });
 
   it('toggles episodes watched/unwatched/watch-again offline and syncs with per-row idempotency keys and optimistic locking', async () => {
@@ -2662,6 +2756,67 @@ describe('Library sync engine & offline store', () => {
     });
   });
 
+  it('preserves unchanged episode conflicts when marking a season watched', async () => {
+    const { series, loadedSeason, episode } = await makeTvSeason('Andor', 83867);
+    const nextEpisode = {
+      ...episode,
+      id: await partId(loadedSeason.id, 'episode', 2),
+      title: 'Episode 2',
+      references: [],
+      metadata: { ...episode.metadata, number: 2 }
+    };
+    const makeTracked = (entry: CatalogEntry): LibraryEntry => ({
+      entry,
+      tracking: { ...newTracking(entry, 1), version: 1 }
+    });
+    let first = makeTracked(episode);
+    let next = makeTracked(nextEpisode);
+    const remote = {
+      ...first,
+      tracking: { ...first.tracking, version: 2, notes: 'Edited on another device' }
+    };
+    const writes: string[] = [];
+    fetchSpy.mockImplementation(async (input, init) => {
+      if (String(input) === '/api/tracking' && init?.method === 'PUT') {
+        const tracking = JSON.parse(String(init.body)) as Tracking;
+        writes.push(tracking.entryId);
+        if (tracking.entryId === episode.id) {
+          first = remote;
+          return Response.json(remote, { status: 409 });
+        }
+        next = { entry: nextEpisode, tracking: { ...tracking, version: tracking.version + 1 } };
+        return Response.json(next);
+      }
+      return snapshot(input, [first, next], [series, loadedSeason]);
+    });
+
+    const { lib } = createLibrary();
+    await vi.waitFor(() => expect(lib.items).toHaveLength(2));
+    await lib.setEpisodeWatched(episode.id, true, '2026-04-01');
+    const conflictRow = () => lib.pendingRows.find((row) => row.entryId === episode.id);
+    await vi.waitFor(() => {
+      expect(conflictRow()?.conflict).toEqual(remote.tracking);
+      expect(lib.syncing).toBe(false);
+    });
+
+    expect(await lib.markSeasonWatched(loadedSeason.id, undefined, '2026-04-02')).toBe(1);
+    await vi.waitFor(() =>
+      expect(lib.itemFor(nextEpisode.id)?.tracking).toMatchObject({
+        version: 2,
+        status: 'completed',
+        history: [{ started: null, finished: '2026-04-02' }]
+      })
+    );
+    expect(conflictRow()).toMatchObject({
+      conflict: remote.tracking,
+      tracking: {
+        status: 'completed',
+        history: [{ started: null, finished: '2026-04-01' }]
+      }
+    });
+    expect(writes).toEqual([episode.id, nextEpisode.id]);
+  });
+
   it('skips TMDB fetch for manual seasons, fetches TMDB seasons with only manual episodes, and preserves server queueOrder on non-queued saveEntryTracking', async () => {
     const owner = `tv-edge-${crypto.randomUUID()}`;
     const seriesId = crypto.randomUUID();
@@ -2917,19 +3072,7 @@ describe('Library sync engine & offline store', () => {
     const { lib } = createLibrary();
     await vi.waitFor(() => expect(lib.loading).toBe(false));
 
-    const scheduled: Array<{ delay: number; run: () => void }> = [];
-    const realSetTimeout = window.setTimeout.bind(window);
-    vi.spyOn(window, 'setTimeout').mockImplementation(((
-      fn: TimerHandler,
-      delay?: number,
-      ...args: unknown[]
-    ) => {
-      if (typeof delay === 'number' && delay >= 1500 && typeof fn === 'function') {
-        scheduled.push({ delay, run: () => fn(...args) });
-        return (900000 + scheduled.length) as unknown as number;
-      }
-      return realSetTimeout(fn, delay, ...args);
-    }) as typeof window.setTimeout);
+    const scheduled = captureCatchupTimers();
 
     await lib.importTmdbSeries(216083, true);
     expect(lib.catalog.filter((e) => e.format === 'episode')).toEqual([]);
@@ -2938,7 +3081,7 @@ describe('Library sync engine & offline store', () => {
     // Simulate server queue completing Season 1 before the catch-up timer fires.
     serverCatalog = [seriesEntry, season1Loaded, ep1];
     const pullsBefore = catalogPulls;
-    scheduled.shift()!.run();
+    await scheduled.shift()!.run();
 
     await vi.waitFor(() =>
       expect(lib.catalog.map((e) => e.id).sort()).toEqual([seriesId, season1Id, ep1Id].sort())
@@ -2947,5 +3090,71 @@ describe('Library sync engine & offline store', () => {
 
     // Once all TMDB seasons are loaded, no further catch-up timers are scheduled.
     expect(scheduled).toEqual([]);
+  });
+
+  it('coalesces overlapping catch-up polls after a second series import', async () => {
+    const first = await makeTvSeason('Pluto', 216083);
+    const second = await makeTvSeason('Andor', 83867);
+    const imports = new Map([
+      [216083, first],
+      [83867, second]
+    ]);
+    let serverCatalog: CatalogEntry[] = [];
+    let catalogPulls = 0;
+    fetchSpy.mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path === '/api/catalog/tv' && init?.method === 'POST') {
+        const { series, season } = imports.get(JSON.parse(String(init.body)).tmdbId)!;
+        serverCatalog.push(series, season);
+        return Response.json({ entry: series, seasons: [season], library: null, queued: 1 });
+      }
+      if (path === '/api/tracking') return Response.json([]);
+      if (path === '/api/catalog') {
+        catalogPulls++;
+        return Response.json(serverCatalog);
+      }
+      throw new Error(`Unexpected fetch: ${path}`);
+    });
+
+    const { lib, owner } = createLibrary();
+    await vi.waitFor(() => {
+      expect(lib.loading).toBe(false);
+      expect(lib.syncing).toBe(false);
+    });
+    const scheduled = captureCatchupTimers();
+    await lib.importTmdbSeries(216083, false);
+    expect(scheduled).toHaveLength(1);
+    const pullsBefore = catalogPulls;
+
+    const releaseLock = deferred<void>();
+    const lockRequests = vi.spyOn(navigator.locks, 'request');
+    const heldLock = navigator.locks.request(`mml-sync-${owner}`, () => releaseLock.promise);
+    const nextImport = lib.importTmdbSeries(83867, false);
+    let stalePoll: Promise<void> | undefined;
+    try {
+      // Queue the old poll behind the new import, which supersedes it before it gets the lock.
+      await vi.waitFor(() => expect(lockRequests).toHaveBeenCalledTimes(2));
+      stalePoll = scheduled.shift()!.run();
+      await vi.waitFor(() => expect(lockRequests).toHaveBeenCalledTimes(3));
+      releaseLock.resolve();
+      await Promise.all([nextImport, stalePoll, lockRequests.mock.results[2].value]);
+      expect(catalogPulls).toBe(pullsBefore);
+      expect(scheduled).toHaveLength(1);
+
+      serverCatalog = [first, second].flatMap(({ series, loadedSeason, episode }) => [
+        series,
+        loadedSeason,
+        episode
+      ]);
+      await scheduled.shift()!.run();
+      await vi.waitFor(() =>
+        expect(lib.catalog).toEqual(expect.arrayContaining([first.episode, second.episode]))
+      );
+      expect(catalogPulls).toBe(pullsBefore + 1);
+      expect(scheduled).toEqual([]);
+    } finally {
+      releaseLock.resolve();
+      await Promise.all([heldLock, nextImport, stalePoll]);
+    }
   });
 });

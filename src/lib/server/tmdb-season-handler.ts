@@ -1,0 +1,178 @@
+import { and, eq } from 'drizzle-orm';
+import { z } from 'zod';
+import type { CatalogEntry } from '../catalog';
+import { seasonEpisodesLoaded, sortParts, type EpisodeEntry, type SeasonEntry } from '../tv';
+import { catalogEntryColumns, importTmdbTvSeason } from './catalog';
+import { db } from './db';
+import {
+  registerFetchHandler,
+  type FetchHandlerResult
+} from './fetch-queue';
+import { catalog, fetchJobs } from './movie-schema';
+import {
+  tmdbSafe,
+  tvSeasonDetail,
+  type TmdbFetchResult,
+  type TmdbSeasonEpisodesDetail
+} from './tmdb';
+import type { RequestLane } from './upstream-limiter';
+
+export const TMDB_TV_SEASON_KIND = 'tmdb.tv_season';
+
+export function tmdbSeasonDedupeKey(seasonId: string): string {
+  return `tmdb:tv-season:${seasonId.toLowerCase()}`;
+}
+
+export const tmdbSeasonPayloadSchema = z.strictObject({
+  seasonId: z.uuid().toLowerCase(),
+  seriesId: z.uuid().toLowerCase(),
+  tmdbSeriesId: z.int().positive(),
+  seasonNumber: z.int().positive()
+});
+
+export type SeasonImportOutcome =
+  | { ok: true; season: SeasonEntry; episodes: EpisodeEntry[] }
+  | {
+      ok: false;
+      status: 400 | 404 | 409 | 502 | 503;
+      kind?: 'unconfigured' | 'not_found' | 'rate_limited' | 'upstream' | 'invalid' | 'conflict';
+      retryAfterMs?: number;
+      message: string;
+    };
+
+export type SeasonFetcher = (
+  tmdbSeriesId: number,
+  seasonNumber: number,
+  season: SeasonEntry,
+  lane: RequestLane
+) => Promise<TmdbFetchResult<TmdbSeasonEpisodesDetail>>;
+
+export function tvSeasonSchemaFor(season: SeasonEntry, seasonNumber: number) {
+  return tvSeasonDetail.refine(
+    (result) =>
+      result.seasonNumber === seasonNumber &&
+      season.references.some(
+        (ref) =>
+          ref.provider === 'tmdb' &&
+          ref.mediaType === 'tv-season' &&
+          ref.externalId === String(result.seasonId)
+      )
+  );
+}
+
+const defaultFetchSeason: SeasonFetcher = (tmdbSeriesId, seasonNumber, season, lane) =>
+  tmdbSafe(`tv/${tmdbSeriesId}/season/${seasonNumber}`, tvSeasonSchemaFor(season, seasonNumber), {
+    lane,
+    endpoint: 'tv-season'
+  });
+
+async function readSeasonState(seasonId: string, database = db) {
+  const [seasonRow] = await database
+    .select(catalogEntryColumns)
+    .from(catalog)
+    .where(eq(catalog.id, seasonId));
+  const season = seasonRow as CatalogEntry | undefined;
+  if (!season || season.format !== 'season') return null;
+  const episodes = sortParts(
+    (await database
+      .select(catalogEntryColumns)
+      .from(catalog)
+      .where(and(eq(catalog.parentId, seasonId), eq(catalog.format, 'episode')))) as EpisodeEntry[]
+  );
+  return { season, episodes };
+}
+
+const inFlightSeasons = new Map<string, Promise<SeasonImportOutcome>>();
+
+export function loadAndImportTmdbSeason(
+  seasonId: string,
+  externalSeriesId: number,
+  seasonNumber: number,
+  database = db,
+  fetchSeason: SeasonFetcher = defaultFetchSeason,
+  lane: RequestLane = 'interactive'
+): Promise<SeasonImportOutcome> {
+  const normalizedId = seasonId.toLowerCase();
+  const existing = inFlightSeasons.get(normalizedId);
+  if (existing) return existing;
+
+  const promise = (async (): Promise<SeasonImportOutcome> => {
+    try {
+      const state = await readSeasonState(normalizedId, database);
+      if (!state) return { ok: false, status: 404, kind: 'not_found', message: 'Season not found.' };
+      if (seasonEpisodesLoaded(state.season, state.episodes)) {
+        await database
+          .delete(fetchJobs)
+          .where(
+            and(
+              eq(fetchJobs.dedupeKey, tmdbSeasonDedupeKey(normalizedId)),
+              eq(fetchJobs.status, 'queued')
+            )
+          );
+        return { ok: true, season: state.season, episodes: state.episodes };
+      }
+
+      const fetched = await fetchSeason(externalSeriesId, seasonNumber, state.season, lane);
+      if (!fetched.ok) {
+        return {
+          ok: false,
+          status: fetched.kind === 'unconfigured' ? 503 : 502,
+          kind: fetched.kind,
+          retryAfterMs: fetched.retryAfterMs,
+          message: fetched.message
+        };
+      }
+
+      const saved = await database.transaction((tx) =>
+        importTmdbTvSeason(tx, normalizedId, fetched.data.episodes)
+      );
+      if ('status' in saved && saved.status !== undefined) {
+        return {
+          ok: false,
+          status: saved.status,
+          kind: saved.status === 409 ? 'conflict' : 'not_found',
+          message: saved.message ?? 'Could not import season.'
+        };
+      }
+      return { ok: true, season: saved.season!, episodes: saved.episodes! };
+    } finally {
+      inFlightSeasons.delete(normalizedId);
+    }
+  })();
+
+  inFlightSeasons.set(normalizedId, promise);
+  return promise;
+}
+
+export function seasonOutcomeToFetchResult(outcome: SeasonImportOutcome): FetchHandlerResult {
+  if (outcome.ok) {
+    return { kind: 'ok', detail: `${outcome.episodes.length} episodes` };
+  }
+  if (outcome.kind === 'unconfigured') {
+    return { kind: 'unconfigured', message: outcome.message };
+  }
+  if (outcome.kind === 'rate_limited') {
+    return { kind: 'rate_limited', retryAfterMs: outcome.retryAfterMs, message: outcome.message };
+  }
+  if (outcome.kind === 'not_found' || outcome.kind === 'conflict') {
+    return { kind: 'permanent', message: outcome.message };
+  }
+  return { kind: 'retryable', message: outcome.message };
+}
+
+registerFetchHandler(TMDB_TV_SEASON_KIND, {
+  provider: 'tmdb',
+  endpoint: 'tv-season',
+  payloadSchema: tmdbSeasonPayloadSchema,
+  async run(payload, { database }) {
+    const outcome = await loadAndImportTmdbSeason(
+      payload.seasonId,
+      payload.tmdbSeriesId,
+      payload.seasonNumber,
+      database,
+      defaultFetchSeason,
+      'background'
+    );
+    return seasonOutcomeToFetchResult(outcome);
+  }
+});

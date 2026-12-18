@@ -1,7 +1,14 @@
 import { expect, test } from '@playwright/test';
 import type { CatalogEntry } from '../src/lib/catalog';
 import type { LibraryEntry } from '../src/lib/tracking';
-import { addManualMovie, getSessionUserId, signUp, uniqueUser, waitForSynced } from './helpers';
+import {
+  addManualMovie,
+  closeEditor,
+  getSessionUserId,
+  signUp,
+  uniqueUser,
+  waitForSynced
+} from './helpers';
 
 test('separates shared Dune catalog entries from private library and tracking', async ({
   page: alice,
@@ -103,9 +110,15 @@ test('separates shared Dune catalog entries from private library and tracking', 
     const aliceEdit = alice.getByRole('dialog', { name: 'Edit movie' });
     await aliceEdit.getByLabel('Status').selectOption('queued');
     await aliceEdit.getByLabel('Private notes').fill('Alice’s notes');
-    await aliceEdit.getByRole('button', { name: 'Save changes' }).click();
-    await expect(aliceEdit).toBeHidden();
+    await closeEditor(aliceEdit);
     await waitForSynced(alice);
+    const aliceTracking = await alice.request.get('/api/tracking', {
+      headers: { 'X-MML-User': aliceId }
+    });
+    await expect(aliceTracking).toBeOK();
+    expect(await aliceTracking.json()).toMatchObject([
+      { entry: { title }, tracking: { status: 'queued', notes: 'Alice’s notes' } }
+    ]);
     await aliceNav.getByRole('button', { name: 'Queue', exact: true }).click();
     await expect(alice.locator('main .row button > strong')).toHaveText([title]);
 
@@ -474,8 +487,7 @@ test('converges concurrent exact-reference adds after a lost response and signal
     await alice.locator('section.cards button.card', { hasText: title }).click();
     const aliceEdit = alice.getByRole('dialog', { name: 'Edit movie' });
     await aliceEdit.getByLabel('Private notes').fill('Alice keeps this');
-    await aliceEdit.getByRole('button', { name: 'Save changes' }).click();
-    await expect(aliceEdit).toBeHidden();
+    await closeEditor(aliceEdit);
     await waitForSynced(alice);
 
     const bobEntryRes = await bob.request.post('/api/catalog', {
@@ -543,7 +555,9 @@ test('converges concurrent exact-reference adds after a lost response and signal
     const afterAliceTracking: LibraryEntry[] = await (
       await alice.request.get('/api/tracking', { headers: { 'X-MML-User': aliceId } })
     ).json();
-    expect(afterAliceTracking.map((item) => item.entry.id)).toEqual([canonicalId]);
+    expect(afterAliceTracking).toMatchObject([
+      { entry: { id: canonicalId }, tracking: { notes: 'Alice keeps this' } }
+    ]);
     const afterBobTracking: LibraryEntry[] = await (
       await bob.request.get('/api/tracking', { headers: { 'X-MML-User': bobId } })
     ).json();

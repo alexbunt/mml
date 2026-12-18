@@ -12,7 +12,7 @@ import {
 import { catalogEntryColumns } from '#lib/server/catalog.ts';
 import { db } from '#lib/server/db.ts';
 import { catalog } from '#lib/server/movie-schema.ts';
-import { loadAndImportTmdbSeason } from '#lib/server/season-queue.ts';
+import { loadAndImportTmdbSeason } from '#lib/server/tmdb-season-handler.ts';
 
 const uuidSchema = z.uuid().toLowerCase();
 const positiveIntParam = /^[1-9]\d*$/;

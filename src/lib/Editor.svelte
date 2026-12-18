@@ -174,7 +174,6 @@
       | 'isInLibrary'
       | 'itemFor'
       | 'add'
-      | 'save'
       | 'importTmdbSeries'
       | 'loadSeasonEpisodes'
       | 'setEpisodeWatched'
@@ -224,8 +223,11 @@
     const stars = score / 2;
     return `${stars} ${stars === 1 ? 'star' : 'stars'}`;
   }
+  let saveStatus = $state('');
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  let saving: Promise<boolean> | undefined;
 
-  let seriesTab = $state<'details' | 'seasons'>('details');
+  let seriesTab = $state<'details' | 'seasons'>('seasons');
   let canonicalSeries = $derived.by((): SeriesEntry | undefined => {
     if (!item || item.entry.format !== 'series') return undefined;
     const canonicalId = library.canonicalIdOf(item.entry.id);
@@ -331,6 +333,7 @@
       !canonicalSeries
     )
       return;
+    if (!(await flushChanges())) return;
     pending = 'open';
     try {
       const existing = await library.readEntryItem(part.id);
@@ -353,8 +356,8 @@
     }
   }
 
-  function backToSeries() {
-    if (!stashedSeries) return;
+  async function backToSeries() {
+    if (!stashedSeries || !(await flushChanges())) return;
     const saved = stashedSeries;
     stashedSeries = null;
     item = structuredClone(saved.item);
@@ -564,47 +567,100 @@
     }
   }
 
-  async function save(deleted = false) {
-    if (!item || !sourceItem || busy) return;
-    message = '';
-    try {
-      const draft = deleted
-        ? { entry: sourceItem.entry, tracking: { ...sourceItem.tracking, deleted: true } }
-        : $state.snapshot(item);
-      if (!deleted) {
-        draft.tracking.tags = [
-          ...new Set(
-            tags
-              .split(',')
-              .map((t) => t.trim())
-              .filter(Boolean)
-          )
-        ];
-        if (hasMinuteProgress(draft)) {
-          const runtime = draft.entry.metadata.runtime ?? null;
-          if (runtime && draft.tracking.status === 'completed')
-            draft.tracking.progress.minutes = runtime;
-          if (runtime && draft.tracking.progress.minutes > runtime)
-            throw new Error('Progress exceeds runtime.');
+  function draftTracking() {
+    if (!item) return undefined;
+    const tracking = $state.snapshot(item.tracking);
+    tracking.tags = [...new Set(tags.split(',').map((tag) => tag.trim()).filter(Boolean))];
+    return tracking;
+  }
+
+  $effect(() => {
+    const tracking = draftTracking();
+    const baseline = sourceItem?.tracking;
+    clearTimeout(saveTimer);
+    if (!tracking || !baseline || JSON.stringify(tracking) === JSON.stringify(baseline)) return;
+    saveStatus = '';
+    saveTimer = setTimeout(() => void flushChanges(), 250);
+    return () => clearTimeout(saveTimer);
+  });
+
+  async function flushChanges(): Promise<boolean> {
+    clearTimeout(saveTimer);
+    if (saving) {
+      if (!(await saving)) return false;
+      return flushChanges();
+    }
+    if (!item || !sourceItem) return true;
+    const tracking = draftTracking()!;
+    if (JSON.stringify(tracking) === JSON.stringify(sourceItem.tracking)) return true;
+
+    const current = $state.snapshot(item);
+    const baseline = structuredClone(sourceItem.tracking);
+    const tracked = !isUntracked;
+    saving = (async () => {
+      try {
+        message = '';
+        if (
+          hasMinuteProgress(current) &&
+          (tracking.progress.format === 'movie' || tracking.progress.format === 'episode')
+        ) {
+          const runtime = current.entry.metadata.runtime;
+          if (runtime && tracking.status === 'completed') tracking.progress.minutes = runtime;
+          if (runtime && tracking.progress.minutes > runtime) throw new Error('Progress exceeds runtime.');
         }
-        if (draft.tracking.status === 'queued' && originalStatus !== 'queued')
-          draft.tracking.queueOrder = Date.now();
+        if (tracking.status === 'queued' && baseline.status !== 'queued') tracking.queueOrder = Date.now();
+        const parsed = libraryEntrySchema.safeParse({ entry: current.entry, tracking });
+        if (!parsed.success) throw new Error(parsed.error.issues[0].message);
+        pending = 'save';
+        saveStatus = 'Saving…';
+        const canonical = { ...parsed.data.entry, id: library.canonicalIdOf(parsed.data.entry.id) };
+        const saved = await library.saveEntryTracking(canonical, parsed.data.tracking, {
+          base: baseline,
+          tracked
+        });
+        if (!item) return false;
+        item.entry.id = saved.entryId;
+        item.tracking = structuredClone(saved);
+        sourceItem = $state.snapshot(item);
+        isUntracked = false;
+        tags = saved.tags.join(', ');
+        originalStatus = saved.status;
+        originalHistory = structuredClone(saved.history);
+        originalProgress = progressValueOf(item) ?? 0;
+        autoHistory = false;
+        autoProgress = false;
+        saveStatus = 'Changes saved';
+        return true;
+      } catch (error) {
+        message = error instanceof Error ? error.message : 'Could not save changes.';
+        saveStatus = '';
+        return false;
+      } finally {
+        pending = undefined;
       }
-      const parsed = libraryEntrySchema.safeParse(draft);
-      if (!parsed.success) throw new Error(parsed.error.issues[0].message);
-      pending = deleted ? 'remove' : 'save';
-      if (isUntracked) {
-        await library.saveEntryTracking(parsed.data.entry, parsed.data.tracking);
-      } else {
-        await library.save(parsed.data.tracking);
-      }
-      if (stashedSeries) {
-        backToSeries();
-      } else {
-        close();
-      }
-    } catch (e) {
-      message = (e as Error).message;
+    })();
+    const result = await saving;
+    saving = undefined;
+    return result;
+  }
+
+  async function requestClose() {
+    if (!busy && (await flushChanges())) close();
+  }
+
+  async function remove() {
+    if (!(await flushChanges()) || !item || !sourceItem) return;
+    pending = 'remove';
+    try {
+      const canonical = { ...item.entry, id: library.canonicalIdOf(item.entry.id) };
+      await library.saveEntryTracking(canonical, { ...sourceItem.tracking, deleted: true }, {
+        base: sourceItem.tracking,
+        tracked: true
+      });
+      if (stashedSeries) await backToSeries();
+      else close();
+    } catch (error) {
+      message = error instanceof Error ? error.message : 'Could not remove entry.';
     } finally {
       pending = undefined;
     }
@@ -678,7 +734,8 @@
   bind:this={dialog}
   onclose={close}
   oncancel={(event) => {
-    if (busy) event.preventDefault();
+    event.preventDefault();
+    void requestClose();
   }}
   aria-labelledby="editor-title"
 >
@@ -698,7 +755,7 @@
           <Heart size={15} fill={item.tracking.favourite ? 'currentColor' : 'none'} />Favourite
         </button>
       {/if}
-      <button class="icon" aria-label="Close" disabled={busy} onclick={close}><X size={20} /></button>
+      <button class="icon" aria-label="Close" disabled={busy} onclick={() => void requestClose()}><X size={20} /></button>
     </div>
   </div>
   {#if !item && !entry}
@@ -908,7 +965,7 @@
         class="danger"
         disabled={busy}
         aria-busy={pending === 'remove'}
-        onclick={() => save(true)}
+        onclick={() => void remove()}
       >
         {#if pending === 'remove'}
           <LoaderCircle size={18} class="motion-safe:animate-spin" />Removing…
@@ -921,17 +978,14 @@
     {@const labels = statusLabels(item.entry.format)}
     <form
       class="grid gap-5"
-      onsubmit={(e) => {
-        e.preventDefault();
-        void save();
-      }}
+      onsubmit={(e) => e.preventDefault()}
     >
       {#if stashedSeries}
         <button
           type="button"
           class="link justify-self-start"
           disabled={busy}
-          onclick={backToSeries}
+          onclick={() => void backToSeries()}
         >
           <ArrowLeft size={15} />Back to {stashedSeries.canonicalSeries.title}
         </button>
@@ -1192,13 +1246,7 @@
           {:else}
             <span></span>
           {/if}
-          <button disabled={busy} class="primary" aria-busy={pending === 'save'}>
-            {#if pending === 'save'}
-              <LoaderCircle size={18} class="motion-safe:animate-spin" />Saving…
-            {:else}
-              Save changes
-            {/if}
-          </button>
+          {#if saveStatus}<span role="status">{saveStatus}</span>{/if}
         </div>
       {/if}
     </form>

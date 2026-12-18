@@ -83,8 +83,13 @@
   let isTmdb = $derived(tmdbSeriesId(series) !== null);
   const currentDay = today();
 
-  // Writable derived defaults for manual season/episode creation; preserve selected season across catalog updates.
-  let seasonNumber = $derived(seasons.reduce((max, s) => Math.max(max, s.metadata.number), 0) + 1);
+  let seasonNumberDraft = $state<number | null | undefined>(undefined);
+  let defaultSeasonNumber = $derived(
+    seasons.reduce((max, s) => Math.max(max, s.metadata.number), 0) + 1
+  );
+  let seasonNumber = $derived(
+    seasonNumberDraft === undefined ? defaultSeasonNumber : seasonNumberDraft
+  );
   let seasonTitle = $state('');
   let seasonAirDate = $state('');
   let selectedEpisodeSeasonId = $state('');
@@ -93,10 +98,17 @@
       ? selectedEpisodeSeasonId
       : (seasons[0]?.id ?? '')
   );
-  let episodeNumber = $derived.by(() => {
+  $effect(() => {
+    if (!selectedEpisodeSeasonId && seasons.length) selectedEpisodeSeasonId = seasons[0].id;
+  });
+  let episodeNumberDraft = $state<number | null | undefined>(undefined);
+  let defaultEpisodeNumber = $derived.by(() => {
     const eps = episodesBySeason.get(episodeSeasonId) ?? [];
     return eps.reduce((max, ep) => Math.max(max, ep.metadata.number), 0) + 1;
   });
+  let episodeNumber = $derived(
+    episodeNumberDraft === undefined ? defaultEpisodeNumber : episodeNumberDraft
+  );
   let episodeTitle = $state('');
   let episodeRuntime = $state<number | null>(null);
   let episodeAirDate = $state('');
@@ -219,7 +231,7 @@
       const id = await addPart(series.id, 'season', num, seasonTitle, seasonAirDate);
       seasonTitle = '';
       seasonAirDate = '';
-      seasonNumber = num + 1;
+      seasonNumberDraft = undefined;
       if (!selectedEpisodeSeasonId) selectedEpisodeSeasonId = id;
     });
   }
@@ -236,7 +248,7 @@
       episodeTitle = '';
       episodeRuntime = null;
       episodeAirDate = '';
-      episodeNumber = num + 1;
+      episodeNumberDraft = undefined;
     });
   }
 </script>
@@ -425,12 +437,17 @@
     <div class="grid gap-3 mt-3">
       <div class="grid grid-cols-3 gap-2">
         <label>
-          Season #<input type="number" min="1" bind:value={seasonNumber} readonly={actionBusy} />
+          Season #<input
+            type="number"
+            min="1"
+            bind:value={() => seasonNumber, (value) => (seasonNumberDraft = value)}
+            readonly={actionBusy}
+          />
         </label>
         <label>
           Season title<input
             bind:value={seasonTitle}
-            placeholder={`Season ${seasonNumber}`}
+            placeholder={`Season ${seasonNumber ?? defaultSeasonNumber}`}
             readonly={actionBusy}
           />
         </label>
@@ -456,7 +473,10 @@
             Season<select
               value={episodeSeasonId}
               disabled={actionBusy}
-              onchange={(e) => (selectedEpisodeSeasonId = e.currentTarget.value)}
+              onchange={(e) => {
+                selectedEpisodeSeasonId = e.currentTarget.value;
+                episodeNumberDraft = undefined;
+              }}
             >
               {#each seasons as season (season.id)}
                 <option value={season.id}>{season.title}</option>
@@ -464,12 +484,17 @@
             </select>
           </label>
           <label>
-            Episode #<input type="number" min="1" bind:value={episodeNumber} readonly={actionBusy} />
+            Episode #<input
+              type="number"
+              min="1"
+              bind:value={() => episodeNumber, (value) => (episodeNumberDraft = value)}
+              readonly={actionBusy}
+            />
           </label>
           <label>
             Episode title<input
               bind:value={episodeTitle}
-              placeholder={`Episode ${episodeNumber}`}
+              placeholder={`Episode ${episodeNumber ?? defaultEpisodeNumber}`}
               readonly={actionBusy}
             />
           </label>

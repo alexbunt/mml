@@ -490,8 +490,9 @@ describe('Dashboard.svelte', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Move Dune down' }));
     await vi.waitFor(() => expect(screen.getByText('1 pending')).toBeTruthy());
 
-    // Open Account settings dialog and click Sign out -> should show confirmSignOut warning.
-    await fireEvent.click(screen.getByRole('button', { name: 'Account settings' }));
+    // Open Account menu -> Account settings dialog and click Sign out -> should show confirmSignOut warning.
+    await fireEvent.click(screen.getByRole('button', { name: 'Account menu' }));
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Account settings' }));
     const dialog = screen.getByRole('dialog', { name: 'Account settings' });
     await fireEvent.click(within(dialog).getByRole('button', { name: /Sign out/i }));
 
@@ -538,7 +539,8 @@ describe('Dashboard.svelte', () => {
 
     await screen.findByText('1 pending');
     expect(screen.getByRole('heading', { name: 'Start your library' })).toBeTruthy();
-    await fireEvent.click(screen.getByRole('button', { name: 'Account settings' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Account menu' }));
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Account settings' }));
     const account = within(screen.getByRole('dialog', { name: 'Account settings' }));
     await fireEvent.click(account.getByRole('button', { name: 'Sign out' }));
     expect(account.getByText(/1 unsynced local edit/)).toBeTruthy();
@@ -556,6 +558,89 @@ describe('Dashboard.svelte', () => {
       expect(screen.queryByRole('alert')).toBeNull();
     });
   });
+
+  it.each([false, true])(
+    'shows and edits matching TV parts in grid and list (series tracked: %s)',
+    async (tracked) => {
+      const { entry: movie } = makeLibraryEntry();
+      const series: CatalogEntry = {
+        ...movie,
+        format: 'series',
+        title: 'Severance',
+        metadata: {}
+      };
+      const season: CatalogEntry = {
+        ...series,
+        id: await partId(series.id, 'season', 2),
+        format: 'season',
+        title: 'Season 2',
+        year: null,
+        metadata: { parentId: series.id, number: 2 }
+      };
+      const episode: CatalogEntry = {
+        ...series,
+        id: await partId(season.id, 'episode', 1),
+        format: 'episode',
+        title: 'Hello, Ms. Cobel',
+        year: null,
+        metadata: { parentId: season.id, number: 1 }
+      };
+      const sibling: CatalogEntry = {
+        ...episode,
+        id: await partId(season.id, 'episode', 2),
+        title: 'Goodbye, Mrs. Selvig',
+        metadata: { parentId: season.id, number: 2 }
+      };
+      const seasonItem = trackEntry(season, 1024);
+      seasonItem.tracking.tags = ['rewatch'];
+      renderDashboard(
+        [
+          seasonItem,
+          trackEntry(episode, 2048),
+          trackEntry(sibling, 3072),
+          ...(tracked ? [trackEntry(series, 4096)] : [])
+        ],
+        undefined,
+        () => [series, season, episode, sibling]
+      );
+
+      await screen.findByRole('button', { name: /Severance.*TV/ });
+      expect(screen.queryByRole('button', { name: /Hello, Ms\. Cobel/ })).toBeNull();
+
+      await fireEvent.input(screen.getByRole('searchbox', { name: 'Search library' }), {
+        target: { value: '  cobel  ' }
+      });
+      expect(screen.getByRole('heading', { name: series.title })).toBeTruthy();
+      expect(screen.getByText('1 entry')).toBeTruthy();
+      const episodeMatch = screen.getByRole('button', { name: /Hello, Ms\. Cobel.*S2E1/ });
+      expect(screen.queryByText(sibling.title)).toBeNull();
+      await fireEvent.click(episodeMatch);
+      const episodeEditor = within(screen.getByRole('dialog', { name: 'Edit episode' }));
+      expect(episodeEditor.getByRole('heading', { name: episode.title })).toBeTruthy();
+      await fireEvent.click(episodeEditor.getByRole('button', { name: 'Close' }));
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Show list' }));
+      await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+      await fireEvent.input(screen.getByRole('searchbox', { name: 'Search library' }), {
+        target: { value: '' }
+      });
+      await fireEvent.change(screen.getByLabelText('Filter by tag'), {
+        target: { value: 'rewatch' }
+      });
+      const seasonMatch = screen.getByRole('button', { name: /Season 2/ });
+      expect(screen.getByText('1 entry')).toBeTruthy();
+      expect(screen.queryByText(episode.title)).toBeNull();
+      await fireEvent.click(seasonMatch);
+      const seasonEditor = within(screen.getByRole('dialog', { name: 'Edit season' }));
+      expect(seasonEditor.getByRole('heading', { name: season.title })).toBeTruthy();
+      await fireEvent.click(seasonEditor.getByRole('button', { name: 'Close' }));
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+      expect(screen.queryByRole('button', { name: /Season 2/ })).toBeNull();
+      await fireEvent.click(screen.getByRole('button', { name: /Severance.*TV/ }));
+      expect(screen.getByRole('dialog', { name: 'Edit TV series' })).toBeTruthy();
+    }
+  );
 
   it('displays TV series alongside movies in the Library and opens the TV series editor', async () => {
     const movie = makeLibraryEntry({ title: 'Dune', year: 2021 });
@@ -706,7 +791,9 @@ describe('Dashboard.svelte', () => {
     });
 
     const { rerender } = render(Dashboard, { session, user: session.user! });
-    await fireEvent.click(screen.getByRole('button', { name: 'Account settings' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Account menu' }));
+    expect(screen.queryByRole('menuitem', { name: 'Admin panel' })).toBeNull();
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Account settings' }));
     const account = within(screen.getByRole('dialog', { name: 'Account settings' }));
     expect(account.queryByRole('button', { name: 'Manage administrators' })).toBeNull();
 
@@ -731,6 +818,134 @@ describe('Dashboard.svelte', () => {
     expect(administrators.queryByText(admin.email)).toBeNull();
     await fireEvent.click(administrators.getByRole('button', { name: 'Close' }));
     expect(account.queryByRole('button', { name: 'Manage administrators' })).toBeNull();
+  });
+
+  it('opens Admin panel from the user dropdown with Queue controls and Manage users sub-page', async () => {
+    const userId = `admin-queue-${crypto.randomUUID()}`;
+    dbNames.push('mml-' + userId);
+    const session = makeSession(userId);
+    const admin = { ...session.user!, admin: true };
+    const jobId = crypto.randomUUID();
+    const failedJobId = crypto.randomUUID();
+    let paused = false;
+    let jobs = [
+      {
+        id: jobId,
+        dedupeKey: `tmdb:tv-season:${crypto.randomUUID()}`,
+        provider: 'tmdb',
+        endpoint: 'tv-season',
+        kind: 'tmdb.tv_season',
+        label: 'Severance · Season 1',
+        priority: 50,
+        status: 'queued' as const,
+        attempts: 0,
+        maxAttempts: 5,
+        nextAttemptAt: '2026-12-18T13:00:00.000Z',
+        leasedUntil: null,
+        lastError: null,
+        createdAt: '2026-12-18T12:59:00.000Z',
+        updatedAt: '2026-12-18T12:59:00.000Z'
+      },
+      {
+        id: failedJobId,
+        dedupeKey: `tmdb:tv-season:${crypto.randomUUID()}`,
+        provider: 'tmdb',
+        endpoint: 'tv-season',
+        kind: 'tmdb.tv_season',
+        label: 'Severance · Season 2',
+        priority: 50,
+        status: 'failed' as const,
+        attempts: 5,
+        maxAttempts: 5,
+        nextAttemptAt: '2026-12-18T13:00:00.000Z',
+        leasedUntil: null,
+        lastError: 'TMDB unavailable',
+        createdAt: '2026-12-18T12:58:00.000Z',
+        updatedAt: '2026-12-18T12:59:00.000Z'
+      }
+    ];
+    const snapshotResponse = () => {
+      const counts = {
+        queued: jobs.filter((j) => j.status === 'queued').length,
+        running: 0,
+        failed: jobs.filter((j) => j.status === 'failed').length
+      };
+      return Response.json({
+        counts,
+        providers: [
+          {
+            provider: 'tmdb',
+            paused,
+            cooldownUntil: null,
+            lastError: null,
+            counts,
+            limiter: {
+              provider: 'tmdb',
+              activeInteractive: 0,
+              activeBackground: 0,
+              waitingInteractive: 0,
+              waitingBackground: 0,
+              cooldownUntil: null,
+              policy: {
+                maxConcurrent: 16,
+                backgroundConcurrent: 8,
+                requestsPerSecond: 40,
+                burst: 40,
+                interactiveReserveTokens: 10,
+                minBackgroundIntervalMs: 0
+              }
+            }
+          }
+        ],
+        jobs
+      });
+    };
+
+    const posted: Array<Record<string, unknown>> = [];
+    fetchSpy.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.startsWith('/api/admin/queue')) {
+        if (init?.method === 'POST') {
+          const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+          posted.push(body);
+          if (body.action === 'pause_provider') paused = true;
+          if (body.action === 'resume_provider') paused = false;
+          if (body.action === 'retry_job') {
+            jobs = jobs.map((j) =>
+              j.id === body.id ? { ...j, status: 'queued' as const, attempts: 0, lastError: null } : j
+            );
+          }
+          if (body.action === 'cancel_job') {
+            jobs = jobs.filter((j) => j.id !== body.id);
+          }
+        }
+        return snapshotResponse();
+      }
+      return Response.json([]);
+    });
+
+    render(Dashboard, { session: { ...session, user: admin }, user: admin });
+    await fireEvent.click(screen.getByRole('button', { name: 'Account menu' }));
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Admin panel' }));
+
+    expect(screen.getByRole('heading', { name: 'Admin panel' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Queue', selected: true })).toBeTruthy();
+    expect(await screen.findByText('Severance · Season 1')).toBeTruthy();
+    expect(screen.getByText('TMDB unavailable')).toBeTruthy();
+
+    // Pause TMDB provider.
+    await fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+    expect(await screen.findByText('Paused')).toBeTruthy();
+    expect(posted[0]).toEqual({ action: 'pause_provider', provider: 'tmdb' });
+
+    // Retry failed job.
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry Severance · Season 2' }));
+    await vi.waitFor(() => expect(screen.queryByText('TMDB unavailable')).toBeNull());
+    expect(posted[1]).toEqual({ action: 'retry_job', id: failedJobId });
+
+    // Switch to Manage users sub-page.
+    await fireEvent.click(screen.getByRole('tab', { name: 'Manage users' }));
+    expect(screen.getByRole('heading', { name: 'Manage users' })).toBeTruthy();
   });
 });
 

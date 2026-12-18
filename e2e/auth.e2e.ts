@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { CatalogEntry } from '../src/lib/catalog';
 import {
   addManualMovie,
+  closeEditor,
   getSessionUserId,
   signIn,
   signUp,
@@ -87,7 +88,8 @@ test.describe('Auth & session lifecycle', () => {
     await expect(page.getByRole('heading', { name: 'Start your library' })).toBeVisible();
 
     // Sign out from Account settings.
-    await page.getByRole('button', { name: 'Account settings' }).click();
+    await page.getByRole('button', { name: 'Account menu' }).click();
+    await page.getByRole('menuitem', { name: 'Account settings' }).click();
     const accountDialog = page.getByRole('dialog', { name: 'Account settings' });
     await expect(accountDialog).toBeVisible();
     await expect(accountDialog.getByText(user.name)).toBeVisible();
@@ -121,7 +123,8 @@ test.describe('Auth & session lifecycle', () => {
     await addManualMovie(page, { title: 'Unsynced Guard Movie', year: 2024 });
     await expect(page.locator('header').getByText('1 pending')).toBeVisible();
 
-    await page.getByRole('button', { name: 'Account settings' }).click();
+    await page.getByRole('button', { name: 'Account menu' }).click();
+    await page.getByRole('menuitem', { name: 'Account settings' }).click();
     const accountDialog = page.getByRole('dialog', { name: 'Account settings' });
     await expect(accountDialog).toBeVisible();
 
@@ -158,7 +161,8 @@ test.describe('Auth & session lifecycle', () => {
     await expect(secondTab.getByRole('heading', { name: 'My library' })).toBeVisible();
 
     // Sign out from Tab 1.
-    await page.getByRole('button', { name: 'Account settings' }).click();
+    await page.getByRole('button', { name: 'Account menu' }).click();
+    await page.getByRole('menuitem', { name: 'Account settings' }).click();
     const accountDialog = page.getByRole('dialog', { name: 'Account settings' });
     await accountDialog.getByRole('button', { name: 'Sign out' }).click();
 
@@ -252,8 +256,7 @@ test.describe('Auth & session lifecycle', () => {
     await page.locator('section.cards button.card', { hasText: sharedTitle }).click();
     const editDialog = page.getByRole('dialog', { name: 'Edit movie' });
     await editDialog.getByLabel('Private notes').fill('Alice unsynced stale secret');
-    await editDialog.getByRole('button', { name: 'Save changes' }).click();
-    await expect(editDialog).toBeHidden();
+    await closeEditor(editDialog);
     await expect(page.locator('header').getByText('1 pending', { exact: true })).toBeVisible();
 
     // Switch cookie session to Bob without notifying the stale tab.
