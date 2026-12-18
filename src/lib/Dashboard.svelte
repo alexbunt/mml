@@ -26,17 +26,19 @@
   } from '@lucide/svelte';
   import { authClient, loginProvider, type Session } from './auth-client';
   import type { CatalogEntry } from './catalog';
-  import type { SeriesEntry } from './tv';
+  import { seriesRollup, type SeriesEntry } from './tv';
   import { Library } from './library.svelte';
   import Administrators from './Administrators.svelte';
   import AdminPanel from './AdminPanel.svelte';
   import Editor from './Editor.svelte';
   import {
+    changeStatus,
     genericStatusLabels,
     movieStatusLabels,
     priorities,
     selectQueue,
     statusLabels,
+    today,
     type LibraryEntry
   } from './tracking';
 
@@ -93,10 +95,31 @@
   const hasNonMovies = $derived(source.some(({ entry }) => entry.format !== 'movie'));
   const term = $derived(query.trim().toLowerCase());
   const filtering = $derived(!!(term || status || priority || tag));
+  const rollups = $derived.by(() => {
+    const result = new Map<string, ReturnType<typeof seriesRollup>>();
+    for (const { root } of library.groups) {
+      if (root.format === 'series' && !seriesWithNonTvParts.has(root.id)) {
+        result.set(root.id, seriesRollup(root, library.catalog, library.items));
+      }
+    }
+    return result;
+  });
   const filtered = $derived.by(() => {
-    const rows = source.filter(
+    const candidates = [...source];
+    if (tab === 'Library' && status) {
+      for (const { root } of library.groups) {
+        if (
+          root.format === 'series' &&
+          rollups.get(root.id)?.status === status &&
+          !library.itemFor(root.id)
+        ) {
+          candidates.push(library.draftFor(root));
+        }
+      }
+    }
+    const rows = candidates.filter(
       (item) =>
-        (!status || item.tracking.status === status) &&
+        (!status || (rollups.get(item.entry.id)?.status ?? item.tracking.status) === status) &&
         (!priority || item.tracking.priority === priority) &&
         (!tag || item.tracking.tags.includes(tag)) &&
         item.entry.title.toLowerCase().includes(term)
@@ -130,6 +153,12 @@
     )
   );
 
+  function displayStatus(item: LibraryEntry) {
+    const rollup = rollups.get(item.entry.id);
+    if (rollup?.status === 'caught-up') return 'Caught up';
+    const value = rollup ? rollup.status : item.tracking.status;
+    return value ? statusLabels(item.entry.format)[value] : '';
+  }
   function partLabel(entry: CatalogEntry) {
     if (entry.format === 'season') return `Season ${entry.metadata.number}`;
     if (entry.format === 'episode') {
@@ -155,8 +184,20 @@
     editing = tracked ?? null;
   }
   function openEditor(target: LibraryEntry | null) {
+    if (target?.entry.format === 'series' && !library.itemFor(target.entry.id)) {
+      openSeriesGroup(target.entry);
+      return;
+    }
     editingUntracked = null;
     editing = target;
+  }
+  async function completeSeries(series: SeriesEntry) {
+    if (library.pending) return;
+    const existing = library.itemFor(series.id);
+    const item = library.draftFor(series);
+    const base = structuredClone(item.tracking);
+    changeStatus(item, 'completed', today());
+    await act(library.saveEntryTracking(series, item.tracking, { base, tracked: !!existing }));
   }
   function closeEditor() {
     editing = undefined;
@@ -250,10 +291,17 @@
       {#if part}{part} ·
       {/if}
       {#if item.entry.format === 'series' && !seriesWithNonTvParts.has(item.entry.id)}TV ·
-      {/if}{item.entry.year ? item.entry.year + ' · ' : ''}{statusLabels(item.entry.format)[
-        item.tracking.status
-      ]}
+      {/if}{item.entry.year ? item.entry.year + ' · ' : ''}{displayStatus(item)}
     </p>
+    {#if item.entry.format === 'series' && rollups.has(item.entry.id)}
+      {@const rollup = rollups.get(item.entry.id)!}
+      <p>
+        {rollup.watched} / {rollup.total} episodes watched{rollup.complete
+          ? ''
+          : ' · Incomplete episode data'}
+      </p>
+      {#if rollup.next}<p>Next: {partLabel(rollup.next)} · {rollup.next.title}</p>{/if}
+    {/if}
   </div>
   {#if item.tracking.favourite || item.tracking.rating}
     <div class="marks">
@@ -509,9 +557,9 @@
     {#if filters}
       <div class="toolbar">
         <select bind:value={status} aria-label="Filter by status">
-          <option value="">
-            All statuses
-          </option>{#each Object.entries(hasNonMovies ? genericStatusLabels : movieStatusLabels) as [id, text] (id)}<option
+          <option value=""> All statuses </option>{#if hasNonMovies}<option value="caught-up">
+              Caught up
+            </option>{/if}{#each Object.entries(hasNonMovies ? genericStatusLabels : movieStatusLabels) as [id, text] (id)}<option
               value={id}
             >
               {text}
@@ -564,17 +612,19 @@
             {@const seriesItem = items.find(
               (item) => library.canonicalIdOf(item.entry.id) === root.id
             )}
-            {#if seriesItem}
-              {@render itemCard(seriesItem)}
-            {:else}
-              <button class={grid ? 'card' : 'row'} onclick={() => openSeriesGroup(root)}>
-                {@render poster(root)}
-                <div class="grow min-w-0">
-                  <h3 class="truncate">{root.title}</h3>
-                  <p>TV{root.year ? ' · ' + root.year : ''}</p>
-                </div>
-              </button>
-            {/if}
+            <div>
+              {@render itemCard(seriesItem ?? library.draftFor(root))}
+              {#if rollups.get(root.id)?.allWatched && rollups.get(root.id)?.status !== 'completed'}
+                <button
+                  class="secondary"
+                  disabled={library.pending}
+                  aria-busy={library.pending}
+                  onclick={() => completeSeries(root)}
+                >
+                  Mark series completed
+                </button>
+              {/if}
+            </div>
           {:else if items.length === 1 && items[0].entry.format === root.format && root.format !== 'series'}
             {@render itemCard(items[0])}
           {:else}

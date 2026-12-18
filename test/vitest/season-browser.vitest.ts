@@ -47,6 +47,7 @@ function setup() {
     itemFor: vi.fn(),
     add: vi.fn(async (entry: CatalogEntry) => {
       catalog.set(entry.id, entry);
+      return { entry, library: null };
     }),
     loadSeasonEpisodes: vi.fn(),
     setEpisodeWatched: vi.fn(),

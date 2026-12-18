@@ -1,5 +1,5 @@
 import type { CatalogEntry } from './catalog';
-import { today } from './tracking';
+import { today, type LibraryEntry, type TrackingStatus } from './tracking';
 
 export type SeriesEntry = Extract<CatalogEntry, { format: 'series' }>;
 export type SeasonEntry = Extract<CatalogEntry, { format: 'season' }>;
@@ -23,6 +23,104 @@ export function releasedSeasonEpisodes<T extends Pick<EpisodeEntry, 'metadata'>>
       isReleased(episode.metadata.airDate, currentDay) &&
       (upToNumber === undefined || episode.metadata.number <= upToNumber)
   );
+}
+
+export function seriesRollup(
+  series: SeriesEntry,
+  catalog: readonly CatalogEntry[],
+  items: readonly LibraryEntry[],
+  currentDay = today()
+): {
+  watched: number;
+  total: number;
+  next: EpisodeEntry | null;
+  status: TrackingStatus | 'caught-up' | null;
+  allWatched: boolean;
+  complete: boolean;
+} {
+  const seasons = catalog.filter(
+    (entry): entry is SeasonEntry =>
+      entry.format === 'season' &&
+      entry.metadata.parentId === series.id &&
+      entry.metadata.number > 0
+  );
+  const episodesBySeason = new Map(seasons.map((season) => [season.id, [] as EpisodeEntry[]]));
+  for (const entry of catalog) {
+    if (entry.format === 'episode') episodesBySeason.get(entry.metadata.parentId)?.push(entry);
+  }
+  const tracking = new Map(
+    items.filter((item) => !item.tracking.deleted).map((item) => [item.entry.id, item.tracking])
+  );
+  let watched = 0;
+  let total = 0;
+  let complete = seasons.length > 0;
+  let active = false;
+  let hasUpcoming = false;
+  let next: EpisodeEntry | null = null;
+  let nextSeason = Infinity;
+
+  for (const season of seasons) {
+    const seasonReleased = isReleased(season.metadata.airDate, currentDay);
+    if (!seasonReleased) hasUpcoming = true;
+    const episodes = episodesBySeason.get(season.id)!;
+    const loaded = season.metadata.loadedEpisodeNumbers;
+    const seasonComplete =
+      (loaded !== undefined
+        ? seasonEpisodesLoaded(season, episodes)
+        : !isTmdbSeason(season) && season.metadata.episodeCount !== undefined) &&
+      (season.metadata.episodeCount === undefined ||
+        episodes.length >= season.metadata.episodeCount);
+    if (seasonReleased && !seasonComplete) complete = false;
+    let released = 0;
+    for (const episode of episodes) {
+      if (!isReleased(episode.metadata.airDate, currentDay)) {
+        hasUpcoming = true;
+        continue;
+      }
+      released++;
+      const status = tracking.get(episode.id)?.status;
+      if (status === 'completed') {
+        watched++;
+        active = true;
+      } else {
+        if (status === 'in-progress') active = true;
+        if (
+          season.metadata.number < nextSeason ||
+          (season.metadata.number === nextSeason &&
+            (next === null || episode.metadata.number < next.metadata.number))
+        ) {
+          next = episode;
+          nextSeason = season.metadata.number;
+        }
+      }
+    }
+    total += released;
+    if (seasonReleased && !seasonComplete && season.metadata.episodeCount !== undefined) {
+      total += Math.max(0, season.metadata.episodeCount - episodes.length);
+    }
+  }
+
+  const parentStatus = tracking.get(series.id)?.status ?? null;
+  const finished = complete && total > 0 && watched === total;
+  const seriesStatus = series.metadata.seriesStatus;
+  const status =
+    parentStatus === 'on-hold' || parentStatus === 'dropped' || parentStatus === 'completed'
+      ? parentStatus
+      : active
+        ? seriesStatus === 'ongoing' && finished
+          ? 'caught-up'
+          : 'in-progress'
+        : parentStatus;
+
+  return {
+    watched,
+    total,
+    next,
+    status,
+    allWatched:
+      (seriesStatus === 'ended' || seriesStatus === 'canceled') && finished && !hasUpcoming,
+    complete
+  };
 }
 
 export function tmdbSeriesId(entry: Pick<CatalogEntry, 'format' | 'references'>): number | null {
