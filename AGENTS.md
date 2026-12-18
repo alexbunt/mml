@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`mml` (**My Media List**) is an offline-first, self-hosted movie tracker built with Bun, SvelteKit 3 (SPA), Svelte 5, Tailwind CSS 4, Dexie (IndexedDB), Drizzle ORM, PostgreSQL 17, Better Auth, and Zod 4.
+`mml` (**My Media List**) is an offline-first, self-hosted media tracker (cross-media Catalog with movies currently user-facing) built with Bun, SvelteKit 3 (SPA), Svelte 5, Tailwind CSS 4, Dexie (IndexedDB), Drizzle ORM, PostgreSQL 17, Better Auth, and Zod 4.
 
 ## Development & Verification Commands
 
@@ -8,7 +8,8 @@ The dev environment is managed with Nix `devenv` (`devenv.nix`, `devenv.yaml`).
 
 - `devenv up` — Starts local PostgreSQL 17 (Unix socket, `PGDATABASE=mml`), generates `$DEVENV_STATE/auth-secret`, runs migrations, and launches Vite dev on `http://localhost:5173`.
 - `bun run check` — Runs `svelte-kit sync`, `svelte-check`, and `tsc --noEmit -p src/service-worker`. **Run after every code change.**
-- `bun test` — Runs unit tests (`bun:test`, under `test/`). **Run after every code change.**
+- `bun test` — Runs unit tests (`bun:test`, under `test/`). Set `MML_INTEGRATION=true` for live PostgreSQL migration and sync tests. **Run after every code change.**
+- `bun run test:vitest` / `bun run test:e2e` — Runs Vitest component/store tests (`test/vitest/`) and Playwright E2E tests (`e2e/`).
 - `bun run build` / `bun run start` — Builds and runs the production `@sveltejs/adapter-bun` bundle.
 - `bun run db:generate` — Generates Drizzle SQL migrations from `src/lib/server/*-schema.ts` into `drizzle/`.
 - `bun run db:migrate` — Applies `drizzle/` migrations via `scripts/migrate.ts`.
@@ -16,16 +17,18 @@ The dev environment is managed with Nix `devenv` (`devenv.nix`, `devenv.yaml`).
 ## Project Layout
 
 - `src/routes/+page.ts`, `+page.svelte` — Client-only SPA entry (`ssr = false`) and sign-in shell.
-- `src/routes/api/` — Server endpoints: `movies/+server.ts`, `search/+server.ts`, `search/[id]/+server.ts`, `session/+server.ts`.
+- `src/routes/api/` — Server endpoints: `catalog/`, `tracking/`, `ownership/`, `search/`, `search/[id]/`, `session/`, `admin/users/`.
 - `src/hooks.server.ts` — Better Auth handler, API session/user guard, and `cache-control: private, no-store`.
-- `src/lib/movie.ts` — Canonical Zod `movieSchema` and shared types (`Movie`, `Candidate`, `Status`, `Priority`).
-- `src/lib/tracking.ts` — Pure domain helpers (`newMovie`, `changeStatus`, `queuePosition`, `today`).
+- `src/lib/catalog.ts` — Canonical `catalogEntrySchema`, `CatalogEntry`, hierarchical parts, Editions, and provider references.
+- `src/lib/tracking.ts` — `trackingSchema`, `LibraryEntry`, and pure domain helpers (`changeStatus`, `groupLibrary`, `queuePosition`, `validateProgress`, `today`).
+- `src/lib/ownership.ts` — Edition ownership helpers.
+- `src/lib/movie.ts` — Legacy `#37` movie schema and TMDB candidate types for migration/search compatibility.
 - `src/lib/library.svelte.ts` — Per-user Dexie store, reactive Svelte 5 state, and bidirectional sync engine.
-- `src/lib/Dashboard.svelte`, `Editor.svelte` — Main UI and add/edit modal.
-- `src/lib/server/` — `db.ts` (`postgres.js` + Drizzle), `auth.ts` (Better Auth), `auth-schema.ts`, `movie-schema.ts`, `tmdb.ts`.
+- `src/lib/Dashboard.svelte`, `Editor.svelte`, `Administrators.svelte` — Main UI, add/edit modal, and admin view.
+- `src/lib/server/` — `db.ts` (`postgres.js` + Drizzle), `auth.ts` (Better Auth), `auth-schema.ts`, `movie-schema.ts` (catalog, editions, ownership, and tracking tables), `catalog.ts`, `tmdb.ts`.
 - `src/service-worker/index.ts` — App-shell cache (checked with its own `src/service-worker/tsconfig.json`).
 - `drizzle/` & `scripts/migrate.ts` — SQL migrations and runner.
-- `test/tracking.test.ts` — Domain and schema tests.
+- `test/` & `e2e/` — Domain, catalog, migration, and sync tests (`bun:test`), Vitest store/UI tests (`test/vitest/`), and Playwright E2E tests (`e2e/`).
 
 ## Architecture & Invariants
 
@@ -38,19 +41,19 @@ Do not break these invariants when modifying code:
    - `/api/auth/*` delegates directly to `auth.handler`.
    - Every `/api/*` endpoint other than `/api/session` requires both an authenticated Better Auth session **and** an `X-MML-User` request header matching `session.user.id` (prevents cross-account writes from stale tabs/local caches). Always make client API calls via `library.request(...)`.
    - `src/lib/server/auth.ts` enforces `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET` (>= 32 chars), and complete OAuth env vars at runtime only when `!building` so `bun run build` succeeds without secrets.
-3. **Offline-first sync & optimistic locking (`src/lib/library.svelte.ts`, `src/routes/api/movies/+server.ts`)**
+3. **Offline-first sync & optimistic locking (`src/lib/library.svelte.ts`, `src/routes/api/catalog/+server.ts`, `src/routes/api/tracking/+server.ts`, `src/routes/api/ownership/+server.ts`)**
    - IndexedDB is partitioned per user (`mml-<userId>`) and sync is serialized across tabs with `navigator.locks` (`mml-sync-<userId>`).
-   - Deletions are **soft deletes** (`deleted: true`) so removals sync across devices; do not hard-delete movie rows.
-   - Concurrency uses an integer `version` starting at `0`. `PUT /api/movies` inserts when `version === 0` or updates where `version` matches, returning `version + 1`:
-     - `409` returns the current server movie for conflict resolution.
-     - `422` signals a duplicate active `tmdbId` (enforced by partial unique index `movies_user_tmdb_active_unique` on `(user_id, tmdb_id) where not deleted and tmdb_id is not null`).
-     - `400` signals invalid payload.
+   - Tracking removals are **soft deletes** (`deleted: true`) so removals sync across devices; do not hard-delete tracking rows.
+   - `PUT /api/tracking` requires an `Idempotency-Key` UUID header and uses optimistic locking on integer `version`, returning `version + 1` (replaying a matching `lastMutationId` idempotently):
+     - `409` returns the current server `LibraryEntry` for conflict resolution.
+     - `404` signals an untracked entry; `400` signals an invalid payload or progress.
+   - `POST /api/catalog` converges exact `(provider, mediaType, externalId)` references and part addresses; `409` signals a claimed cross-provider conflict (never move a claimed reference silently).
    - Preserve the `row.pending === current.pending` guard during push so concurrent local edits made while a `PUT` is in flight are not dropped.
-4. **Schema & domain rules (`src/lib/movie.ts`, `src/lib/tracking.ts`)**
-   - `movieSchema` is a `z.strictObject(...)` (unknown keys fail validation). Keep `src/lib/movie.ts`, `src/lib/server/movie-schema.ts`, and `drizzle/` migrations aligned.
-   - `poster` must match `https://image.tmdb.org/t/p/w500/<file>` or `null`; `rating` is `1..10` in `0.5` increments or `null`; every `history` entry must satisfy `started <= finished`.
-   - Status transitions (history start/finish dates, progress reset on rewatch, progress completion) belong in `changeStatus()` in `src/lib/tracking.ts` with test coverage in `test/tracking.test.ts`.
-   - Watch-queue ordering uses midpoint floats via `queuePosition()`.
+4. **Schema & domain rules (`src/lib/catalog.ts`, `src/lib/tracking.ts`, `src/lib/ownership.ts`)**
+   - Schemas use `z.strictObject(...)` (unknown keys fail validation). Keep `src/lib/catalog.ts`, `src/lib/tracking.ts`, `src/lib/server/movie-schema.ts`, and `drizzle/` migrations aligned.
+   - `poster` must match `https://image.tmdb.org/t/p/w500/<file>` or `null`; `rating` is `1..10` in `0.5` increments or `null`; every `history` entry must satisfy `started <= finished`; progress is validated against Catalog bounds via `validateProgress()`.
+   - Status transitions (`backlog`, `queued`, `in-progress`, `on-hold`, `dropped`, `completed`) belong in `changeStatus()` in `src/lib/tracking.ts` with test coverage in `test/tracking.test.ts`.
+   - Queue ordering uses midpoint floats via `queuePosition()`; Library views group tracked parts once under their root entry via `groupLibrary()` without changing parent Tracking.
 5. **Database & TMDB**
    - `src/lib/server/db.ts` connects via `DATABASE_URL` when set, otherwise falls back to `PGHOST` / `PGDATABASE` Unix socket (used by `devenv`).
    - `drizzle.config.ts` discovers schemas matching `./src/lib/server/*-schema.ts`; name new schema files accordingly and generate migrations with `bun run db:generate`.
