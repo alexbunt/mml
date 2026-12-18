@@ -65,6 +65,13 @@ function makeLibrary(
     library: null
   });
   const items = overrides.items ?? [];
+  const loadSeasonEpisodes = vi.fn<Library['loadSeasonEpisodes']>().mockResolvedValue([]);
+  const toggleEpisodeWatched = vi.fn<Library['toggleEpisodeWatched']>().mockResolvedValue(undefined);
+  const watchEpisodeAgain = vi.fn<Library['watchEpisodeAgain']>().mockResolvedValue(undefined);
+  const markSeasonWatched = vi.fn<Library['markSeasonWatched']>().mockResolvedValue(0);
+  const markEpisodesUpTo = vi.fn<Library['markEpisodesUpTo']>().mockResolvedValue(0);
+  const saveEntryTracking = vi.fn<Library['saveEntryTracking']>().mockResolvedValue(undefined);
+  const itemFor = (catalogId: string) => items.find((item) => item.entry.id === catalogId);
   const isInLibrary = (candidate: Pick<CatalogEntry, 'id' | 'references'>) => {
     const keys = new Set(candidate.references.map(providerReferenceKey));
     return items.some(
@@ -77,12 +84,31 @@ function makeLibrary(
     offline: overrides.offline ?? false,
     catalog: overrides.catalog ?? [],
     isInLibrary,
+    itemFor,
     request,
     save,
     add,
-    importTmdbSeries
+    importTmdbSeries,
+    loadSeasonEpisodes,
+    toggleEpisodeWatched,
+    watchEpisodeAgain,
+    markSeasonWatched,
+    markEpisodesUpTo,
+    saveEntryTracking
   };
-  return { library, request, save, add, importTmdbSeries };
+  return {
+    library,
+    request,
+    save,
+    add,
+    importTmdbSeries,
+    loadSeasonEpisodes,
+    toggleEpisodeWatched,
+    watchEpisodeAgain,
+    markSeasonWatched,
+    markEpisodesUpTo,
+    saveEntryTracking
+  };
 }
 
 describe('Editor.svelte', () => {
@@ -299,7 +325,23 @@ describe('Editor.svelte', () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
-  it('does not open the movie editor for an episode with minute progress', async () => {
+  it('does not open the editor for unsupported formats like chapters while opening episodes in the episode editor', async () => {
+    const seriesId = crypto.randomUUID();
+    const chapter: CatalogEntry = {
+      ...makeEntry(),
+      id: await partId(seriesId, 'chapter', 1),
+      format: 'chapter',
+      metadata: { parentId: seriesId, number: 1, pages: 24 }
+    };
+    const { library, save } = makeLibrary();
+    const close = vi.fn();
+    render(Editor, { library, initial: trackEntry(chapter, 1024), close });
+
+    expect(close).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(save).not.toHaveBeenCalled();
+    cleanup();
+
     const seasonId = crypto.randomUUID();
     const episode: CatalogEntry = {
       ...makeEntry(),
@@ -307,13 +349,10 @@ describe('Editor.svelte', () => {
       format: 'episode',
       metadata: { parentId: seasonId, number: 1, runtime: 45 }
     };
-    const { library, save } = makeLibrary();
-    const close = vi.fn();
-    render(Editor, { library, initial: trackEntry(episode, 1024), close });
-
-    expect(close).toHaveBeenCalledOnce();
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(save).not.toHaveBeenCalled();
+    const closeEp = vi.fn();
+    render(Editor, { library, initial: trackEntry(episode, 1024), close: closeEp });
+    expect(closeEp).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { name: 'Edit episode' })).toBeTruthy();
   });
 
   it('filters unified catalog search by All / Movies / TV and scopes manual match warnings by format', async () => {
@@ -755,6 +794,244 @@ describe('Editor.svelte', () => {
       classifications: [],
       references: [],
       metadata: { parentId: season1Id, number: 1, runtime: 45, airDate: null }
+    });
+  });
+
+  it('browses seasons in order, lazily loads TMDB episodes on expand, toggles watched/watch-again, and runs bulk actions', async () => {
+    const seriesId = crypto.randomUUID();
+    const season1Id = await partId(seriesId, 'season', 1);
+    const season2Id = await partId(seriesId, 'season', 2);
+    const ep1Id = await partId(season1Id, 'episode', 1);
+    const ep2Id = await partId(season1Id, 'episode', 2);
+    const ep3Id = await partId(season1Id, 'episode', 3);
+
+    const series: CatalogEntry = {
+      id: seriesId,
+      format: 'series',
+      title: 'Severance',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv', externalId: '95396' }],
+      metadata: { seriesStatus: 'ongoing' }
+    };
+    const season1: CatalogEntry = {
+      id: season1Id,
+      format: 'season',
+      title: 'Season 1',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-season', externalId: '2001' }],
+      metadata: { parentId: seriesId, number: 1, airDate: '2022-02-18', episodeCount: 3 }
+    };
+    const season2: CatalogEntry = {
+      id: season2Id,
+      format: 'season',
+      title: 'Season 2',
+      year: 2025,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-season', externalId: '2002' }],
+      metadata: { parentId: seriesId, number: 2, airDate: '2025-01-17', episodeCount: 10 }
+    };
+    const ep1: CatalogEntry = {
+      id: ep1Id,
+      format: 'episode',
+      title: 'Good News About Hell',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: '3001' }],
+      metadata: { parentId: season1Id, number: 1, runtime: 57, airDate: '2022-02-18' }
+    };
+    const ep2: CatalogEntry = {
+      id: ep2Id,
+      format: 'episode',
+      title: 'Half Loop',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: '3002' }],
+      metadata: { parentId: season1Id, number: 2, runtime: 55, airDate: '2022-02-18' }
+    };
+    const ep3: CatalogEntry = {
+      id: ep3Id,
+      format: 'episode',
+      title: 'Future Episode',
+      year: 2099,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: '3003' }],
+      metadata: { parentId: season1Id, number: 3, runtime: 50, airDate: '2099-01-01' }
+    };
+
+    const ep2Tracked = trackEntry(ep2, 1024);
+    ep2Tracked.tracking.status = 'completed';
+    ep2Tracked.tracking.progress = { format: 'episode', minutes: 55 };
+    ep2Tracked.tracking.history = [{ started: null, finished: '2026-04-01' }];
+
+    // Pass seasons intentionally out of order to verify canonical ordering.
+    const {
+      library,
+      loadSeasonEpisodes,
+      toggleEpisodeWatched,
+      watchEpisodeAgain,
+      markSeasonWatched,
+      markEpisodesUpTo
+    } = makeLibrary({
+      catalog: [series, season2, season1, ep1, ep2, ep3],
+      items: [trackEntry(series, 1024), ep2Tracked]
+    });
+
+    render(Editor, { library, initial: trackEntry(series, 1024), close: vi.fn() });
+
+    // Seasons appear in canonical season-number order (Season 1 before Season 2).
+    const seasonButtons = screen.getAllByRole('button', { name: /^Season [12]/ });
+    expect(seasonButtons[0].textContent).toContain('Season 1');
+    expect(seasonButtons[1].textContent).toContain('Season 2');
+
+    // Expanding unloaded TMDB Season 2 triggers lazy fetch.
+    await fireEvent.click(seasonButtons[1]);
+    await vi.waitFor(() => expect(loadSeasonEpisodes).toHaveBeenCalledExactlyOnceWith(seriesId, 2));
+
+    // Expanding already-cached Season 1 displays episodes without refetching.
+    await fireEvent.click(seasonButtons[0]);
+    expect(loadSeasonEpisodes).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Good News About Hell/)).toBeTruthy();
+    expect(screen.getByText(/Upcoming/)).toBeTruthy();
+
+    // Toggle Episode 1 watched.
+    await fireEvent.click(screen.getByRole('checkbox', { name: /Good News About Hell/ }));
+    await vi.waitFor(() => expect(toggleEpisodeWatched).toHaveBeenCalledExactlyOnceWith(ep1Id));
+
+    // Already-watched Episode 2 offers 1-click Watch again.
+    await fireEvent.click(screen.getByRole('button', { name: /Watch Half Loop again/ }));
+    await vi.waitFor(() => expect(watchEpisodeAgain).toHaveBeenCalledExactlyOnceWith(ep2Id));
+
+    // Mark up to here on Episode 2.
+    await fireEvent.click(screen.getByRole('button', { name: /Mark up to Half Loop watched/ }));
+    await vi.waitFor(() => expect(markEpisodesUpTo).toHaveBeenCalledExactlyOnceWith(season1Id, 2));
+
+    // Mark season watched on Season 2.
+    await fireEvent.click(screen.getByRole('button', { name: 'Mark Season 2 watched' }));
+    await vi.waitFor(() =>
+      expect(markSeasonWatched).toHaveBeenCalledExactlyOnceWith(seriesId, season2Id)
+    );
+  });
+
+  it('opens an episode and a season in the full editor with runtime validation, queue, notes, tags, and manual history edits', async () => {
+    const seriesId = crypto.randomUUID();
+    const season1Id = await partId(seriesId, 'season', 1);
+    const ep1Id = await partId(season1Id, 'episode', 1);
+
+    const series: CatalogEntry = {
+      id: seriesId,
+      format: 'series',
+      title: 'Severance',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { seriesStatus: 'ongoing' }
+    };
+    const season1: CatalogEntry = {
+      id: season1Id,
+      format: 'season',
+      title: 'Season 1',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { parentId: seriesId, number: 1, airDate: '2022-02-18' }
+    };
+    const ep1: CatalogEntry = {
+      id: ep1Id,
+      format: 'episode',
+      title: 'Good News About Hell',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { parentId: season1Id, number: 1, runtime: 57, airDate: '2022-02-18' }
+    };
+
+    const { library, saveEntryTracking } = makeLibrary({
+      catalog: [series, season1, ep1],
+      items: [trackEntry(series, 1024)]
+    });
+
+    render(Editor, { library, initial: trackEntry(series, 1024), close: vi.fn() });
+
+    // Expand Season 1 and open Episode 1 in the full editor.
+    await fireEvent.click(screen.getByRole('button', { name: /^Season 1/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /E1: Good News About Hell/ }));
+
+    expect(screen.getByRole('heading', { name: 'Edit episode' })).toBeTruthy();
+
+    // Runtime validation rejects minutes > 57.
+    await fireEvent.input(screen.getByLabelText('Progress (min)'), { target: { value: '60' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByRole('alert')).toHaveProperty(
+      'textContent',
+      'Progress exceeds runtime.'
+    );
+    expect(saveEntryTracking).not.toHaveBeenCalled();
+
+    // Fix progress, set status queued, rating, priority, favourite, tags, notes, and add + edit history.
+    await fireEvent.input(screen.getByLabelText('Progress (min)'), { target: { value: '30' } });
+    await fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'queued' } });
+    await fireEvent.change(screen.getByLabelText('Priority'), { target: { value: 'high' } });
+    await fireEvent.change(screen.getByLabelText('Rating'), { target: { value: '9.5' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Favourite' }));
+    await fireEvent.input(screen.getByLabelText('Tags'), { target: { value: 'pilot, thriller' } });
+    await fireEvent.input(screen.getByLabelText('Private notes'), {
+      target: { value: 'Great opening scene' }
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Add viewing' }));
+    await fireEvent.change(screen.getByLabelText('Started'), { target: { value: '2026-04-01' } });
+    await fireEvent.change(screen.getByLabelText('Finished'), { target: { value: '2026-04-02' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await vi.waitFor(() => expect(saveEntryTracking).toHaveBeenCalledTimes(1));
+    expect(saveEntryTracking.mock.calls[0][0]).toEqual(ep1);
+    expect(saveEntryTracking.mock.calls[0][1]).toMatchObject({
+      status: 'queued',
+      priority: 'high',
+      rating: 9.5,
+      favourite: true,
+      tags: ['pilot', 'thriller'],
+      notes: 'Great opening scene',
+      progress: { format: 'episode', minutes: 30 },
+      history: [{ started: '2026-04-01', finished: '2026-04-02' }]
+    });
+
+    // Returns to parent TV series view after saving episode; now open Season 1 editor.
+    expect(await screen.findByRole('heading', { name: 'Edit TV series' })).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit Season 1' }));
+    expect(screen.getByRole('heading', { name: 'Edit season' })).toBeTruthy();
+
+    await fireEvent.change(screen.getByLabelText('Rating'), { target: { value: '9' } });
+    await fireEvent.input(screen.getByLabelText('Private notes'), {
+      target: { value: 'Best season' }
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await vi.waitFor(() => expect(saveEntryTracking).toHaveBeenCalledTimes(2));
+    expect(saveEntryTracking.mock.calls[1][0]).toEqual(season1);
+    expect(saveEntryTracking.mock.calls[1][1]).toMatchObject({
+      rating: 9,
+      notes: 'Best season',
+      progress: { format: 'season', percentage: 0 }
     });
   });
 });

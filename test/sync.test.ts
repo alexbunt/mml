@@ -8,10 +8,12 @@ import {
 import {
   attachVerifiedReferenceInDb,
   findCatalogClaims,
-  importTmdbTvSeries
+  importTmdbTvSeason,
+  importTmdbTvSeries,
+  writeCatalogEntry
 } from '../src/lib/server/catalog';
 import { db } from '../src/lib/server/db';
-import { tvSeriesDetail } from '../src/lib/server/tmdb';
+import { tvSeasonDetail, tvSeriesDetail } from '../src/lib/server/tmdb';
 import { trackEntry, type LibraryEntry, type Tracking } from '../src/lib/tracking';
 
 const origin = process.env.MML_TEST_ORIGIN ?? 'http://localhost:5173';
@@ -968,6 +970,259 @@ test.skipIf(!integration)(
       [{ provider: 'tmdb', mediaType: 'tv', externalId: String(tmdbId + 1) }]
     );
     expect(remaining).toEqual([]);
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  'TMDB TV season import converges episodes, attaches unclaimed refs to manual episodes, and rejects conflicts',
+  async () => {
+    const baseId = 600_000 + Math.floor(Math.random() * 100_000);
+    const tmdbSeriesId = baseId;
+    const season1TmdbId = baseId + 10;
+    const season2TmdbId = baseId + 20;
+    const ep1TmdbId = baseId + 101;
+    const ep2TmdbId = baseId + 102;
+    const ep3TmdbId = baseId + 103;
+
+    const seriesImport = await db.transaction((tx) =>
+      importTmdbTvSeries(
+        tx,
+        tvSeriesDetail.parse({
+          id: tmdbSeriesId,
+          name: 'Andor',
+          first_air_date: '2022-09-21',
+          status: 'Returning Series',
+          seasons: [
+            {
+              id: season1TmdbId,
+              season_number: 1,
+              name: 'Season 1',
+              air_date: '2022-09-21',
+              episode_count: 2
+            },
+            {
+              id: season2TmdbId,
+              season_number: 2,
+              name: 'Season 2',
+              air_date: '2025-04-22',
+              episode_count: 1
+            }
+          ]
+        }),
+        '2026-04-01T12:00:00.000Z'
+      )
+    );
+    expect('entry' in seriesImport).toBe(true);
+    if (!('entry' in seriesImport)) throw new Error('expected series import');
+    const [season1, season2] = seriesImport.seasons;
+
+    // Seed a manual Episode 1 before lazy TMDB season fetch.
+    const ep1Id = await partId(season1.id, 'episode', 1);
+    const manualWrite = await db.transaction((tx) =>
+      writeCatalogEntry(tx, {
+        id: ep1Id,
+        format: 'episode',
+        title: 'Manual Ep 1',
+        year: null,
+        poster: null,
+        overview: '',
+        classifications: [],
+        references: [],
+        metadata: { parentId: season1.id, number: 1, runtime: null, airDate: null }
+      })
+    );
+    expect('entry' in manualWrite).toBe(true);
+
+    const parsedSeason1 = tvSeasonDetail.parse({
+      id: season1TmdbId,
+      season_number: 1,
+      episodes: [
+        {
+          id: ep1TmdbId,
+          episode_number: 1,
+          name: 'Kassa',
+          air_date: '2022-09-21',
+          runtime: 42,
+          overview: 'Cassian searches for his sister.'
+        },
+        {
+          id: ep2TmdbId,
+          episode_number: 2,
+          name: 'That Would Be Me',
+          air_date: '2022-09-21',
+          runtime: 38,
+          overview: 'Attempting to keep a low profile.'
+        }
+      ]
+    });
+
+    const first = await db.transaction((tx) =>
+      importTmdbTvSeason(tx, season1.id, parsedSeason1.episodes)
+    );
+    expect('episodes' in first).toBe(true);
+    if ('status' in first) throw new Error('expected season import');
+    expect(first.episodes.map((e) => e.id)).toEqual([
+      ep1Id,
+      await partId(season1.id, 'episode', 2)
+    ]);
+    expect(first.episodes[0]).toMatchObject({
+      title: 'Kassa',
+      metadata: { parentId: season1.id, number: 1, runtime: 42, airDate: '2022-09-21' },
+      references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: String(ep1TmdbId) }]
+    });
+
+    // Re-importing converges on the same episode UUIDs and updates metadata additively.
+    const second = await db.transaction((tx) =>
+      importTmdbTvSeason(tx, season1.id, [
+        { ...parsedSeason1.episodes[0], runtime: 43 },
+        parsedSeason1.episodes[1]
+      ])
+    );
+    expect('episodes' in second).toBe(true);
+    if ('status' in second) throw new Error('expected re-import');
+    expect(second.episodes.map((e) => e.id)).toEqual(first.episodes.map((e) => e.id));
+    expect(second.episodes[0].metadata.runtime).toBe(43);
+
+    // Conflicting episode reference already claimed by season 1 -> 409 with zero partial persistence.
+    const conflict = await db.transaction((tx) =>
+      importTmdbTvSeason(tx, season2.id, [
+        {
+          number: 1,
+          title: 'New S2E1',
+          year: 2025,
+          overview: '',
+          poster: null,
+          runtime: 50,
+          airDate: '2025-04-22',
+          references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: String(ep3TmdbId) }]
+        },
+        {
+          number: 2,
+          title: 'Claimed conflict',
+          year: 2025,
+          overview: '',
+          poster: null,
+          runtime: 50,
+          airDate: '2025-04-22',
+          references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: String(ep1TmdbId) }]
+        }
+      ])
+    );
+    expect('status' in conflict && conflict.status).toBe(409);
+
+    const leaked = await findCatalogClaims(
+      db,
+      [],
+      [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: String(ep3TmdbId) }]
+    );
+    expect(leaked).toEqual([]);
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  'lazy season endpoint serves persisted episodes and episode tracking enforces optimistic locking and runtime bounds',
+  async () => {
+    const account = await registerUser();
+    const baseId = 700_000 + Math.floor(Math.random() * 100_000);
+    const seriesImport = await db.transaction((tx) =>
+      importTmdbTvSeries(
+        tx,
+        tvSeriesDetail.parse({
+          id: baseId,
+          name: 'Silo',
+          first_air_date: '2023-05-05',
+          status: 'Returning Series',
+          seasons: [
+            {
+              id: baseId + 1,
+              season_number: 1,
+              name: 'Season 1',
+              air_date: '2023-05-05',
+              episode_count: 1
+            }
+          ]
+        }),
+        '2026-04-01T12:00:00.000Z'
+      )
+    );
+    if (!('entry' in seriesImport)) throw new Error('expected series import');
+    const season1 = seriesImport.seasons[0];
+    const seasonImport = await db.transaction((tx) =>
+      importTmdbTvSeason(tx, season1.id, [
+        {
+          number: 1,
+          title: 'Freedom Day',
+          year: 2023,
+          overview: '',
+          poster: null,
+          runtime: 60,
+          airDate: '2023-05-05',
+          references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: String(baseId + 10) }]
+        }
+      ])
+    );
+    if ('status' in seasonImport) throw new Error('expected season import');
+    const [episode1] = seasonImport.episodes;
+
+    // Already-populated season returns persisted episodes without requiring live TMDB.
+    const seasonRes = await fetch(`${origin}/api/catalog/tv/${seriesImport.entry.id}/seasons/1`, {
+      method: 'POST',
+      headers: { cookie: account.cookie, origin, 'X-MML-User': account.id }
+    });
+    const seasonData = await json<{ season: CatalogEntry; episodes: CatalogEntry[] }>(seasonRes);
+    expect(seasonData.season.id).toBe(season1.id);
+    expect(seasonData.episodes).toEqual([episode1]);
+
+    // Invalid params return 400; unknown season returns 404.
+    const badSeason = await fetch(`${origin}/api/catalog/tv/${seriesImport.entry.id}/seasons/0`, {
+      method: 'POST',
+      headers: { cookie: account.cookie, origin, 'X-MML-User': account.id }
+    });
+    expect(badSeason.status).toBe(400);
+    const missingSeason = await fetch(
+      `${origin}/api/catalog/tv/${seriesImport.entry.id}/seasons/9`,
+      {
+        method: 'POST',
+        headers: { cookie: account.cookie, origin, 'X-MML-User': account.id }
+      }
+    );
+    expect(missingSeason.status).toBe(404);
+
+    // Track episode, mark watched, verify idempotent replay, runtime bound 400, and stale version 409.
+    const tracked = await json<CatalogResult>(
+      await mutate('catalog', account, { entry: episode1, track: true })
+    );
+    expect(tracked.library?.tracking.version).toBe(1);
+
+    const watchKey = crypto.randomUUID();
+    const watchedPayload: Tracking = {
+      ...tracked.library!.tracking,
+      status: 'completed',
+      progress: { format: 'episode', minutes: 60 },
+      history: [{ started: null, finished: '2026-04-02' }],
+      updatedAt: '2026-04-02T10:00:00.000Z'
+    };
+    const v2 = await json<LibraryEntry>(await mutate('tracking', account, watchedPayload, watchKey));
+    expect(v2.tracking.version).toBe(2);
+
+    // Replay same idempotency key returns version 2 idempotently.
+    const replayed = await json<LibraryEntry>(
+      await mutate('tracking', account, watchedPayload, watchKey)
+    );
+    expect(replayed.tracking.version).toBe(2);
+
+    // Stale version 1 with a new key gets 409 with current server state.
+    const stale = await mutate('tracking', account, watchedPayload, crypto.randomUUID());
+    expect(stale.status).toBe(409);
+
+    // Progress exceeding episode runtime (61 > 60) gets 400.
+    const tooLong = await mutate('tracking', account, {
+      ...v2.tracking,
+      progress: { format: 'episode', minutes: 61 }
+    });
+    expect(tooLong.status).toBe(400);
   },
   20000
 );

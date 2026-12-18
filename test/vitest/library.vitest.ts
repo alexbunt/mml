@@ -2170,4 +2170,434 @@ describe('Library sync engine & offline store', () => {
     expect(lib.catalogErrors).toEqual([]);
     expect(lib.pending).toEqual([]);
   });
+
+  it('lazily fetches and caches TMDB season episodes in IndexedDB with in-flight deduplication', async () => {
+    const owner = `lazy-season-${crypto.randomUUID()}`;
+    const seriesId = crypto.randomUUID();
+    const season1Id = await partId(seriesId, 'season', 1);
+    const ep1Id = await partId(season1Id, 'episode', 1);
+    const ep2Id = await partId(season1Id, 'episode', 2);
+
+    const seriesEntry: CatalogEntry = {
+      id: seriesId,
+      format: 'series',
+      title: 'Severance',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv', externalId: '95396' }],
+      metadata: { seriesStatus: 'ongoing' }
+    };
+    const season1: CatalogEntry = {
+      id: season1Id,
+      format: 'season',
+      title: 'Season 1',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-season', externalId: '2001' }],
+      metadata: { parentId: seriesId, number: 1, airDate: '2022-02-18', episodeCount: 2 }
+    };
+    const ep1: CatalogEntry = {
+      id: ep1Id,
+      format: 'episode',
+      title: 'Good News About Hell',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: '3001' }],
+      metadata: { parentId: season1Id, number: 1, runtime: 57, airDate: '2022-02-18' }
+    };
+    const ep2: CatalogEntry = {
+      id: ep2Id,
+      format: 'episode',
+      title: 'Half Loop',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: '3002' }],
+      metadata: { parentId: season1Id, number: 2, runtime: 55, airDate: '2022-02-18' }
+    };
+
+    let seasonFetchCount = 0;
+    const gate = deferred<Response>();
+    fetchSpy.mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path === `/api/catalog/tv/${seriesId}/seasons/1` && init?.method === 'POST') {
+        seasonFetchCount++;
+        return gate.promise;
+      }
+      if (path === '/api/tracking') return Response.json([]);
+      if (path === '/api/catalog') return Response.json([seriesEntry, season1]);
+      throw new Error(`Unexpected fetch: ${path}`);
+    });
+
+    const { lib, stop } = createLibrary(owner);
+    await vi.waitFor(() => expect(lib.catalog).toHaveLength(2));
+
+    // Concurrent calls for the same season share one network request.
+    const loadA = lib.loadSeasonEpisodes(seriesId, 1);
+    const loadB = lib.loadSeasonEpisodes(seriesId, 1);
+    expect(seasonFetchCount).toBe(1);
+    gate.resolve(Response.json({ season: season1, episodes: [ep1, ep2] }));
+    const [resA, resB] = await Promise.all([loadA, loadB]);
+    expect(resA.map((e) => e.id)).toEqual([ep1Id, ep2Id]);
+    expect(resB.map((e) => e.id)).toEqual([ep1Id, ep2Id]);
+
+    await vi.waitFor(() =>
+      expect(lib.catalog.filter((e) => e.format === 'episode').map((e) => e.id).sort()).toEqual(
+        [ep1Id, ep2Id].sort()
+      )
+    );
+
+    // Reload offline: cached episodes remain in IndexedDB without any network fetch.
+    stop();
+    setOnline(false);
+    const { lib: offlineLib } = createLibrary(owner);
+    await vi.waitFor(() =>
+      expect(offlineLib.catalog.filter((e) => e.format === 'episode')).toHaveLength(2)
+    );
+    await expect(offlineLib.loadSeasonEpisodes(seriesId, 2)).rejects.toThrow(
+      'Connect to load episodes for this season.'
+    );
+  });
+
+  it('toggles episodes watched/unwatched/watch-again offline and syncs with per-row idempotency keys and optimistic locking', async () => {
+    const owner = `ep-toggle-${crypto.randomUUID()}`;
+    const seriesId = crypto.randomUUID();
+    const season1Id = await partId(seriesId, 'season', 1);
+    const ep1Id = await partId(season1Id, 'episode', 1);
+    const ep3Id = await partId(season1Id, 'episode', 3);
+
+    const seriesEntry: CatalogEntry = {
+      id: seriesId,
+      format: 'series',
+      title: 'Severance',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { seriesStatus: 'ongoing' }
+    };
+    const season1: CatalogEntry = {
+      id: season1Id,
+      format: 'season',
+      title: 'Season 1',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { parentId: seriesId, number: 1, airDate: '2022-02-18' }
+    };
+    const ep1: CatalogEntry = {
+      id: ep1Id,
+      format: 'episode',
+      title: 'Ep 1',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { parentId: season1Id, number: 1, runtime: 50, airDate: '2022-02-18' }
+    };
+    const ep3: CatalogEntry = {
+      id: ep3Id,
+      format: 'episode',
+      title: 'Ep 3',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { parentId: season1Id, number: 3, runtime: 48, airDate: '2022-02-25' }
+    };
+
+    const serverCatalog = new Map<string, CatalogEntry>([
+      [seriesId, seriesEntry],
+      [season1Id, season1],
+      [ep1Id, ep1],
+      [ep3Id, ep3]
+    ]);
+    const serverTracking = new Map<string, LibraryEntry>();
+    const putKeys = new Map<string, string>();
+
+    fetchSpy.mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path === '/api/catalog' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as { entry: CatalogEntry; track: boolean };
+        const entry = serverCatalog.get(body.entry.id) ?? body.entry;
+        serverCatalog.set(entry.id, entry);
+        let tracked = serverTracking.get(entry.id) ?? null;
+        if (body.track && !tracked) {
+          tracked = { entry, tracking: { ...newTracking(entry, Date.now()), version: 1 } };
+          serverTracking.set(entry.id, tracked);
+        }
+        return Response.json({ entry, library: body.track ? tracked : null });
+      }
+      if (path === '/api/tracking' && init?.method === 'PUT') {
+        const key = new Headers(init.headers).get('Idempotency-Key')!;
+        const body = JSON.parse(String(init.body)) as Tracking;
+        const current = serverTracking.get(body.entryId);
+        if (!current) return Response.json({ message: 'Not found' }, { status: 404 });
+        if (current.tracking.version !== body.version) {
+          return Response.json(current, { status: 409 });
+        }
+        putKeys.set(body.entryId, key);
+        const updated: LibraryEntry = {
+          entry: current.entry,
+          tracking: { ...body, version: body.version + 1 }
+        };
+        serverTracking.set(body.entryId, updated);
+        return Response.json(updated);
+      }
+      if (path === '/api/tracking') return Response.json([...serverTracking.values()]);
+      if (path === '/api/catalog') return Response.json([...serverCatalog.values()]);
+      throw new Error(`Unexpected fetch: ${path}`);
+    });
+
+    const { lib } = createLibrary(owner);
+    await vi.waitFor(() => expect(lib.catalog).toHaveLength(4));
+
+    // Go offline and watch Episode 3 out of order, watch it again, and watch then unwatch Episode 1.
+    setOnline(false);
+    await lib.toggleEpisodeWatched(ep3Id, '2026-04-01');
+    await lib.watchEpisodeAgain(ep3Id, '2026-04-03');
+    await lib.toggleEpisodeWatched(ep1Id, '2026-04-02');
+    await lib.toggleEpisodeWatched(ep1Id, '2026-04-04');
+
+    await vi.waitFor(() => {
+      expect(lib.itemFor(ep3Id)?.tracking).toMatchObject({
+        status: 'completed',
+        progress: { format: 'episode', minutes: 48 },
+        history: [
+          { started: null, finished: '2026-04-01' },
+          { started: null, finished: '2026-04-03' }
+        ]
+      });
+      expect(lib.itemFor(ep1Id)?.tracking).toMatchObject({
+        status: 'backlog',
+        progress: { format: 'episode', minutes: 0 },
+        history: [{ started: null, finished: '2026-04-02' }]
+      });
+    });
+
+    // Reconnect and verify per-row idempotency keys and synced state.
+    setOnline(true);
+    await lib.sync();
+
+    expect(lib.pending).toEqual([]);
+    expect(putKeys.get(ep1Id)).toBeTruthy();
+    expect(putKeys.get(ep3Id)).toBeTruthy();
+    expect(putKeys.get(ep1Id)).not.toBe(putKeys.get(ep3Id));
+    expect(serverTracking.get(ep3Id)?.tracking).toMatchObject({
+      version: 2,
+      status: 'completed',
+      progress: { format: 'episode', minutes: 48 },
+      history: [
+        { started: null, finished: '2026-04-01' },
+        { started: null, finished: '2026-04-03' }
+      ]
+    });
+    expect(serverTracking.get(ep1Id)?.tracking).toMatchObject({
+      version: 2,
+      status: 'backlog',
+      progress: { format: 'episode', minutes: 0 },
+      history: [{ started: null, finished: '2026-04-02' }]
+    });
+
+    // Simulate another device advancing ep3 to version 3 -> local offline toggle hits 409 conflict.
+    const remoteEp3 = serverTracking.get(ep3Id)!;
+    serverTracking.set(ep3Id, {
+      ...remoteEp3,
+      tracking: { ...remoteEp3.tracking, version: 3, notes: 'edited on another device' }
+    });
+    setOnline(false);
+    await lib.toggleEpisodeWatched(ep3Id, '2026-04-05');
+    setOnline(true);
+    await lib.sync();
+
+    await vi.waitFor(() => {
+      const row = lib.rows.find((r) => r.entryId === ep3Id);
+      expect(row?.conflict?.version).toBe(3);
+      expect(row?.conflict?.notes).toBe('edited on another device');
+    });
+  });
+
+  it('supports markSeasonWatched (lazy fetch + skip upcoming) and markEpisodesUpTo with per-row offline sync', async () => {
+    const owner = `bulk-season-${crypto.randomUUID()}`;
+    const seriesId = crypto.randomUUID();
+    const season1Id = await partId(seriesId, 'season', 1);
+    const ep1Id = await partId(season1Id, 'episode', 1);
+    const ep2Id = await partId(season1Id, 'episode', 2);
+    const ep3Id = await partId(season1Id, 'episode', 3);
+    const ep4Id = await partId(season1Id, 'episode', 4);
+
+    const seriesEntry: CatalogEntry = {
+      id: seriesId,
+      format: 'series',
+      title: 'Andor',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv', externalId: '83867' }],
+      metadata: { seriesStatus: 'ongoing' }
+    };
+    const season1: CatalogEntry = {
+      id: season1Id,
+      format: 'season',
+      title: 'Season 1',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-season', externalId: '4001' }],
+      metadata: { parentId: seriesId, number: 1, airDate: '2026-04-01', episodeCount: 4 }
+    };
+    const ep1: CatalogEntry = {
+      id: ep1Id,
+      format: 'episode',
+      title: 'Ep 1',
+      year: 2026,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: '5001' }],
+      metadata: { parentId: season1Id, number: 1, runtime: 40, airDate: '2026-04-01' }
+    };
+    const ep2: CatalogEntry = {
+      id: ep2Id,
+      format: 'episode',
+      title: 'Ep 2',
+      year: 2026,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: '5002' }],
+      metadata: { parentId: season1Id, number: 2, runtime: 42, airDate: null }
+    };
+    const ep3: CatalogEntry = {
+      id: ep3Id,
+      format: 'episode',
+      title: 'Ep 3',
+      year: 2026,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: '5003' }],
+      metadata: { parentId: season1Id, number: 3, runtime: 45, airDate: '2026-04-10' }
+    };
+    const ep4: CatalogEntry = {
+      id: ep4Id,
+      format: 'episode',
+      title: 'Upcoming Ep 4',
+      year: 2026,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: '5004' }],
+      metadata: { parentId: season1Id, number: 4, runtime: 45, airDate: '2026-04-20' }
+    };
+
+    const serverCatalog = new Map<string, CatalogEntry>([
+      [seriesId, seriesEntry],
+      [season1Id, season1]
+    ]);
+    const serverTracking = new Map<string, LibraryEntry>();
+    const putKeys: string[] = [];
+
+    fetchSpy.mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path === `/api/catalog/tv/${seriesId}/seasons/1` && init?.method === 'POST') {
+        for (const ep of [ep1, ep2, ep3, ep4]) serverCatalog.set(ep.id, ep);
+        return Response.json({ season: season1, episodes: [ep1, ep2, ep3, ep4] });
+      }
+      if (path === '/api/catalog' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as { entry: CatalogEntry; track: boolean };
+        const entry = serverCatalog.get(body.entry.id) ?? body.entry;
+        serverCatalog.set(entry.id, entry);
+        let tracked = serverTracking.get(entry.id) ?? null;
+        if (body.track && !tracked) {
+          tracked = { entry, tracking: { ...newTracking(entry, Date.now()), version: 1 } };
+          serverTracking.set(entry.id, tracked);
+        }
+        return Response.json({ entry, library: body.track ? tracked : null });
+      }
+      if (path === '/api/tracking' && init?.method === 'PUT') {
+        putKeys.push(new Headers(init.headers).get('Idempotency-Key')!);
+        const body = JSON.parse(String(init.body)) as Tracking;
+        const current = serverTracking.get(body.entryId)!;
+        const updated: LibraryEntry = {
+          entry: current.entry,
+          tracking: { ...body, version: body.version + 1 }
+        };
+        serverTracking.set(body.entryId, updated);
+        return Response.json(updated);
+      }
+      if (path === '/api/tracking') return Response.json([...serverTracking.values()]);
+      if (path === '/api/catalog') return Response.json([...serverCatalog.values()]);
+      throw new Error(`Unexpected fetch: ${path}`);
+    });
+
+    const { lib } = createLibrary(owner);
+    await vi.waitFor(() => expect(lib.catalog).toHaveLength(2));
+
+    // Mark season watched lazily fetches unloaded Season 1, marks released ep1/ep2/ep3, skips upcoming ep4.
+    const marked = await lib.markSeasonWatched(seriesId, season1Id, '2026-04-10');
+    expect(marked).toBe(3);
+
+    await vi.waitFor(() => {
+      expect(serverTracking.get(ep1Id)?.tracking.status).toBe('completed');
+      expect(serverTracking.get(ep2Id)?.tracking.status).toBe('completed');
+      expect(serverTracking.get(ep3Id)?.tracking.status).toBe('completed');
+      expect(lib.pending).toHaveLength(0);
+    });
+    expect(serverTracking.has(ep4Id)).toBe(false);
+    expect(new Set(putKeys).size).toBe(3);
+
+    // Go offline, unwatch ep1 & ep2, then run markEpisodesUpTo(season1Id, 2) -> marks only ep1 & ep2,
+    // leaving ep3 untouched and skipping upcoming ep4.
+    setOnline(false);
+    await lib.toggleEpisodeWatched(ep1Id, '2026-04-10');
+    await lib.toggleEpisodeWatched(ep2Id, '2026-04-10');
+    const caughtUp = await lib.markEpisodesUpTo(season1Id, 2, '2026-04-11');
+    expect(caughtUp).toBe(2);
+
+    await vi.waitFor(() => {
+      expect(lib.itemFor(ep1Id)?.tracking.status).toBe('completed');
+      expect(lib.itemFor(ep2Id)?.tracking.status).toBe('completed');
+      expect(lib.itemFor(ep3Id)?.tracking.history).toEqual([
+        { started: null, finished: '2026-04-10' }
+      ]);
+      expect(lib.itemFor(ep4Id)).toBeUndefined();
+    });
+
+    // Save full edits on an untracked season offline and verify reconnect sync.
+    const seasonDraft = newTracking(season1, Date.now());
+    seasonDraft.status = 'queued';
+    seasonDraft.rating = 9.5;
+    seasonDraft.favourite = true;
+    seasonDraft.notes = 'Masterpiece season';
+    seasonDraft.tags = ['sci-fi'];
+    await lib.saveEntryTracking(season1, seasonDraft);
+
+    setOnline(true);
+    await lib.sync();
+
+    expect(lib.pending).toEqual([]);
+    expect(serverTracking.get(season1Id)?.tracking).toMatchObject({
+      status: 'queued',
+      rating: 9.5,
+      favourite: true,
+      notes: 'Masterpiece season',
+      tags: ['sci-fi'],
+      version: 2
+    });
+  });
 });

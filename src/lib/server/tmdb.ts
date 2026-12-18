@@ -136,6 +136,62 @@ export type TmdbSeriesDetail = {
   seasons: TmdbSeasonDetail[];
 };
 
+const rawEpisode = z.object({
+  id: z.int().positive(),
+  episode_number: z.int(),
+  name: z.string().nullish(),
+  air_date: z.string().nullish(),
+  runtime: z.int().nullish(),
+  overview: z.string().nullish(),
+  still_path: z.string().nullish()
+});
+
+export type TmdbEpisodeDetail = {
+  number: number;
+  title: string;
+  year: number | null;
+  overview: string;
+  poster: string | null;
+  runtime: number | null;
+  airDate: string | null;
+  references: ProviderReference[];
+};
+
+export type TmdbSeasonEpisodesDetail = {
+  seasonNumber: number;
+  episodes: TmdbEpisodeDetail[];
+};
+
+export const tvSeasonDetail = z
+  .object({
+    id: z.int().positive().nullish(),
+    season_number: z.int(),
+    episodes: z.array(rawEpisode).default([])
+  })
+  .transform((item): TmdbSeasonEpisodesDetail => {
+    const seen = new Set<number>();
+    const episodes: TmdbEpisodeDetail[] = [];
+    for (const episode of item.episodes) {
+      if (episode.episode_number <= 0 || seen.has(episode.episode_number)) continue;
+      seen.add(episode.episode_number);
+      episodes.push({
+        number: episode.episode_number,
+        title: episode.name?.trim().slice(0, 500) || `Episode ${episode.episode_number}`,
+        year: parseYear(episode.air_date),
+        overview: (episode.overview ?? '').slice(0, 20000),
+        poster: parsePoster(episode.still_path),
+        runtime:
+          episode.runtime && episode.runtime > 0 && episode.runtime <= 2147483647
+            ? episode.runtime
+            : null,
+        airDate: parseAirDate(episode.air_date),
+        references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: String(episode.id) }]
+      });
+    }
+    episodes.sort((a, b) => a.number - b.number);
+    return { seasonNumber: item.season_number, episodes };
+  });
+
 export const tvSeriesDetail = z
   .object({
     id: z.int().positive(),

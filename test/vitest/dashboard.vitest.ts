@@ -95,20 +95,24 @@ describe('Dashboard.svelte', () => {
   function renderDashboard(
     items: LibraryEntry[],
     loadTracking: () => Response | Promise<Response> = () => Response.json(items),
-    catalog: () => CatalogEntry[] = () => items.map((item) => item.entry)
+    catalog: () => CatalogEntry[] = () => items.map((item) => item.entry),
+    extra?: (path: string, init?: RequestInit) => Response | Promise<Response> | undefined
   ) {
     const userId = `dash-${crypto.randomUUID()}`;
     dbNames.push('mml-' + userId);
     const session = makeSession(userId);
     const byId = new Map(items.map((item) => [item.entry.id, item]));
     fetchSpy.mockImplementation(async (input, init) => {
-      if (String(input) === '/api/tracking' && init?.method === 'PUT') {
+      const path = String(input);
+      const custom = extra?.(path, init);
+      if (custom) return custom;
+      if (path === '/api/tracking' && init?.method === 'PUT') {
         const body = JSON.parse(String(init.body)) as Tracking;
         const entry = byId.get(body.entryId)!.entry;
         return Response.json({ entry, tracking: { ...body, version: body.version + 1 } });
       }
-      if (String(input) === '/api/tracking') return loadTracking();
-      if (String(input) === '/api/catalog') return Response.json(catalog());
+      if (path === '/api/tracking') return loadTracking();
+      if (path === '/api/catalog') return Response.json(catalog());
       return Response.json([]);
     });
     const rendered = render(Dashboard, { session, user: session.user! });
@@ -589,6 +593,96 @@ describe('Dashboard.svelte', () => {
     await fireEvent.click(tvCard);
     expect(screen.getByRole('dialog', { name: 'Edit TV series' })).toBeTruthy();
     expect(await screen.findByText('Seasons (1)')).toBeTruthy();
+  });
+
+  it('opens a TV series with tracked episodes, lazily loads TMDB season episodes, and opens queued episodes in the full editor', async () => {
+    const tvSeries: CatalogEntry = {
+      id: crypto.randomUUID(),
+      format: 'series',
+      title: 'Severance',
+      year: 2022,
+      poster: null,
+      overview: 'Office mystery',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv', externalId: '95396' }],
+      metadata: { seriesStatus: 'ongoing' }
+    };
+    const season1: CatalogEntry = {
+      id: await partId(tvSeries.id, 'season', 1),
+      format: 'season',
+      title: 'Season 1',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-season', externalId: '2001' }],
+      metadata: { parentId: tvSeries.id, number: 1, airDate: '2022-02-18', episodeCount: 2 }
+    };
+    const season2: CatalogEntry = {
+      id: await partId(tvSeries.id, 'season', 2),
+      format: 'season',
+      title: 'Season 2',
+      year: 2025,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-season', externalId: '2002' }],
+      metadata: { parentId: tvSeries.id, number: 2, airDate: '2025-01-17', episodeCount: 1 }
+    };
+    const ep1: CatalogEntry = {
+      id: await partId(season1.id, 'episode', 1),
+      format: 'episode',
+      title: 'Good News About Hell',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: '3001' }],
+      metadata: { parentId: season1.id, number: 1, runtime: 57, airDate: '2022-02-18' }
+    };
+    const s2ep1: CatalogEntry = {
+      id: await partId(season2.id, 'episode', 1),
+      format: 'episode',
+      title: 'Hello, Ms. Cobel',
+      year: 2025,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [{ provider: 'tmdb', mediaType: 'tv-episode', externalId: '3101' }],
+      metadata: { parentId: season2.id, number: 1, runtime: 52, airDate: '2025-01-17' }
+    };
+
+    const ep1Tracked = trackEntry(ep1, 1024);
+    ep1Tracked.tracking.status = 'queued';
+    const tvItem = trackEntry(tvSeries, 2048);
+
+    const serverCatalog = [tvSeries, season1, season2, ep1];
+    renderDashboard(
+      [tvItem, ep1Tracked],
+      undefined,
+      () => serverCatalog,
+      (path, init) => {
+        if (path === `/api/catalog/tv/${tvSeries.id}/seasons/2` && init?.method === 'POST') {
+          return Response.json({ season: season2, episodes: [s2ep1] });
+        }
+        return undefined;
+      }
+    );
+
+    // Even with a tracked episode, Severance renders as a clickable TV series card.
+    const tvCard = await screen.findByRole('button', { name: /Severance.*TV/ });
+    await fireEvent.click(tvCard);
+    expect(screen.getByRole('dialog', { name: 'Edit TV series' })).toBeTruthy();
+
+    // Expanding unloaded Season 2 lazily fetches and renders S2E1.
+    await fireEvent.click(await screen.findByRole('button', { name: /^Season 2/ }));
+    expect(await screen.findByText(/Hello, Ms\. Cobel/)).toBeTruthy();
+
+    // Close dialog, switch to Queue tab, and click queued Episode 1 to open full episode editor.
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Queue' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Good News About Hell' }));
+    expect(screen.getByRole('dialog', { name: 'Edit episode' })).toBeTruthy();
   });
 
   it('hides account data when administrator requests return invalid data or reject access', async () => {

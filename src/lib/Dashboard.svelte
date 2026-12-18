@@ -26,6 +26,7 @@
   } from '@lucide/svelte';
   import { authClient, loginProvider, type Session } from './auth-client';
   import type { CatalogEntry } from './catalog';
+  import type { EpisodeEntry, SeasonEntry, SeriesEntry } from './tv';
   import { Library, type PendingRow } from './library.svelte';
   import Administrators from './Administrators.svelte';
   import Editor from './Editor.svelte';
@@ -56,6 +57,7 @@
   let filters = $state(false);
   let grid = $state(true);
   let editing = $state.raw<LibraryEntry | null | undefined>();
+  let editingUntracked = $state.raw<SeriesEntry | SeasonEntry | EpisodeEntry | null>(null);
   let account: HTMLDialogElement;
   let closeAccount: HTMLButtonElement;
   let message = $state('');
@@ -118,6 +120,33 @@
     }
     return ids;
   });
+
+  function isEditableEntry(entry: CatalogEntry) {
+    return (
+      entry.format === 'movie' ||
+      entry.format === 'season' ||
+      entry.format === 'episode' ||
+      (entry.format === 'series' && !seriesWithNonTvParts.has(entry.id))
+    );
+  }
+  function openSeriesGroup(root: SeriesEntry, items: readonly LibraryEntry[]) {
+    const trackedSeries = items.find((item) => item.entry.id === root.id) ?? library.itemFor(root.id);
+    if (trackedSeries) {
+      editingUntracked = null;
+      editing = trackedSeries;
+    } else {
+      editingUntracked = root;
+      editing = null;
+    }
+  }
+  function openEditor(target: LibraryEntry | null) {
+    editingUntracked = null;
+    editing = target;
+  }
+  function closeEditor() {
+    editing = undefined;
+    editingUntracked = null;
+  }
 
   function reset() {
     query = priority = status = tag = '';
@@ -250,8 +279,8 @@
 {/snippet}
 
 {#snippet itemCard(item: LibraryEntry)}
-  {#if item.entry.format === 'movie' || (item.entry.format === 'series' && !seriesWithNonTvParts.has(item.entry.id))}
-    <button class:row={!grid} class:card={grid} onclick={() => (editing = item)}>
+  {#if isEditableEntry(item.entry)}
+    <button class:row={!grid} class:card={grid} onclick={() => openEditor(item)}>
       {@render poster(item.entry)}
       {@render itemLabel(item)}
     </button>
@@ -371,7 +400,7 @@
   {/each}
   <div class="between mb-7">
     <h1>{tab === 'Library' ? 'My library' : tab}</h1>
-    <button class="primary" onclick={() => (editing = null)}><Plus size={19} />Add</button>
+    <button class="primary" onclick={() => openEditor(null)}><Plus size={19} />Add</button>
   </div>
   {#if library.loading}
     <p class="line" role="status">
@@ -381,14 +410,14 @@
     <section class="empty">
       <h2>Start your library</h2>
       <p>Save movies for later, pick what to watch next and keep a record of every viewing.</p>
-      <button class="primary" onclick={() => (editing = null)}>
+      <button class="primary" onclick={() => openEditor(null)}>
         <Plus size={18} />Add your first movie
       </button>
     </section>
   {:else if tab === 'History'}
     {#each views as view, i (`${view.item.entry.id}-${i}`)}
-      {#if view.item.entry.format === 'movie' || (view.item.entry.format === 'series' && !seriesWithNonTvParts.has(view.item.entry.id))}
-        <button class="row" onclick={() => (editing = view.item)}>
+      {#if isEditableEntry(view.item.entry)}
+        <button class="row" onclick={() => openEditor(view.item)}>
           {@render historyLabel(view)}
         </button>
       {:else}
@@ -401,8 +430,8 @@
       {@const moveDown = moving?.id === item.entry.id && moving.step === 1}
       <div class="row">
         <span>{i + 1}</span>
-        {#if item.entry.format === 'movie' || (item.entry.format === 'series' && !seriesWithNonTvParts.has(item.entry.id))}
-          <button class="grow min-w-0 justify-start!" onclick={() => (editing = item)}>
+        {#if isEditableEntry(item.entry)}
+          <button class="grow min-w-0 justify-start!" onclick={() => openEditor(item)}>
             {@render poster(item.entry)}<strong>{item.entry.title}</strong>
           </button>
         {:else}
@@ -443,7 +472,7 @@
           {#if item.entry.format === 'movie' && item.tracking.progress.format === 'movie'}
             {@const runtime = item.entry.metadata.runtime}
             {@const minutes = item.tracking.progress.minutes}
-            <button onclick={() => (editing = item)}>
+            <button onclick={() => openEditor(item)}>
               {@render poster(item.entry)}
               <div class="min-w-0 grow">
                 <h3 class="truncate">{item.entry.title}</h3>
@@ -522,7 +551,24 @@
         <p>{hasNonMovies ? 'No matching entries.' : 'No matching movies.'}</p>
       {:else if tab === 'Library'}
         {#each groups as { root, items } (root.id)}
-          {#if items.length === 1 && items[0].entry.format === root.format && (root.format !== 'series' || !seriesWithNonTvParts.has(root.id))}
+          {#if root.format === 'series' && !seriesWithNonTvParts.has(root.id)}
+            {@const seriesItem = items.find((item) => item.entry.id === root.id)}
+            {#if seriesItem}
+              {@render itemCard(seriesItem)}
+            {:else}
+              <button
+                class:row={!grid}
+                class:card={grid}
+                onclick={() => openSeriesGroup(root, items)}
+              >
+                {@render poster(root)}
+                <div class="grow min-w-0">
+                  <h3 class="truncate">{root.title}</h3>
+                  <p>TV{root.year ? ' · ' + root.year : ''}</p>
+                </div>
+              </button>
+            {/if}
+          {:else if items.length === 1 && items[0].entry.format === root.format && root.format !== 'series'}
             {@render itemCard(items[0])}
           {:else}
             <details class="group">
@@ -550,10 +596,11 @@
     </section>
   {/if}
 </main>
-{#if editing !== undefined}<Editor
+{#if editing !== undefined || editingUntracked !== null}<Editor
     {library}
-    initial={editing}
-    close={() => (editing = undefined)}
+    initial={editing ?? null}
+    untracked={editingUntracked}
+    close={closeEditor}
   />{/if}
 <dialog
   bind:this={account}
