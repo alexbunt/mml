@@ -25,13 +25,7 @@ import {
   type SeriesEntry
 } from '../tv';
 import { db } from './db';
-import {
-  catalog,
-  catalogReferences,
-  editions,
-  fetchJobs,
-  tracking
-} from './movie-schema';
+import { catalog, catalogReferences, editions, fetchJobs, tracking } from './movie-schema';
 import { enqueueFetchJob, PRIORITY_IMPORT } from './fetch-queue';
 import type { TmdbEpisodeDetail, TmdbSeasonDetail, TmdbSeriesDetail } from './tmdb';
 

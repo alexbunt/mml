@@ -74,11 +74,13 @@ test.each([
   'uses Retry-After $header for the shared provider cooldown',
   async ({ header, retryAfterMs, delayMs }) => {
     vi.spyOn(Date, 'now').mockReturnValue(now);
-    vi.stubGlobal('fetch', async () =>
-      new Response(null, {
-        status: 429,
-        headers: header === null ? {} : { 'Retry-After': header }
-      })
+    vi.stubGlobal(
+      'fetch',
+      async () =>
+        new Response(null, {
+          status: 429,
+          headers: header === null ? {} : { 'Retry-After': header }
+        })
     );
 
     await expect(tmdbSafe(path, schema)).resolves.toMatchObject({

@@ -120,10 +120,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     .select({ count: sql<number>`count(*)::int` })
     .from(fetchJobs)
     .where(
-      and(
-        eq(fetchJobs.parentId, result.entry.id),
-        inArray(fetchJobs.status, ['queued', 'running'])
-      )
+      and(eq(fetchJobs.parentId, result.entry.id), inArray(fetchJobs.status, ['queued', 'running']))
     );
   const queued = queueMeta?.count ?? 0;
   if (queued > 0) kickFetchQueue('tmdb');

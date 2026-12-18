@@ -139,7 +139,9 @@
     if (entry.format === 'season') return `Season ${entry.metadata.number}`;
     if (entry.format === 'episode') {
       const season = seasonNumbers.get(entry.metadata.parentId);
-      return season === undefined ? `Episode ${entry.metadata.number}` : `S${season}E${entry.metadata.number}`;
+      return season === undefined
+        ? `Episode ${entry.metadata.number}`
+        : `S${season}E${entry.metadata.number}`;
     }
     return '';
   }
@@ -281,7 +283,8 @@
   <div class="grow min-w-0">
     <h3 class={part ? 'wrap-anywhere' : 'truncate'}>{title}</h3>
     <p>
-      {#if part}{part} · {/if}
+      {#if part}{part} ·
+      {/if}
       {#if item.entry.format === 'series' && !seriesWithNonTvParts.has(item.entry.id)}TV ·
       {/if}{item.entry.year ? item.entry.year + ' · ' : ''}{statusLabels(item.entry.format)[
         item.tracking.status

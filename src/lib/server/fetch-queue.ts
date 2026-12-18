@@ -1,4 +1,17 @@
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, ne, notInArray, or, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  notInArray,
+  or,
+  sql
+} from 'drizzle-orm';
 import type { z } from 'zod';
 import { db } from './db';
 import { fetchJobs, fetchProviders } from './movie-schema';
@@ -247,8 +260,9 @@ export async function processNextFetchJob({
   if (!claimed) {
     const jobDue = sql`case when ${fetchJobs.status} = 'running'
       then ${fetchJobs.leasedUntil} else ${fetchJobs.nextAttemptAt} end`;
-    const eligibleAt = sql`greatest(${jobDue}, ${fetchProviders.cooldownUntil})`
-      .mapWith(fetchJobs.nextAttemptAt);
+    const eligibleAt = sql`greatest(${jobDue}, ${fetchProviders.cooldownUntil})`.mapWith(
+      fetchJobs.nextAttemptAt
+    );
     const [next] = await database
       .select({ nextWakeAt: eligibleAt })
       .from(fetchJobs)

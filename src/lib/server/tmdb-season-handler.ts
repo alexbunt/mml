@@ -4,10 +4,7 @@ import type { CatalogEntry } from '../catalog';
 import { seasonEpisodesLoaded, sortParts, type EpisodeEntry, type SeasonEntry } from '../tv';
 import { catalogEntryColumns, importTmdbTvSeason } from './catalog';
 import { db } from './db';
-import {
-  registerFetchHandler,
-  type FetchHandlerResult
-} from './fetch-queue';
+import { registerFetchHandler, type FetchHandlerResult } from './fetch-queue';
 import { catalog } from './movie-schema';
 import {
   TMDB_INTERACTIVE_TIMEOUT_MS,
@@ -32,7 +29,14 @@ export type SeasonImportOutcome =
   | {
       ok: false;
       status: 400 | 404 | 409 | 502 | 503;
-      kind?: 'unconfigured' | 'not_found' | 'rate_limited' | 'upstream' | 'invalid' | 'conflict' | 'stale';
+      kind?:
+        | 'unconfigured'
+        | 'not_found'
+        | 'rate_limited'
+        | 'upstream'
+        | 'invalid'
+        | 'conflict'
+        | 'stale';
       retryAfterMs?: number;
       message: string;
     };
@@ -126,7 +130,8 @@ export function loadAndImportTmdbSeason(
   const promise = (async (): Promise<SeasonImportOutcome> => {
     try {
       const state = await readSeasonState(normalizedId, database);
-      if (!state) return { ok: false, status: 404, kind: 'not_found', message: 'Season not found.' };
+      if (!state)
+        return { ok: false, status: 404, kind: 'not_found', message: 'Season not found.' };
       if (seasonEpisodesLoaded(state.season, state.episodes)) {
         return { ok: true, season: state.season, episodes: state.episodes };
       }

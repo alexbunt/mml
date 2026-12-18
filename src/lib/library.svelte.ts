@@ -533,9 +533,7 @@ export class Library {
     const catalog = await this.readProjectedCatalog();
     const seasons = [...catalog.values()].filter(
       (entry): entry is Extract<CatalogEntry, { format: 'season' }> =>
-        entry.format === 'season' &&
-        entry.metadata.parentId === seriesId &&
-        isTmdbSeason(entry)
+        entry.format === 'season' && entry.metadata.parentId === seriesId && isTmdbSeason(entry)
     );
     if (!seasons.length) return false;
     const bySeason = new Map<string, EpisodeEntry[]>();
@@ -942,44 +940,44 @@ export class Library {
     // Only treat queueOrder as a local edit when the user explicitly queued the entry,
     // so offline edits to other fields do not overwrite an existing server queueOrder.
     const baseQueueOrder = valid.status === 'queued' ? 0 : valid.queueOrder;
-     let written: Tracking | undefined;
-     await this.mutateTrackingEntries(
-       [canonical.id],
-       (item, existed) => {
-         if (existed) {
-           if (!draft || overlaps(valid, draft.base, item.tracking)) {
-             throw new Error('This entry changed. Reopen it to see the latest edits.');
-           }
-           if (valid.deleted && rebase(item.tracking, draft.base, draft.base)) {
-             throw new Error('This entry changed. Reopen it to see the latest edits.');
-           }
-           const merged = rebase(valid, draft.base, item.tracking);
-           if (!merged || !rebase(merged, item.tracking, item.tracking)) {
-             written = item.tracking;
-             return false;
-           }
-           if (
-             merged.status === 'queued' &&
-             item.tracking.status === 'queued' &&
-             item.tracking.queueOrder !== draft.base.queueOrder
-           ) {
-             merged.queueOrder = item.tracking.queueOrder;
-           }
-           item.tracking = merged;
-           return;
-         }
-         item.tracking = {
-           ...valid,
-           entryId: item.tracking.entryId,
-           version: 0
-         };
-       },
-       {
-         baseQueueOrder,
-         requireExisting: draft?.tracked,
-         onWrite: (tracking) => (written = tracking)
-       }
-     );
+    let written: Tracking | undefined;
+    await this.mutateTrackingEntries(
+      [canonical.id],
+      (item, existed) => {
+        if (existed) {
+          if (!draft || overlaps(valid, draft.base, item.tracking)) {
+            throw new Error('This entry changed. Reopen it to see the latest edits.');
+          }
+          if (valid.deleted && rebase(item.tracking, draft.base, draft.base)) {
+            throw new Error('This entry changed. Reopen it to see the latest edits.');
+          }
+          const merged = rebase(valid, draft.base, item.tracking);
+          if (!merged || !rebase(merged, item.tracking, item.tracking)) {
+            written = item.tracking;
+            return false;
+          }
+          if (
+            merged.status === 'queued' &&
+            item.tracking.status === 'queued' &&
+            item.tracking.queueOrder !== draft.base.queueOrder
+          ) {
+            merged.queueOrder = item.tracking.queueOrder;
+          }
+          item.tracking = merged;
+          return;
+        }
+        item.tracking = {
+          ...valid,
+          entryId: item.tracking.entryId,
+          version: 0
+        };
+      },
+      {
+        baseQueueOrder,
+        requireExisting: draft?.tracked,
+        onWrite: (tracking) => (written = tracking)
+      }
+    );
     if (draft) return written!;
   }
 

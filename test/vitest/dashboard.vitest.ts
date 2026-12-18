@@ -912,7 +912,9 @@ describe('Dashboard.svelte', () => {
           if (body.action === 'resume_provider') paused = false;
           if (body.action === 'retry_job') {
             jobs = jobs.map((j) =>
-              j.id === body.id ? { ...j, status: 'queued' as const, attempts: 0, lastError: null } : j
+              j.id === body.id
+                ? { ...j, status: 'queued' as const, attempts: 0, lastError: null }
+                : j
             );
           }
           if (body.action === 'cancel_job') {

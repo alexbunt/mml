@@ -1,14 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import {
-    ArrowUp,
-    LoaderCircle,
-    Pause,
-    Play,
-    RefreshCw,
-    RotateCcw,
-    Trash2
-  } from '@lucide/svelte';
+  import { ArrowUp, LoaderCircle, Pause, Play, RefreshCw, RotateCcw, Trash2 } from '@lucide/svelte';
   import { z } from 'zod';
   import type { Library } from './library.svelte';
 

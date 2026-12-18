@@ -246,10 +246,7 @@ export class UpstreamLimiter {
         return { ok: false, waitMs: null };
       }
       const sinceBg = nowMs - state.lastBackgroundStartMs;
-      if (
-        state.lastBackgroundStartMs > 0 &&
-        sinceBg < state.policy.minBackgroundIntervalMs
-      ) {
+      if (state.lastBackgroundStartMs > 0 && sinceBg < state.policy.minBackgroundIntervalMs) {
         return { ok: false, waitMs: state.policy.minBackgroundIntervalMs - sinceBg };
       }
     }
@@ -308,7 +305,13 @@ export class UpstreamLimiter {
     while (i < state.waiters.length) {
       const hasWaitingInteractive = state.waiters.some((w) => w.lane === 'interactive');
       const waiter = state.waiters[i];
-      const check = this.canStart(state, waiter.lane, waiter.endpoint, hasWaitingInteractive, nowMs);
+      const check = this.canStart(
+        state,
+        waiter.lane,
+        waiter.endpoint,
+        hasWaitingInteractive,
+        nowMs
+      );
       if (check.ok) {
         state.waiters.splice(i, 1);
         waiter.cleanup?.();
@@ -323,10 +326,13 @@ export class UpstreamLimiter {
     }
 
     if (state.waiters.length > 0 && soonestWait !== null) {
-      state.timer = setTimeout(() => {
-        state.timer = undefined;
-        this.pump(provider);
-      }, Math.min(2_147_483_647, Math.max(1, soonestWait)));
+      state.timer = setTimeout(
+        () => {
+          state.timer = undefined;
+          this.pump(provider);
+        },
+        Math.min(2_147_483_647, Math.max(1, soonestWait))
+      );
       state.timer.unref?.();
     }
   }
@@ -353,9 +359,10 @@ export class UpstreamLimiter {
       const { promise, resolve, reject } = Promise.withResolvers<RequestLane>();
       const waiter: Waiter = { lane, endpoint, resolve, reject };
       const enqueue = () => {
-        const firstBg = waiter.lane === 'interactive'
-          ? state.waiters.findIndex((w) => w.lane === 'background')
-          : -1;
+        const firstBg =
+          waiter.lane === 'interactive'
+            ? state.waiters.findIndex((w) => w.lane === 'background')
+            : -1;
         if (firstBg === -1) state.waiters.push(waiter);
         else state.waiters.splice(firstBg, 0, waiter);
       };

@@ -16,10 +16,7 @@ import {
 import { user } from '../src/lib/server/auth-schema';
 import { db } from '../src/lib/server/db';
 import { fetchJobs, fetchProviders } from '../src/lib/server/movie-schema';
-import {
-  enqueueFetchJob,
-  processNextFetchJob
-} from '../src/lib/server/fetch-queue';
+import { enqueueFetchJob, processNextFetchJob } from '../src/lib/server/fetch-queue';
 import {
   loadAndImportTmdbSeason,
   seasonOutcomeToFetchResult,
@@ -1349,7 +1346,9 @@ test.skipIf(!integration)(
 
     const episode1 = { id: baseId + 101, episode_number: 1, name: "The Emperor's Peace" };
     const staleDetail = tvSeasonDetail.parse({
-      id: baseId + 2, season_number: 1, episodes: [episode1]
+      id: baseId + 2,
+      season_number: 1,
+      episodes: [episode1]
     });
     const staleStep = await processNextFetchJob({
       database: db,
@@ -1400,100 +1399,114 @@ test.skipIf(!integration)(
   20000
 );
 
-test.skipIf(!integration)('queue wakes at the earliest claimable job after cooldowns and leases', async () => {
-  const provider = `test-${crypto.randomUUID()}`;
-  let nowMs = Date.now();
-  const due = new Date(nowMs + 75_000);
-  const retryDue = new Date(nowMs + 45_000);
-  const options = { database: db, provider, now: () => nowMs };
-  try {
-    const job = { provider, endpoint: 'fixture', kind: 'fixture', payload: {} };
-    await enqueueFetchJob(db, {
-      ...job,
-      dedupeKey: `${provider}:first`,
-      nextAttemptAt: new Date(nowMs)
-    });
-    await enqueueFetchJob(db, {
-      ...job,
-      dedupeKey: `${provider}:second`,
-      nextAttemptAt: due
-    });
-
-    expect(
-      await processNextFetchJob({
-        ...options,
-        runJob: async () => ({ kind: 'rate_limited', retryAfterMs: 45_000, message: 'Test cooldown' })
-      })
-    ).toMatchObject({ kind: 'retry', nextAttemptAt: retryDue });
-    expect(await processNextFetchJob(options)).toEqual({ kind: 'empty', nextWakeAt: retryDue });
-
-    nowMs += 46_000;
-    const claimed = Promise.withResolvers<void>();
-    const finish = Promise.withResolvers<void>();
-    const running = processNextFetchJob({
-      ...options,
-      runJob: async () => {
-        claimed.resolve();
-        await finish.promise;
-        return { kind: 'ok' };
-      }
-    });
+test.skipIf(!integration)(
+  'queue wakes at the earliest claimable job after cooldowns and leases',
+  async () => {
+    const provider = `test-${crypto.randomUUID()}`;
+    let nowMs = Date.now();
+    const due = new Date(nowMs + 75_000);
+    const retryDue = new Date(nowMs + 45_000);
+    const options = { database: db, provider, now: () => nowMs };
     try {
-      await claimed.promise;
-      expect(await processNextFetchJob(options)).toEqual({ kind: 'empty', nextWakeAt: due });
-    } finally {
-      finish.resolve();
-      await running;
-    }
-  } finally {
-    await db.delete(fetchJobs).where(eq(fetchJobs.provider, provider));
-    await db.delete(fetchProviders).where(eq(fetchProviders.provider, provider));
-    upstreamLimiter.clearCooldown(provider);
-  }
-}, 20000);
-
-test.skipIf(!integration)('queue admin cannot cancel a job claimed after its snapshot', async () => {
-  const account = await registerUser();
-  await db.update(user).set({ admin: true }).where(eq(user.id, account.id));
-  const provider = `test-${crypto.randomUUID()}`;
-  try {
-    await enqueueFetchJob(db, {
-      dedupeKey: provider,
-      provider,
-      endpoint: 'fixture',
-      kind: 'fixture',
-      payload: {}
-    });
-    const headers = { cookie: account.cookie, origin, 'X-MML-User': account.id };
-    const [job] = (await json<{ jobs: { id: string }[] }>(
-      await fetch(`${origin}/api/admin/queue?provider=${provider}&status=queued`, { headers })
-    )).jobs;
-    const claimed = Promise.withResolvers<string>();
-    const finish = Promise.withResolvers<void>();
-    const running = processNextFetchJob({
-      provider,
-      runJob: async (job) => {
-        claimed.resolve(job.id);
-        await finish.promise;
-        return { kind: 'ok' };
-      }
-    });
-    try {
-      expect(await claimed.promise).toBe(job.id);
-      const cancel = await fetch(`${origin}/api/admin/queue`, {
-        method: 'POST',
-        headers: { ...headers, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'cancel_job', id: job.id })
+      const job = { provider, endpoint: 'fixture', kind: 'fixture', payload: {} };
+      await enqueueFetchJob(db, {
+        ...job,
+        dedupeKey: `${provider}:first`,
+        nextAttemptAt: new Date(nowMs)
       });
-      expect(cancel.status).toBe(409);
-      const [leased] = await db.select().from(fetchJobs).where(eq(fetchJobs.id, job.id));
-      expect(leased.status).toBe('running');
+      await enqueueFetchJob(db, {
+        ...job,
+        dedupeKey: `${provider}:second`,
+        nextAttemptAt: due
+      });
+
+      expect(
+        await processNextFetchJob({
+          ...options,
+          runJob: async () => ({
+            kind: 'rate_limited',
+            retryAfterMs: 45_000,
+            message: 'Test cooldown'
+          })
+        })
+      ).toMatchObject({ kind: 'retry', nextAttemptAt: retryDue });
+      expect(await processNextFetchJob(options)).toEqual({ kind: 'empty', nextWakeAt: retryDue });
+
+      nowMs += 46_000;
+      const claimed = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const running = processNextFetchJob({
+        ...options,
+        runJob: async () => {
+          claimed.resolve();
+          await finish.promise;
+          return { kind: 'ok' };
+        }
+      });
+      try {
+        await claimed.promise;
+        expect(await processNextFetchJob(options)).toEqual({ kind: 'empty', nextWakeAt: due });
+      } finally {
+        finish.resolve();
+        await running;
+      }
     } finally {
-      finish.resolve();
-      await running;
+      await db.delete(fetchJobs).where(eq(fetchJobs.provider, provider));
+      await db.delete(fetchProviders).where(eq(fetchProviders.provider, provider));
+      upstreamLimiter.clearCooldown(provider);
     }
-  } finally {
-    await db.delete(fetchJobs).where(eq(fetchJobs.provider, provider));
-    await db.delete(user).where(eq(user.id, account.id));
-  }
-}, 20000);
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  'queue admin cannot cancel a job claimed after its snapshot',
+  async () => {
+    const account = await registerUser();
+    await db.update(user).set({ admin: true }).where(eq(user.id, account.id));
+    const provider = `test-${crypto.randomUUID()}`;
+    try {
+      await enqueueFetchJob(db, {
+        dedupeKey: provider,
+        provider,
+        endpoint: 'fixture',
+        kind: 'fixture',
+        payload: {}
+      });
+      const headers = { cookie: account.cookie, origin, 'X-MML-User': account.id };
+      const [job] = (
+        await json<{ jobs: { id: string }[] }>(
+          await fetch(`${origin}/api/admin/queue?provider=${provider}&status=queued`, { headers })
+        )
+      ).jobs;
+      const claimed = Promise.withResolvers<string>();
+      const finish = Promise.withResolvers<void>();
+      const running = processNextFetchJob({
+        provider,
+        runJob: async (job) => {
+          claimed.resolve(job.id);
+          await finish.promise;
+          return { kind: 'ok' };
+        }
+      });
+      try {
+        expect(await claimed.promise).toBe(job.id);
+        const cancel = await fetch(`${origin}/api/admin/queue`, {
+          method: 'POST',
+          headers: { ...headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'cancel_job', id: job.id })
+        });
+        expect(cancel.status).toBe(409);
+        const [leased] = await db.select().from(fetchJobs).where(eq(fetchJobs.id, job.id));
+        expect(leased.status).toBe('running');
+      } finally {
+        finish.resolve();
+        await running;
+      }
+    } finally {
+      await db.delete(fetchJobs).where(eq(fetchJobs.provider, provider));
+      await db.delete(user).where(eq(user.id, account.id));
+    }
+  },
+  20000
+);

@@ -571,7 +571,14 @@
   function draftTracking() {
     if (!item) return undefined;
     const tracking = $state.snapshot(item.tracking);
-    tracking.tags = [...new Set(tags.split(',').map((tag) => tag.trim()).filter(Boolean))];
+    tracking.tags = [
+      ...new Set(
+        tags
+          .split(',')
+          .map((tag) => tag.trim())
+          .filter(Boolean)
+      )
+    ];
     return tracking;
   }
 
@@ -610,9 +617,11 @@
         ) {
           const runtime = current.entry.metadata.runtime;
           if (runtime && tracking.status === 'completed') tracking.progress.minutes = runtime;
-          if (runtime && tracking.progress.minutes > runtime) throw new Error('Progress exceeds runtime.');
+          if (runtime && tracking.progress.minutes > runtime)
+            throw new Error('Progress exceeds runtime.');
         }
-        if (tracking.status === 'queued' && baseline.status !== 'queued') tracking.queueOrder = Date.now();
+        if (tracking.status === 'queued' && baseline.status !== 'queued')
+          tracking.queueOrder = Date.now();
         const parsed = libraryEntrySchema.safeParse({ entry: current.entry, tracking });
         if (!parsed.success) throw new Error(parsed.error.issues[0].message);
         pending = 'save';
@@ -661,10 +670,14 @@
     pending = 'remove';
     try {
       const canonical = { ...item.entry, id: library.canonicalIdOf(item.entry.id) };
-      await library.saveEntryTracking(canonical, { ...sourceItem.tracking, deleted: true }, {
-        base: sourceItem.tracking,
-        tracked: true
-      });
+      await library.saveEntryTracking(
+        canonical,
+        { ...sourceItem.tracking, deleted: true },
+        {
+          base: sourceItem.tracking,
+          tracked: true
+        }
+      );
       if (stashedSeries) await backToSeries();
       else close();
     } catch (error) {
@@ -763,7 +776,9 @@
           <Heart size={15} fill={item.tracking.favourite ? 'currentColor' : 'none'} />Favourite
         </button>
       {/if}
-      <button class="icon" aria-label="Close" disabled={busy} onclick={() => void requestClose()}><X size={20} /></button>
+      <button class="icon" aria-label="Close" disabled={busy} onclick={() => void requestClose()}>
+        <X size={20} />
+      </button>
     </div>
   </div>
   {#if !item && !entry}
@@ -984,10 +999,7 @@
     </div>
   {:else if item}
     {@const labels = statusLabels(item.entry.format)}
-    <form
-      class="grid gap-5"
-      onsubmit={(e) => e.preventDefault()}
-    >
+    <form class="grid gap-5" onsubmit={(e) => e.preventDefault()}>
       {#if stashedSeries}
         <button
           type="button"
@@ -1000,7 +1012,11 @@
       {/if}
       {@render preview(item.entry)}
       {#if canonicalSeries}
-        <div class="format-toggle justify-self-start" role="tablist" aria-label="TV series sections">
+        <div
+          class="format-toggle justify-self-start"
+          role="tablist"
+          aria-label="TV series sections"
+        >
           <button
             type="button"
             role="tab"

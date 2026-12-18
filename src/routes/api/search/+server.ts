@@ -8,8 +8,7 @@ export const GET: RequestHandler = async ({ url }) => {
   const q = url.searchParams.get('q')?.trim();
   if (!q || q.length > 200) return Response.json({ message: 'Enter a title.' }, { status: 400 });
   const format = formatSchema.safeParse(url.searchParams.get('format') ?? 'all');
-  if (!format.success)
-    return Response.json({ message: 'Invalid search format.' }, { status: 400 });
+  if (!format.success) return Response.json({ message: 'Invalid search format.' }, { status: 400 });
 
   const encoded = encodeURIComponent(q);
   if (format.data === 'movie') {
