@@ -132,22 +132,29 @@ export function loadAndImportTmdbSeason(
 export async function processNextQueuedSeason({
   database = db,
   fetchSeason = defaultFetchSeason,
-  now = () => Date.now()
+  now = () => Date.now(),
+  seriesId
 }: {
   database?: typeof db;
   fetchSeason?: SeasonFetcher;
   now?: () => number;
+  seriesId?: string;
 } = {}): Promise<QueueStepOutcome> {
   const currentMs = now();
   const currentDate = new Date(currentMs);
   const leaseUntil = new Date(currentMs + LEASE_MS);
+  const scope = seriesId ? eq(seasonFetchQueue.seriesId, seriesId.toLowerCase()) : undefined;
 
   const claimed = await database.transaction(async (tx) => {
     const [candidate] = await tx
       .select()
       .from(seasonFetchQueue)
       .where(
-        and(lte(seasonFetchQueue.nextAttemptAt, currentDate), lt(seasonFetchQueue.attempts, MAX_ATTEMPTS))
+        and(
+          lte(seasonFetchQueue.nextAttemptAt, currentDate),
+          lt(seasonFetchQueue.attempts, MAX_ATTEMPTS),
+          scope
+        )
       )
       .orderBy(
         asc(seasonFetchQueue.nextAttemptAt),
@@ -176,7 +183,7 @@ export async function processNextQueuedSeason({
     const [nextDue] = await database
       .select({ nextAttemptAt: seasonFetchQueue.nextAttemptAt })
       .from(seasonFetchQueue)
-      .where(lt(seasonFetchQueue.attempts, MAX_ATTEMPTS))
+      .where(and(lt(seasonFetchQueue.attempts, MAX_ATTEMPTS), scope))
       .orderBy(asc(seasonFetchQueue.nextAttemptAt))
       .limit(1);
     return { kind: 'empty', nextWakeAt: nextDue?.nextAttemptAt };

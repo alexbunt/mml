@@ -1355,6 +1355,7 @@ test.skipIf(!integration)(
     let nowMs = Date.now() + 120_000;
     const retryStep = await processNextQueuedSeason({
       database: db,
+      seriesId: seriesImport.entry.id,
       now: () => nowMs,
       fetchSeason: async () => ({
         ok: false,
@@ -1368,6 +1369,7 @@ test.skipIf(!integration)(
     // Before backoff elapses, Season 1 is not claimed; after backoff elapses, worker imports it and empties queue.
     const earlyStep = await processNextQueuedSeason({
       database: db,
+      seriesId: seriesImport.entry.id,
       now: () => nowMs + 10_000,
       fetchSeason: async () => {
         throw new Error('Should not fetch before Retry-After');
@@ -1378,6 +1380,7 @@ test.skipIf(!integration)(
     nowMs += 60_000;
     const importedStep = await processNextQueuedSeason({
       database: db,
+      seriesId: seriesImport.entry.id,
       now: () => nowMs,
       fetchSeason: async () => ({
         ok: true,
