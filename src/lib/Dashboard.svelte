@@ -234,7 +234,8 @@
   <div class="grow min-w-0">
     <h3 class="truncate">{title}</h3>
     <p>
-      {#if item.entry.format === 'series'}TV · {/if}{item.entry.year
+      {#if item.entry.format === 'series' && !seriesWithNonTvParts.has(item.entry.id)}TV · {/if}{item
+        .entry.year
         ? item.entry.year + ' · '
         : ''}{statusLabels(item.entry.format)[item.tracking.status]}
     </p>
@@ -249,7 +250,7 @@
 {/snippet}
 
 {#snippet itemCard(item: LibraryEntry)}
-  {#if item.entry.format === 'movie' || item.entry.format === 'series'}
+  {#if item.entry.format === 'movie' || (item.entry.format === 'series' && !seriesWithNonTvParts.has(item.entry.id))}
     <button class:row={!grid} class:card={grid} onclick={() => (editing = item)}>
       {@render poster(item.entry)}
       {@render itemLabel(item)}
@@ -386,7 +387,7 @@
     </section>
   {:else if tab === 'History'}
     {#each views as view, i (`${view.item.entry.id}-${i}`)}
-      {#if view.item.entry.format === 'movie'}
+      {#if view.item.entry.format === 'movie' || (view.item.entry.format === 'series' && !seriesWithNonTvParts.has(view.item.entry.id))}
         <button class="row" onclick={() => (editing = view.item)}>
           {@render historyLabel(view)}
         </button>
@@ -400,7 +401,7 @@
       {@const moveDown = moving?.id === item.entry.id && moving.step === 1}
       <div class="row">
         <span>{i + 1}</span>
-        {#if item.entry.format === 'movie'}
+        {#if item.entry.format === 'movie' || (item.entry.format === 'series' && !seriesWithNonTvParts.has(item.entry.id))}
           <button class="grow min-w-0 justify-start!" onclick={() => (editing = item)}>
             {@render poster(item.entry)}<strong>{item.entry.title}</strong>
           </button>

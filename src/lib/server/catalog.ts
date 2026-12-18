@@ -408,6 +408,36 @@ export function reconcileTmdbSeason(
   return { kind: 'create', entry, addedReferences: season.references } as const;
 }
 
+async function persistTmdbEntry(
+  tx: Executor,
+  plan:
+    | { kind: 'create'; entry: CatalogEntry; addedReferences?: readonly ProviderReference[] }
+    | { kind: 'update'; entry: CatalogEntry; addedReferences?: readonly ProviderReference[] }
+) {
+  const { id, format, title, year, poster, overview, classifications, metadata, references } =
+    plan.entry;
+  if (plan.kind === 'create') {
+    await tx
+      .insert(catalog)
+      .values({ id, format, title, year, poster, overview, classifications, metadata });
+    if (references.length) {
+      await tx
+        .insert(catalogReferences)
+        .values(references.map((ref) => ({ ...ref, catalogId: id })));
+    }
+    return;
+  }
+  await tx
+    .update(catalog)
+    .set({ title, year, poster, overview, metadata, revision: sql`${catalog.revision} + 1` })
+    .where(eq(catalog.id, id));
+  if (plan.addedReferences?.length) {
+    await tx
+      .insert(catalogReferences)
+      .values(plan.addedReferences.map((ref) => ({ ...ref, catalogId: id })));
+  }
+}
+
 export async function importTmdbTvSeries(
   tx: Executor,
   detail: TmdbSeriesDetail,
@@ -420,57 +450,36 @@ export async function importTmdbTvSeries(
   if (seriesPlan.kind === 'conflict') return identityConflict;
 
   const seriesId = seriesPlan.entry.id;
-  if (seriesPlan.kind === 'create') {
-    const { format, title, year, poster, overview, classifications, metadata, references } =
-      seriesPlan.entry;
-    await tx
-      .insert(catalog)
-      .values({ id: seriesId, format, title, year, poster, overview, classifications, metadata });
-    if (references.length) {
-      await tx
-        .insert(catalogReferences)
-        .values(references.map((ref) => ({ ...ref, catalogId: seriesId })));
-    }
-  } else {
-    const { title, year, poster, overview, metadata } = seriesPlan.entry;
-    await tx
-      .update(catalog)
-      .set({ title, year, poster, overview, metadata, revision: sql`${catalog.revision} + 1` })
-      .where(eq(catalog.id, seriesId));
+  const seasonIds = await Promise.all(
+    detail.seasons.map((season) => partId(seriesId, 'season', season.number))
+  );
+  const allSeasonRefs = detail.seasons.flatMap((season) => season.references);
+  if (seasonIds.length || allSeasonRefs.length) {
+    await lockCatalogClaims(tx, seasonIds, allSeasonRefs);
+  }
+  const allSeasonClaims =
+    seasonIds.length || allSeasonRefs.length
+      ? await findCatalogClaims(tx, seasonIds, allSeasonRefs)
+      : [];
+
+  // Reconcile every season before writing anything so a conflict leaves zero partial rows.
+  const seasonPlans: Array<
+    Exclude<ReturnType<typeof reconcileTmdbSeason>, { kind: 'conflict' }>
+  > = [];
+  for (let i = 0; i < detail.seasons.length; i++) {
+    const seasonPlan = reconcileTmdbSeason(
+      seriesId,
+      seasonIds[i],
+      detail.seasons[i],
+      allSeasonClaims
+    );
+    if (seasonPlan.kind === 'conflict') return identityConflict;
+    seasonPlans.push(seasonPlan);
   }
 
-  const seasonIds: string[] = [];
-  for (const season of detail.seasons) {
-    const seasonId = await partId(seriesId, 'season', season.number);
-    seasonIds.push(seasonId);
-    await lockCatalogClaims(tx, [seasonId], season.references);
-    const seasonClaims = await findCatalogClaims(tx, [seasonId], season.references);
-    const seasonPlan = reconcileTmdbSeason(seriesId, seasonId, season, seasonClaims);
-    if (seasonPlan.kind === 'conflict') return identityConflict;
-
-    if (seasonPlan.kind === 'create') {
-      const { format, title, year, poster, overview, classifications, metadata, references } =
-        seasonPlan.entry;
-      await tx
-        .insert(catalog)
-        .values({ id: seasonId, format, title, year, poster, overview, classifications, metadata });
-      if (references.length) {
-        await tx
-          .insert(catalogReferences)
-          .values(references.map((ref) => ({ ...ref, catalogId: seasonId })));
-      }
-    } else {
-      const { title, year, poster, overview, metadata } = seasonPlan.entry;
-      await tx
-        .update(catalog)
-        .set({ title, year, poster, overview, metadata, revision: sql`${catalog.revision} + 1` })
-        .where(eq(catalog.id, seasonId));
-      if (seasonPlan.addedReferences.length) {
-        await tx
-          .insert(catalogReferences)
-          .values(seasonPlan.addedReferences.map((ref) => ({ ...ref, catalogId: seasonId })));
-      }
-    }
+  await persistTmdbEntry(tx, seriesPlan);
+  for (const seasonPlan of seasonPlans) {
+    await persistTmdbEntry(tx, seasonPlan);
   }
 
   const [savedSeries] = await tx

@@ -5,7 +5,11 @@ import {
   type PartEntry,
   type ProviderReference
 } from '../src/lib/catalog';
-import { attachVerifiedReferenceInDb, importTmdbTvSeries } from '../src/lib/server/catalog';
+import {
+  attachVerifiedReferenceInDb,
+  findCatalogClaims,
+  importTmdbTvSeries
+} from '../src/lib/server/catalog';
 import { db } from '../src/lib/server/db';
 import { tvSeriesDetail } from '../src/lib/server/tmdb';
 import { trackEntry, type LibraryEntry, type Tracking } from '../src/lib/tracking';
@@ -956,6 +960,14 @@ test.skipIf(!integration)(
       importTmdbTvSeries(tx, conflicting, secondRefresh)
     );
     expect('status' in conflict && conflict.status).toBe(409);
+
+    // Verify zero partial persistence: the conflicting series must not exist in catalog.
+    const remaining = await findCatalogClaims(
+      db,
+      [],
+      [{ provider: 'tmdb', mediaType: 'tv', externalId: String(tmdbId + 1) }]
+    );
+    expect(remaining).toEqual([]);
   },
   20000
 );

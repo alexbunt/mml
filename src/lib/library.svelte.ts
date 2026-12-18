@@ -498,19 +498,21 @@ export class Library {
     }
     const entry = catalogEntrySchema.parse(data.entry);
     const seasons = data.seasons.map((season) => catalogEntrySchema.parse(season));
-    await this.db.transaction('rw', this.entries, this.table, this.meta, async () => {
-      await this.entries.bulkPut([entry, ...seasons]);
-      if (data.library) {
-        const existing = await this.table.get(entry.id);
-        if (!existing?.pending && !existing?.collect) {
-          await this.table.put({ entryId: entry.id, tracking: data.library.tracking });
+    await navigator.locks.request('mml-sync-' + this.owner, async () => {
+      await this.db.transaction('rw', this.entries, this.table, this.meta, async () => {
+        await this.entries.bulkPut([entry, ...seasons]);
+        if (data.library) {
+          const existing = await this.table.get(entry.id);
+          if (!existing?.pending && !existing?.collect) {
+            await this.table.put({ entryId: entry.id, tracking: data.library.tracking });
+          }
         }
-      }
-      await this.meta.delete('catalogETag');
-      if (track) await this.meta.delete('trackingETag');
+        await this.meta.delete('catalogETag');
+        if (track) await this.meta.delete('trackingETag');
+      });
+      this.catalogETag = '';
+      if (track) this.trackingETag = '';
     });
-    this.catalogETag = '';
-    if (track) this.trackingETag = '';
     return { entry, seasons, library: data.library };
   }
 

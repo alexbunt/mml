@@ -140,7 +140,8 @@
     const term = normalize(query);
     if (!term) return { local: [], remote: [] };
     const remote =
-      query.trim() === searchedQuery
+      query.trim() === searchedQuery &&
+      (searchedFormat === 'all' || searchedFormat === searchFormat)
         ? results.filter((candidate) => matchesSearchFormat(candidate.format, searchFormat))
         : [];
     return combineCatalogResults(
@@ -342,7 +343,7 @@
     }
   }
 
-  async function add(data: MediaEntry, track: boolean, action: string) {
+  async function add(data: MediaEntry, track: boolean, action: string, fromCatalog = false) {
     if (busy) return;
     message = '';
     try {
@@ -350,7 +351,7 @@
         data.format === 'series'
           ? data.references.find((ref) => ref.provider === 'tmdb' && ref.mediaType === 'tv')
           : undefined;
-      if (tmdbTvRef && !library.offline && action !== data.id) {
+      if (tmdbTvRef && !library.offline && !fromCatalog) {
         const tmdbId = Number(tmdbTvRef.externalId);
         if (!Number.isInteger(tmdbId) || tmdbId <= 0) throw new Error('Invalid TMDB series ID.');
         pending = action;
@@ -387,6 +388,9 @@
     try {
       const num = Number(seasonNumber);
       if (!Number.isInteger(num) || num < 1) throw new Error('Season number must be at least 1.');
+      if (seriesSeasons.some((season) => season.metadata.number === num)) {
+        throw new Error(`Season ${num} already exists.`);
+      }
       const id = await partId(item.entry.id, 'season', num);
       const airDate = seasonAirDate || null;
       const year = airDate ? Number(airDate.slice(0, 4)) : null;
@@ -425,6 +429,9 @@
       if (!episodeSeasonId) throw new Error('Select a season first.');
       const num = Number(episodeNumber);
       if (!Number.isInteger(num) || num < 1) throw new Error('Episode number must be at least 1.');
+      if ((episodesBySeason.get(episodeSeasonId) ?? []).some((ep) => ep.metadata.number === num)) {
+        throw new Error(`Episode ${num} already exists in this season.`);
+      }
       const id = await partId(episodeSeasonId, 'episode', num);
       const airDate = episodeAirDate || null;
       const year = airDate ? Number(airDate.slice(0, 4)) : null;
@@ -557,7 +564,7 @@
       {#each [['all', 'All'], ['movie', 'Movies'], ['tv', 'TV']] as [value, label] (value)}
         <button
           type="button"
-          class:active={searchFormat === value}
+          class={{ active: searchFormat === value }}
           aria-pressed={searchFormat === value}
           disabled={busy}
           onclick={() => (searchFormat = value as SearchFormat)}
@@ -605,7 +612,7 @@
           class="result"
           disabled={inLibrary || busy}
           aria-busy={pending === candidate.id}
-          onclick={() => add(candidate, true, candidate.id)}
+          onclick={() => add(candidate, true, candidate.id, true)}
         >
           {@render resultLabel(candidate)}
           {#if pending === candidate.id}<LoaderCircle
@@ -902,7 +909,15 @@
             <div class="grid gap-3 mt-3 pt-3 border-t border-[var(--line)]">
               <div class="grid grid-cols-2 gap-2">
                 <label>
-                  Season<select bind:value={episodeSeasonId} disabled={busy}>
+                  Season<select
+                    bind:value={episodeSeasonId}
+                    disabled={busy}
+                    onchange={() => {
+                      const eps = episodesBySeason.get(episodeSeasonId) ?? [];
+                      episodeNumber =
+                        eps.reduce((max, ep) => Math.max(max, ep.metadata.number), 0) + 1;
+                    }}
+                  >
                     {#each seriesSeasons as season (season.id)}
                       <option value={season.id}>{season.title}</option>
                     {/each}
