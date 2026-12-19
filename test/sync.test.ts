@@ -25,6 +25,7 @@ import {
 import { tvSeasonDetail, tvSeriesDetail, type tmdbSafe } from '../src/lib/server/tmdb';
 import { refreshTmdbMovie, refreshTmdbSeries } from '../src/lib/server/tmdb-refresh-handler';
 import { upstreamLimiter } from '../src/lib/server/upstream-limiter';
+import { seriesRollup } from '../src/lib/tv';
 import {
   markEpisodeWatched,
   trackEntry,
@@ -34,6 +35,8 @@ import {
 
 const origin = process.env.MML_TEST_ORIGIN ?? 'http://localhost:5173';
 const integration = process.env.MML_INTEGRATION === 'true';
+const tmdbFixture =
+  integration && !!process.env.PLAYWRIGHT_TMDB_CONTROL_PORT && !!process.env.TMDB_TOKEN;
 
 type Account = { id: string; cookie: string };
 type CatalogResult = { entry: CatalogEntry; library: LibraryEntry | null };
@@ -1121,7 +1124,7 @@ test.skipIf(!integration)(
 );
 
 test.skipIf(!integration)(
-  'TV import replay returns the persisted hierarchy without restoring removed Tracking',
+  'a catalog receipt replayed through TV import returns the hierarchy without restoring Tracking',
   async () => {
     const account = await registerUser();
     const key = crypto.randomUUID();
@@ -1182,6 +1185,170 @@ test.skipIf(!integration)(
     const removed = tracking.filter((item) => item.entry.id === created.entry.id);
     expect(removed).toHaveLength(1);
     expect(removed[0].tracking.deleted).toBe(true);
+  },
+  20000
+);
+
+type TvImport = {
+  entry: CatalogEntry;
+  seasons: Extract<CatalogEntry, { format: 'season' }>[];
+  episodes: Extract<CatalogEntry, { format: 'episode' }>[];
+  library: LibraryEntry | null;
+};
+
+function fixtureTvId() {
+  return 1_000_000_000 + (crypto.getRandomValues(new Uint32Array(1))[0]! % 400_000_000);
+}
+
+function importTv(account: Account, tmdbId: number, track: boolean, key = crypto.randomUUID()) {
+  return fetch(`${origin}/api/catalog/tv`, {
+    method: 'POST',
+    headers: {
+      cookie: account.cookie,
+      origin,
+      'Content-Type': 'application/json',
+      'X-MML-User': account.id,
+      'Idempotency-Key': key
+    },
+    body: JSON.stringify({ tmdbId, track })
+  });
+}
+
+function expectFixtureHierarchy(result: TvImport) {
+  expect(result.entry.format).toBe('series');
+  expect(result.seasons.map((season) => season.metadata.number)).toEqual([0, 1, 2]);
+  expect(result.seasons.every((season) => season.metadata.parentId === result.entry.id)).toBe(true);
+  const episodeTitles = [
+    ['Special Feature'],
+    ['First 1', 'First 2', 'First 3'],
+    ['Second 1', 'Second 2', 'Second 3']
+  ];
+  for (const [index, season] of result.seasons.entries()) {
+    expect(
+      result.episodes
+        .filter((episode) => episode.metadata.parentId === season.id)
+        .map((episode) => episode.title)
+        .sort()
+    ).toEqual(episodeTitles[index]);
+  }
+  expect(result.episodes).toHaveLength(7);
+}
+
+test.skipIf(!tmdbFixture)(
+  'eager TV import replay returns persisted Specials and episodes without restoring Tracking',
+  async () => {
+    const account = await registerUser();
+    const tmdbId = fixtureTvId();
+    const key = crypto.randomUUID();
+    const created = await json<TvImport>(await importTv(account, tmdbId, true, key));
+    expectFixtureHierarchy(created);
+    if (!created.library) throw new Error('expected tracked series');
+    await json(await mutate('tracking', account, { ...created.library.tracking, deleted: true }));
+
+    const callsUrl = `http://127.0.0.1:${process.env.PLAYWRIGHT_TMDB_CONTROL_PORT}/${tmdbId}`;
+    const calls = await json<string[]>(await fetch(callsUrl));
+    const replay = await json<TvImport>(await importTv(account, tmdbId, true, key));
+    expectFixtureHierarchy(replay);
+    expect(replay.entry.id).toBe(created.entry.id);
+    expect(replay.seasons.map((season) => season.id)).toEqual(
+      created.seasons.map((season) => season.id)
+    );
+    expect(new Set(replay.episodes.map((episode) => episode.id))).toEqual(
+      new Set(created.episodes.map((episode) => episode.id))
+    );
+    expect(replay.library).toBeNull();
+    expect(await json<string[]>(await fetch(callsUrl))).toEqual(calls);
+    const tracking = await json<LibraryEntry[]>(await get('tracking', account));
+    expect(tracking.find(({ entry }) => entry.id === created.entry.id)?.tracking.deleted).toBe(
+      true
+    );
+  },
+  20000
+);
+
+test.skipIf(!tmdbFixture)(
+  'concurrent eager TV imports converge on one complete hierarchy with private Tracking',
+  async () => {
+    const [alice, bob, carol] = await Promise.all([registerUser(), registerUser(), registerUser()]);
+    const tmdbId = fixtureTvId();
+    const control = `http://127.0.0.1:${process.env.PLAYWRIGHT_TMDB_CONTROL_PORT}/${tmdbId}`;
+    expect((await fetch(`${control}/pause`, { method: 'POST' })).ok).toBe(true);
+    const pending = [
+      importTv(alice, tmdbId, true),
+      importTv(bob, tmdbId, false),
+      importTv(carol, tmdbId, true)
+    ];
+    let results: TvImport[];
+    try {
+      const deadline = Date.now() + 10_000;
+      let calls: string[] = [];
+      while (calls.filter((path) => path === `tv/${tmdbId}`).length < 3 && Date.now() < deadline) {
+        calls = await json<string[]>(await fetch(control));
+      }
+      expect(calls.filter((path) => path === `tv/${tmdbId}`)).toHaveLength(3);
+      expect((await fetch(`${control}/release`, { method: 'POST' })).ok).toBe(true);
+      results = await Promise.all(pending.map(async (response) => json<TvImport>(await response)));
+    } finally {
+      await fetch(`${control}/release`, { method: 'POST' });
+    }
+    const [tracked, untracked, otherTracked] = results;
+    for (const result of results) {
+      expectFixtureHierarchy(result);
+      expect(result.entry.id).toBe(tracked.entry.id);
+      expect(result.seasons.map((season) => season.id)).toEqual(
+        tracked.seasons.map((season) => season.id)
+      );
+      expect(new Set(result.episodes.map((episode) => episode.id))).toEqual(
+        new Set(tracked.episodes.map((episode) => episode.id))
+      );
+    }
+    expect(tracked.library?.entry.id).toBe(tracked.entry.id);
+    expect(untracked.library).toBeNull();
+    expect(otherTracked.library?.entry.id).toBe(tracked.entry.id);
+
+    const catalog = await json<CatalogEntry[]>(await get('catalog', bob));
+    for (const item of [tracked.entry, ...tracked.seasons, ...tracked.episodes]) {
+      expect(catalog.filter((entry) => entry.id === item.id)).toHaveLength(1);
+    }
+    for (const account of [alice, carol]) {
+      expect(
+        (await json<LibraryEntry[]>(await get('tracking', account))).map(({ entry }) => entry.id)
+      ).toContain(tracked.entry.id);
+    }
+    expect(await json<LibraryEntry[]>(await get('tracking', bob))).toEqual([]);
+  },
+  20000
+);
+
+test.skipIf(!tmdbFixture)(
+  'eager TV import converges when a catalog root is created during the provider fetch',
+  async () => {
+    const account = await registerUser();
+    const tmdbId = fixtureTvId();
+    const control = `http://127.0.0.1:${process.env.PLAYWRIGHT_TMDB_CONTROL_PORT}/${tmdbId}`;
+    expect((await fetch(`${control}/pause`, { method: 'POST' })).ok).toBe(true);
+    const pending = importTv(account, tmdbId, false);
+    try {
+      expect((await fetch(`${control}/paused`)).status).toBe(204);
+      const root = {
+        ...series('Concurrent catalog root'),
+        references: [{ provider: 'tmdb', mediaType: 'tv', externalId: String(tmdbId) }]
+      } satisfies CatalogEntry;
+      const created = await save(account, root);
+      expect(created.library).toBeNull();
+      expect((await fetch(`${control}/release`, { method: 'POST' })).ok).toBe(true);
+      const imported = await json<TvImport>(await pending);
+      expect(imported.entry.id).toBe(created.entry.id);
+      expect(imported.library).toBeNull();
+      expectFixtureHierarchy(imported);
+      const catalog = await json<CatalogEntry[]>(await get('catalog', account));
+      for (const item of [imported.entry, ...imported.seasons, ...imported.episodes]) {
+        expect(catalog.filter((entry) => entry.id === item.id)).toHaveLength(1);
+      }
+      expect(await json<LibraryEntry[]>(await get('tracking', account))).toEqual([]);
+    } finally {
+      await fetch(`${control}/release`, { method: 'POST' });
+    }
   },
   20000
 );
@@ -1736,7 +1903,7 @@ test.skipIf(!integration)(
 );
 
 test.skipIf(!integration)(
-  'TV refresh imports all seasons only after every TMDB response succeeds',
+  'TV refresh preserves partial inventory, retries incomplete regular seasons, and fences conflicts',
   async () => {
     const account = await registerUser();
     const base = 1_000_000 + Math.floor(Math.random() * 100_000);
@@ -1778,7 +1945,7 @@ test.skipIf(!integration)(
       [`tv/${base}`]: {
         id: base,
         name: 'After',
-        status: 'Ended',
+        status: 'Returning Series',
         seasons: [
           { id: base + 2, season_number: 0, episode_count: 1, air_date: '2024-01-01' },
           { id: base + 1, season_number: 1, episode_count: 2, air_date: '2024-01-01' }
@@ -1839,16 +2006,41 @@ test.skipIf(!integration)(
       kind: 'retryable',
       message: 'TMDB season inventory is incomplete.'
     });
-    expect((await findCatalogClaims(db, [imported.entry.id], []))[0]).toMatchObject({
-      title: 'Before',
-      metadata: { refreshedAt: '2020-01-01T00:00:00.000Z' }
+    const specialId = await partId(imported.entry.id, 'season', 0);
+    const seasonId = imported.seasons[0].id;
+    const partialIds = [
+      imported.entry.id,
+      specialId,
+      seasonId,
+      await partId(specialId, 'episode', 1),
+      await partId(seasonId, 'episode', 1),
+      await partId(seasonId, 'episode', 3)
+    ];
+    const partial = await findCatalogClaims(db, partialIds, []);
+    const partialSeries = partial.find((item) => item.id === imported.entry.id);
+    const partialSeason = partial.find((item) => item.id === seasonId);
+    expect(partialSeries).toMatchObject({
+      title: 'After',
+      metadata: { refreshedAt: '2020-01-01T00:00:00.000Z', seriesStatus: 'ongoing' }
     });
-    expect(await findCatalogClaims(db, [await partId(imported.entry.id, 'season', 0)], [])).toEqual(
-      []
-    );
-    expect(
-      await findCatalogClaims(db, [await partId(imported.seasons[0].id, 'episode', 1)], [])
-    ).toEqual([]);
+    expect(partialSeason).toMatchObject({ metadata: { episodeCount: 2 } });
+    if (partialSeries?.format !== 'series' || partialSeason?.format !== 'season')
+      throw new Error('expected partial series and season');
+    expect(partialSeason.metadata.loadedEpisodeNumbers).toBeUndefined();
+    expect(partial.find((item) => item.title === 'Updated')).toBeDefined();
+    expect(partial.find((item) => item.title === 'Retained')).toBeDefined();
+    const watched = partial
+      .filter((item) => item.format === 'episode' && item.metadata.parentId === seasonId)
+      .map((item) => {
+        const library = trackEntry(item, 1);
+        library.tracking.status = 'completed';
+        return library;
+      });
+    expect(seriesRollup(partialSeries, partial, watched, '2026-01-01')).toMatchObject({
+      complete: false,
+      status: 'in-progress',
+      allWatched: false
+    });
     expect(
       (await json<LibraryEntry[]>(await get('tracking', account))).find(
         (item) => item.entry.id === imported.entry.id
@@ -1876,20 +2068,37 @@ test.skipIf(!integration)(
       ]
     };
     await expect(refreshTmdbSeries(payload, { database: db, job }, fetcher)).rejects.toThrow();
-    const [afterConflict] = await findCatalogClaims(db, [imported.entry.id], []);
-    expect(afterConflict).toMatchObject({
-      title: 'Before',
-      metadata: { refreshedAt: '2020-01-01T00:00:00.000Z' }
-    });
-    expect(await findCatalogClaims(db, [await partId(imported.entry.id, 'season', 0)], [])).toEqual(
-      []
-    );
+    expect(await findCatalogClaims(db, partialIds, [])).toEqual(partial);
     responses[`tv/${base}/season/1`] = validSeason;
+
+    const completeSeries = { ...(responses[`tv/${base}`] as object), status: 'Ended' };
+    responses[`tv/${base}`] = {
+      id: base,
+      name: 'After',
+      status: 'Ended',
+      seasons: [
+        { id: base + 2, season_number: 0, episode_count: 2, air_date: '2024-01-01' },
+        { id: base + 1, season_number: 1, episode_count: 2, air_date: '2024-01-01' }
+      ]
+    };
     expect(await refreshTmdbSeries(payload, { database: db, job }, fetcher)).toMatchObject({
       kind: 'ok'
     });
-    const specialId = await partId(imported.entry.id, 'season', 0);
-    const seasonId = imported.seasons[0].id;
+    const [incompleteSpecial] = await findCatalogClaims(db, [specialId], []);
+    expect(incompleteSpecial).toMatchObject({ metadata: { episodeCount: 2 } });
+    if (incompleteSpecial.format !== 'season') throw new Error('expected Specials season');
+    expect(incompleteSpecial.metadata.loadedEpisodeNumbers).toBeUndefined();
+    const [addedEpisode] = await findCatalogClaims(db, [await partId(seasonId, 'episode', 2)], []);
+    expect(addedEpisode).toMatchObject({ title: 'New' });
+    expect(
+      (await json<LibraryEntry[]>(await get('tracking', account))).find(
+        (item) => item.entry.id === imported.entry.id
+      )?.tracking
+    ).toEqual(saved.library?.tracking);
+    responses[`tv/${base}`] = completeSeries;
+    expect(await refreshTmdbSeries(payload, { database: db, job }, fetcher)).toMatchObject({
+      kind: 'ok'
+    });
     const [updated, special, specialEpisode, firstEpisode, episode] = await Promise.all([
       findCatalogClaims(db, [imported.entry.id], []),
       findCatalogClaims(db, [specialId], []),
@@ -1898,6 +2107,8 @@ test.skipIf(!integration)(
       findCatalogClaims(db, [await partId(seasonId, 'episode', 2)], [])
     ]);
     expect(updated[0]).toMatchObject({ title: 'After', metadata: { seriesStatus: 'ended' } });
+    const [completedSeason] = await findCatalogClaims(db, [seasonId], []);
+    expect(completedSeason).toMatchObject({ metadata: { loadedEpisodeNumbers: [1, 2] } });
     expect((updated[0] as typeof imported.entry).metadata.refreshedAt).not.toBe(
       '2020-01-01T00:00:00.000Z'
     );

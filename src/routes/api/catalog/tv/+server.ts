@@ -9,12 +9,16 @@ import {
   importTmdbTvSeason,
   importTmdbTvSeries,
   lockCatalogClaims,
+  reconcileTmdbEpisode,
+  reconcileTmdbSeason,
+  reconcileTmdbSeries,
   trackingColumns,
   trackingValues
 } from '#lib/server/catalog.ts';
 import { db } from '#lib/server/db.ts';
 import { catalog, catalogMutations, tracking } from '#lib/server/movie-schema.ts';
 import { tmdb, tvSeasonDetail, tvSeriesDetail } from '#lib/server/tmdb.ts';
+import { seasonEpisodesLoaded } from '#lib/tv.ts';
 
 const importSchema = z.strictObject({
   tmdbId: z.int().positive(),
@@ -71,16 +75,20 @@ export const POST: RequestHandler = async ({ request, locals }) => {
           )
         )
     : [];
-  const seasonSnapshots = snapshot
+  let seasonSnapshots = snapshot
     ? await db
         .select({ id: catalog.id, revision: catalog.revision })
         .from(catalog)
         .where(and(eq(catalog.parentId, snapshot.id), eq(catalog.format, 'season')))
     : [];
+  let converging = false;
   let detail: z.infer<typeof tvSeriesDetail> | null = null;
   let fetchError: unknown;
   const seasonDetails: z.infer<typeof tvSeasonDetail>[] = [];
-  if (!already) {
+  const fetchHierarchy = async () => {
+    detail = null;
+    fetchError = undefined;
+    seasonDetails.length = 0;
     try {
       detail = await tmdb(
         'tv/' + input.data.tmdbId,
@@ -120,9 +128,9 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     } catch (error) {
       fetchError = error;
     }
-  }
+  };
+  if (!already) await fetchHierarchy();
 
-  let converging = false;
   const runImport = () =>
     db.transaction(async (tx) => {
       await tx.execute(
@@ -220,9 +228,9 @@ export const POST: RequestHandler = async ({ request, locals }) => {
             )
         : [];
       if (!snapshot && current) throw new ImportConverge(current);
-      if (current?.id !== snapshot?.id || (!converging && current?.revision !== snapshot?.revision))
+      if (current?.id !== snapshot?.id || current?.revision !== snapshot?.revision)
         throw new ImportConflict('Series changed while loading. Try again.', 409);
-      if (!converging && seasonIds.length) {
+      if (seasonIds.length) {
         const currentSeasons = await tx
           .select({ id: catalog.id, revision: catalog.revision })
           .from(catalog)
@@ -234,37 +242,93 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         if (seasonIds.some((id) => revisions.get(id) !== currentRevisions.get(id)))
           throw new ImportConflict('Season changed while loading. Try again.', 409);
       }
-      let entry: CatalogEntry;
-      let seasons: SeasonEntry[];
-      let episodes: EpisodeEntry[];
-      if (converging) {
-        const [row] = await tx
-          .select(catalogEntryColumns)
-          .from(catalog)
-          .where(eq(catalog.id, current!.id));
-        entry = row as CatalogEntry;
-        seasons = (await tx
-          .select(catalogEntryColumns)
-          .from(catalog)
-          .where(
-            and(eq(catalog.parentId, entry.id), eq(catalog.format, 'season'))
-          )) as SeasonEntry[];
-        seasons.sort((a, b) => a.metadata.number - b.metadata.number);
-        episodes = seasons.length
-          ? ((await tx
-              .select(catalogEntryColumns)
-              .from(catalog)
-              .where(
-                and(
-                  inArray(
-                    catalog.parentId,
-                    seasons.map((season) => season.id)
-                  ),
-                  eq(catalog.format, 'episode')
-                )
-              )) as EpisodeEntry[])
-          : [];
-      } else {
+      let entry: CatalogEntry | undefined;
+      let seasons: SeasonEntry[] = [];
+      let episodes: EpisodeEntry[] = [];
+      if (converging && snapshot) {
+        const allClaims = await findCatalogClaims(tx, ids, [
+          reference,
+          ...detail.seasons.flatMap((season) => season.references),
+          ...seasonDetails.flatMap((season) =>
+            season.episodes.flatMap((episode) => episode.references)
+          )
+        ]);
+        const root = allClaims.find((claim) => claim.id === snapshot.id);
+        const seriesPlan = reconcileTmdbSeries(snapshot.id, detail.series, undefined, allClaims);
+        const matches = (existing: CatalogEntry | undefined, planned: CatalogEntry) =>
+          !!existing &&
+          existing.title === planned.title &&
+          existing.year === planned.year &&
+          existing.poster === planned.poster &&
+          existing.overview === planned.overview &&
+          JSON.stringify(existing.metadata) === JSON.stringify(planned.metadata) &&
+          JSON.stringify(existing.references) === JSON.stringify(planned.references);
+        let complete =
+          root?.format === 'series' &&
+          !!root.metadata.refreshedAt &&
+          seriesPlan.kind === 'update' &&
+          matches(root, seriesPlan.entry);
+        if (complete) {
+          seasons = seasonIds.length
+            ? ((await tx
+                .select(catalogEntryColumns)
+                .from(catalog)
+                .where(
+                  and(inArray(catalog.id, seasonIds), eq(catalog.format, 'season'))
+                )) as SeasonEntry[])
+            : [];
+          episodes = seasons.length
+            ? ((await tx
+                .select(catalogEntryColumns)
+                .from(catalog)
+                .where(
+                  and(
+                    inArray(
+                      catalog.parentId,
+                      seasons.map((season) => season.id)
+                    ),
+                    eq(catalog.format, 'episode')
+                  )
+                )) as EpisodeEntry[])
+            : [];
+          for (let i = 0; i < detail.seasons.length && complete; i++) {
+            const candidate = detail.seasons[i];
+            const season = seasons.find((item) => item.id === seasonIds[i]);
+            const plan = reconcileTmdbSeason(snapshot.id, seasonIds[i], candidate, allClaims);
+            const inventory = seasonDetails.find((item) => item.seasonNumber === candidate.number)!;
+            const seasonEpisodes = episodes.filter(
+              (item) => item.metadata.parentId === seasonIds[i]
+            );
+            const loaded = season?.metadata.loadedEpisodeNumbers;
+            complete =
+              !!season &&
+              plan.kind === 'update' &&
+              matches(season, plan.entry) &&
+              !!loaded &&
+              loaded.length === inventory.episodes.length &&
+              inventory.episodes.every((episode) => loaded.includes(episode.number)) &&
+              seasonEpisodesLoaded(season, seasonEpisodes);
+            for (const episode of inventory.episodes) {
+              if (!complete) break;
+              const episodeId = await partId(seasonIds[i], 'episode', episode.number);
+              const existing = seasonEpisodes.find((item) => item.id === episodeId);
+              const episodePlan = reconcileTmdbEpisode(seasonIds[i], episodeId, episode, allClaims);
+              complete = episodePlan.kind === 'update' && matches(existing, episodePlan.entry);
+            }
+          }
+        }
+        if (complete) {
+          entry = root;
+          seasons.sort((a, b) => a.metadata.number - b.metadata.number);
+          const seasonOrder = new Map(seasonIds.map((id, index) => [id, index]));
+          episodes.sort(
+            (a, b) =>
+              seasonOrder.get(a.metadata.parentId)! - seasonOrder.get(b.metadata.parentId)! ||
+              a.metadata.number - b.metadata.number
+          );
+        }
+      }
+      if (!entry) {
         const imported = await importTmdbTvSeries(tx, detail, new Date().toISOString(), false);
         if ('status' in imported) throw new ImportConflict(imported.message, imported.status);
         entry = imported.entry;
@@ -334,6 +398,11 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       if (!(error instanceof ImportConverge)) throw error;
       snapshot = error.snapshot;
       converging = true;
+      seasonSnapshots = await db
+        .select({ id: catalog.id, revision: catalog.revision })
+        .from(catalog)
+        .where(and(eq(catalog.parentId, snapshot.id), eq(catalog.format, 'season')));
+      await fetchHierarchy();
       return runImport();
     })
     .catch((error: unknown) => {

@@ -97,6 +97,8 @@ export async function refreshTmdbSeries(
     );
     if (!detail.ok) return fetchFailure(detail);
     const seasons: z.infer<typeof tvSeasonDetail>[] = [];
+    const shortSeasons = new Set<number>();
+    let incomplete = false;
     for (const season of detail.data.seasons) {
       const result = await fetcher(
         `tv/${tmdbSeriesId}/season/${season.number}`,
@@ -113,12 +115,10 @@ export async function refreshTmdbSeries(
         { lane: 'background', endpoint: 'tv-season' }
       );
       if (!result.ok) return fetchFailure(result);
-      if (
-        isReleased(season.airDate) &&
-        season.episodeCount !== undefined &&
-        result.data.episodes.length < season.episodeCount
-      )
-        return { kind: 'retryable', message: 'TMDB season inventory is incomplete.' };
+      if (season.episodeCount !== undefined && result.data.episodes.length < season.episodeCount) {
+        shortSeasons.add(season.number);
+        if (season.number !== 0 && isReleased(season.airDate)) incomplete = true;
+      }
       seasons.push(result.data);
     }
     return await database.transaction(async (tx): Promise<FetchHandlerResult> => {
@@ -159,7 +159,12 @@ export async function refreshTmdbSeries(
         if (seasonIds.some((id) => revisions.get(id) !== currentRevisions.get(id)))
           return { kind: 'retryable', message: 'Season changed while loading.' };
       }
-      const series = await importTmdbTvSeries(tx, detail.data, new Date().toISOString(), false);
+      const series = await importTmdbTvSeries(
+        tx,
+        detail.data,
+        incomplete ? undefined : new Date().toISOString(),
+        false
+      );
       if ('status' in series || series.entry.id !== seriesId)
         throw new Error('TMDB series identity conflict.');
       for (const season of seasons) {
@@ -169,8 +174,16 @@ export async function refreshTmdbSeries(
         if (!savedSeason) throw new Error('TMDB season identity conflict.');
         const saved = await importTmdbTvSeason(tx, savedSeason.id, season.episodes);
         if ('status' in saved) throw new Error(saved.message);
+        if (shortSeasons.has(season.seasonNumber)) {
+          await tx
+            .update(catalog)
+            .set({ metadata: { ...saved.season.metadata, loadedEpisodeNumbers: undefined } })
+            .where(eq(catalog.id, savedSeason.id));
+        }
       }
-      return { kind: 'ok' };
+      return incomplete
+        ? { kind: 'retryable', message: 'TMDB season inventory is incomplete.' }
+        : { kind: 'ok' };
     });
   } finally {
     clearInterval(renew);

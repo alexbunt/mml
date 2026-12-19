@@ -111,7 +111,7 @@ test('an imported episode can be watched and confirmed during a TMDB outage', as
   expect(tracking?.history).toHaveLength(1);
 
   await page.reload();
-  await page.getByRole('button', { name: new RegExp(series.title) }).click();
+  await page.locator('section.cards button.card', { hasText: series.title }).click();
   const reloaded = page.getByRole('dialog', { name: 'Edit TV series' });
   await reloaded.getByRole('tab', { name: /^Seasons/ }).click();
   await reloaded.getByRole('button', { name: new RegExp(`^${season.title}`) }).click();

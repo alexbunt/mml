@@ -425,6 +425,87 @@ describe('Dashboard.svelte', () => {
     expect(fetchSpy.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
   });
 
+  it('composes caught-up with tracked child priority and tags without creating a parent', async () => {
+    const { series, season, first, second } = await tvFixture();
+    const watchedFirst = trackEntry(first, 1024);
+    watchedFirst.tracking.status = 'completed';
+    watchedFirst.tracking.priority = 'high';
+    watchedFirst.tracking.tags = ['drama'];
+    const watchedSecond = trackEntry(second, 2048);
+    watchedSecond.tracking.status = 'completed';
+    const { container } = renderDashboard([watchedFirst, watchedSecond], undefined, () => [
+      series,
+      season,
+      first,
+      second
+    ]);
+    await screen.findByRole('button', { name: /Example Show.*Caught up/ });
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    await fireEvent.change(screen.getByLabelText('Filter by status'), {
+      target: { value: 'caught-up' }
+    });
+    expect(screen.getByRole('button', { name: /Example Show.*Caught up/ })).toBeTruthy();
+    await fireEvent.change(screen.getByLabelText('Filter by priority'), {
+      target: { value: 'high' }
+    });
+    await fireEvent.change(screen.getByLabelText('Filter by tag'), { target: { value: 'drama' } });
+    expect(getCardTitles(container)).toEqual(['Pilot']);
+    await fireEvent.change(screen.getByLabelText('Filter by priority'), {
+      target: { value: 'low' }
+    });
+    expect(screen.getByText('No matching entries.')).toBeTruthy();
+    expect(fetchSpy.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
+  });
+
+  it('preserves an explicit parent status when filtering caught-up children', async () => {
+    const { series, season, first, second } = await tvFixture();
+    const parent = trackEntry(series, 1024);
+    parent.tracking.status = 'on-hold';
+    const watchedFirst = trackEntry(first, 2048);
+    const watchedSecond = trackEntry(second, 3072);
+    watchedFirst.tracking.status = watchedSecond.tracking.status = 'completed';
+    renderDashboard([parent, watchedFirst, watchedSecond], undefined, () => [
+      series,
+      season,
+      first,
+      second
+    ]);
+    await screen.findByRole('button', { name: /Example Show.*On hold/ });
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    await fireEvent.change(screen.getByLabelText('Filter by status'), {
+      target: { value: 'caught-up' }
+    });
+    expect(screen.getByText('No matching entries.')).toBeTruthy();
+    await fireEvent.change(screen.getByLabelText('Filter by status'), {
+      target: { value: 'on-hold' }
+    });
+    expect(screen.getByRole('button', { name: /Example Show.*On hold/ })).toBeTruthy();
+  });
+
+  it('includes a tracked series with non-TV parts in the TV format filter', async () => {
+    const { series } = await tvFixture();
+    const chapter: CatalogEntry = {
+      ...series,
+      id: await partId(series.id, 'chapter', 1),
+      format: 'chapter',
+      title: 'Chapter one',
+      metadata: { parentId: series.id, number: 1 }
+    };
+    renderDashboard([trackEntry(series, 1024), trackEntry(chapter, 2048)], undefined, () => [
+      series,
+      chapter
+    ]);
+    await screen.findByText(series.title);
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    await fireEvent.change(screen.getByLabelText('Filter by format'), { target: { value: 'tv' } });
+    expect(screen.getByText('1 entry')).toBeTruthy();
+    const summary = screen.getByText(series.title);
+    expect(summary.tagName).toBe('SUMMARY');
+    await fireEvent.click(summary);
+    expect(screen.getByRole('heading', { name: 'Series' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: chapter.title })).toBeNull();
+  });
+
   it('confirms the next episode and retries a failed write without tracking the series', async () => {
     const { series, season, first, second } = await tvFixture();
     const watched = trackEntry(first, 1024);
@@ -481,6 +562,7 @@ describe('Dashboard.svelte', () => {
     renderDashboard([watched], undefined, () => [series, season, first, second]);
     await screen.findByRole('button', { name: /Example Show.*TV/ });
     expect(screen.getByRole('button', { name: 'Mark watched' })).toBeTruthy();
+    expect(screen.getAllByText('Next: S1E2 · Next episode')).toHaveLength(2);
   });
 
   it.each(['earlier', 'later'] as const)(
@@ -522,6 +604,7 @@ describe('Dashboard.svelte', () => {
         expect(screen.getAllByText('Next: S1E2 · Next episode').length).toBeGreaterThan(0);
       } else {
         expect(screen.queryByRole('button', { name: 'Mark watched' })).toBeNull();
+        expect(screen.queryByText('Next: S2E1 · Later episode')).toBeNull();
       }
     }
   );
@@ -600,6 +683,7 @@ describe('Dashboard.svelte', () => {
     renderDashboard([watched], undefined, () => [series, season, second, third]);
     await screen.findByRole('button', { name: /Example Show.*TV/ });
     expect(screen.queryByRole('button', { name: 'Mark watched' })).toBeNull();
+    expect(screen.queryByText('Next: S1E2 · Next episode')).toBeNull();
   });
 
   it('shows TV part context in shared views and exports flat tracked entries', async () => {

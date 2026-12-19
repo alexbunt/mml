@@ -8,6 +8,7 @@ const tmdbControlPort = Number(process.env.PLAYWRIGHT_TMDB_CONTROL_PORT || port 
 const serverEnv: Record<string, string> = {
   HOST: '127.0.0.1',
   PORT: String(port),
+  ORIGIN: baseURL,
   BETTER_AUTH_URL: baseURL,
   TMDB_TOKEN: process.env.TMDB_TOKEN || 'playwright-fixture-token',
   PLAYWRIGHT_TMDB_CONTROL_PORT: String(tmdbControlPort),

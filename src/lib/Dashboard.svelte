@@ -124,29 +124,29 @@
     return result;
   });
   const filtered = $derived.by(() => {
-    const candidates = [...source];
-    if (tab === 'Library' && status) {
-      for (const { root } of library.groups) {
+    const caughtUpChildren = new Set<string>();
+    if (tab === 'Library' && status === 'caught-up') {
+      for (const { root, items } of library.groups) {
         if (
           root.format === 'series' &&
-          rollups.get(root.id)?.status === status &&
-          !priority &&
-          !tag &&
+          rollups.get(root.id)?.status === 'caught-up' &&
           !library.itemFor(root.id)
         ) {
-          candidates.push(library.draftFor(root));
+          for (const item of items) caughtUpChildren.add(item.entry.id);
         }
       }
     }
-    const rows = candidates.filter(
+    const rows = source.filter(
       (item) =>
         (!format ||
           (format === 'movie'
             ? item.entry.format === 'movie'
             : item.entry.format === 'season' ||
               item.entry.format === 'episode' ||
-              (item.entry.format === 'series' && !seriesWithNonTvParts.has(item.entry.id)))) &&
-        (!status || (rollups.get(item.entry.id)?.status ?? item.tracking.status) === status) &&
+              item.entry.format === 'series')) &&
+        (!status ||
+          (rollups.get(item.entry.id)?.status ?? item.tracking.status) === status ||
+          caughtUpChildren.has(item.entry.id)) &&
         (!priority || item.tracking.priority === priority) &&
         (!tag || item.tracking.tags.includes(tag)) &&
         item.entry.title.toLowerCase().includes(term)
@@ -372,7 +372,9 @@
           ? ''
           : ' · Incomplete episode data'}
       </p>
-      {#if rollup.next}<p>Next: {partLabel(rollup.next)} · {rollup.next.title}</p>{/if}
+      {#if rollup.next && identifiableNext(item.entry, rollup.next)}<p>
+          Next: {partLabel(rollup.next)} · {rollup.next.title}
+        </p>{/if}
     {/if}
   </div>
   {#if item.tracking.favourite || item.tracking.rating}
@@ -695,7 +697,7 @@
         <p>{hasNonMovies ? 'No matching entries.' : 'No matching movies.'}</p>
       {:else if tab === 'Library'}
         {#each groups as { root, items } (root.id)}
-          {#if filtering && items.some(({ entry }) => entry.format !== root.format && (entry.format === 'season' || entry.format === 'episode'))}
+          {#if filtering && (status !== 'caught-up' || term || priority || tag) && items.some(({ entry }) => entry.format !== root.format && (entry.format === 'season' || entry.format === 'episode'))}
             <div class="group">
               <h2 class="group-title">{root.title}</h2>
               {#each items as item (item.entry.id)}

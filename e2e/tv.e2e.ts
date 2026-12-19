@@ -190,6 +190,75 @@ test('imports an untracked TV hierarchy, then records connected viewing and bulk
   ).toBe(false);
   await page.reload();
   await expect(page.locator('section.cards').getByText('Caught up')).toBeVisible();
+
+  editor = await openSeasons(page, `${title} Series`);
+  await editor.getByRole('button', { name: /^Season 1/ }).click();
+  await editor.getByRole('checkbox', { name: 'Mark First 3 watched' }).click();
+  await expect
+    .poll(async () => {
+      const item = (await tracking(page, userId)).find(({ entry }) => entry.title === 'First 3');
+      return (
+        item && {
+          status: item.tracking.status,
+          progress: item.tracking.progress,
+          history: item.tracking.history
+        }
+      );
+    })
+    .toEqual({
+      status: 'backlog',
+      progress: { format: 'episode', minutes: 0 },
+      history: saved.find(({ entry }) => entry.title === 'First 3')!.tracking.history
+    });
+  await expect(editor.getByRole('checkbox', { name: 'Mark First 3 watched' })).not.toBeChecked();
+});
+
+test('refreshes changed provider metadata without changing episode tracking', async ({ page }) => {
+  const id = fixtureId();
+  const title = titleFor(id);
+  await signUp(page, uniqueUser('tv-refresh'));
+  const userId = (await getSessionUserId(page))!;
+  await importSeries(page, id, true);
+  const editor = await openSeasons(page, `${title} Series`);
+  await editor.getByRole('button', { name: /^Season 1/ }).click();
+  await editor.getByRole('checkbox', { name: 'Mark First 3 watched' }).click();
+  await expect
+    .poll(
+      async () =>
+        (await tracking(page, userId)).find(({ entry }) => entry.title === 'First 3')?.tracking
+          .status
+    )
+    .toBe('completed');
+  await expect(editor.getByRole('checkbox', { name: 'Mark First 3 watched' })).toBeChecked();
+  const original = (await tracking(page, userId)).find(({ entry }) => entry.title === 'First 3')!;
+  expect(original.tracking.progress).toEqual({ format: 'episode', minutes: 40 });
+
+  const control = await page.request.post(`http://127.0.0.1:${controlPort}/${id}`);
+  expect(control.ok()).toBe(true);
+  const before = (await (
+    await page.request.get(`http://127.0.0.1:${controlPort}/${id}`)
+  ).json()) as string[];
+  await editor.getByRole('button', { name: 'Refresh from TMDB' }).click();
+  await expect(editor.getByRole('button', { name: /E3: First 3 revised/ })).toBeVisible();
+  await expect(
+    editor.getByRole('checkbox', { name: 'Mark First 3 revised watched' })
+  ).toBeChecked();
+  const after = (await (
+    await page.request.get(`http://127.0.0.1:${controlPort}/${id}`)
+  ).json()) as string[];
+  expect(after.slice(before.length)).toContain(`tv/${id}/season/1`);
+  const refreshed = (await catalog(page, userId)).find((entry) => entry.id === original.entry.id)!;
+  expect(refreshed.title).toBe('First 3 revised');
+  expect(refreshed.format === 'episode' && refreshed.metadata.runtime).toBe(55);
+  expect(
+    (await tracking(page, userId)).find(({ entry }) => entry.id === original.entry.id)?.tracking
+  ).toEqual(original.tracking);
+  await page.reload();
+  const reopened = await openSeasons(page, `${title} Series`);
+  await reopened.getByRole('button', { name: /^Season 1/ }).click();
+  await expect(
+    reopened.getByRole('checkbox', { name: 'Mark First 3 revised watched' })
+  ).toBeChecked();
 });
 
 test('ended series requires explicit completion after all episodes are watched', async ({
@@ -243,8 +312,27 @@ test('TV edits retry after a lost connection and preserve stale drafts across fo
   await add.getByLabel('Format').selectOption('series');
   await add.getByLabel('Title').fill(title);
   await add.getByLabel('Airing status').selectOption('ongoing');
+  const keys: string[] = [];
+  await page.route('**/api/catalog', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    keys.push(route.request().headers()['idempotency-key']);
+    if (keys.length === 1) return route.abort('failed');
+    return route.continue();
+  });
   await add.getByRole('button', { name: 'Add to library' }).click();
+  await expect(add.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
+  expect((await catalog(page, userId)).some((entry) => entry.title === title)).toBe(false);
+  expect((await tracking(page, userId)).some(({ entry }) => entry.title === title)).toBe(false);
+  await add.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect(add).toBeHidden();
+  expect(keys).toHaveLength(2);
+  expect(keys[0]).toBeTruthy();
+  expect(keys[1]).toBe(keys[0]);
+  await page.unroute('**/api/catalog');
+  expect((await catalog(page, userId)).filter((entry) => entry.title === title)).toHaveLength(1);
+  expect((await tracking(page, userId)).filter(({ entry }) => entry.title === title)).toHaveLength(
+    1
+  );
   const editor = await openSeasons(page, title);
   await editor.getByLabel('Season title').fill('Manual season');
   await editor.getByRole('button', { name: 'Add season', exact: true }).click();

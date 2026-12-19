@@ -1,18 +1,42 @@
 // Loaded only by the Playwright server. All application and database traffic remains real.
 const nativeFetch = globalThis.fetch;
 const calls = new Map<number, string[]>();
+const changed = new Set<number>();
+const paused = new Map<
+  number,
+  { gate: PromiseWithResolvers<void>; entered: PromiseWithResolvers<void> }
+>();
 const prefix = 'MML Journey ';
 
 Bun.serve({
   hostname: '127.0.0.1',
   port: Number(process.env.PLAYWRIGHT_TMDB_CONTROL_PORT),
-  fetch(request) {
-    const id = Number(new URL(request.url).pathname.slice(1));
+  async fetch(request) {
+    const [idPart, action] = new URL(request.url).pathname.slice(1).split('/');
+    const id = Number(idPart);
+    if (request.method === 'POST') {
+      if (action === 'pause') {
+        paused.set(id, {
+          gate: Promise.withResolvers<void>(),
+          entered: Promise.withResolvers<void>()
+        });
+      } else if (action === 'release') {
+        paused.get(id)?.gate.resolve();
+        paused.delete(id);
+      } else changed.add(id);
+      return new Response(null, { status: 204 });
+    }
+    if (action === 'paused') {
+      const state = paused.get(id);
+      if (!state) return new Response(null, { status: 404 });
+      await state.entered.promise;
+      return new Response(null, { status: 204 });
+    }
     return Response.json(calls.get(id) ?? []);
   }
 });
 
-globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : input.toString());
   if (url.origin !== 'https://api.themoviedb.org') return nativeFetch(input, init);
   const path = url.pathname.replace(/^\/3\//, '');
@@ -26,6 +50,11 @@ globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
   const seen = calls.get(id) ?? [];
   seen.push(path);
   calls.set(id, seen);
+  const pause = paused.get(id);
+  if (pause) {
+    pause.entered.resolve();
+    await pause.gate.promise;
+  }
   const title = `${prefix}${id}`;
   const movie = {
     id: id + 600_000_000,
@@ -54,9 +83,9 @@ globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
     [1, 2, 3].map((n) => ({
       id: id * 10 + 10 + n,
       episode_number: n,
-      name: `First ${n}`,
+      name: changed.has(id) && n === 3 ? 'First 3 revised' : `First ${n}`,
       air_date: '2020-01-01',
-      runtime: 40
+      runtime: changed.has(id) && n === 3 ? 55 : 40
     })),
     [1, 2, 3].map((n) => ({
       id: id * 10 + 20 + n,
