@@ -3,11 +3,14 @@ import { defineConfig, devices } from '@playwright/test';
 const port = Number(process.env.PLAYWRIGHT_PORT || 4173);
 const baseURL = process.env.PLAYWRIGHT_BASE_URL || `http://127.0.0.1:${port}`;
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+const tmdbControlPort = Number(process.env.PLAYWRIGHT_TMDB_CONTROL_PORT || port + 1000);
 
 const serverEnv: Record<string, string> = {
   HOST: '127.0.0.1',
   PORT: String(port),
   BETTER_AUTH_URL: baseURL,
+  TMDB_TOKEN: process.env.TMDB_TOKEN || 'playwright-fixture-token',
+  PLAYWRIGHT_TMDB_CONTROL_PORT: String(tmdbControlPort),
   BETTER_AUTH_SECRET:
     process.env.BETTER_AUTH_SECRET ||
     'playwright-test-secret-0123456789abcdef0123456789abcdef01234567'
@@ -41,7 +44,7 @@ export default defineConfig({
     }
   ],
   webServer: {
-    command: 'bun run db:migrate && bun run start',
+    command: 'bun run db:migrate && bun --preload ./e2e/tmdb-fixture.ts ./build',
     url: `${baseURL}/api/session`,
     reuseExistingServer: !process.env.CI && !!process.env.PLAYWRIGHT_REUSE_SERVER,
     timeout: 60_000,

@@ -193,6 +193,102 @@ describe('TV refresh', () => {
   });
 });
 
+describe('TV import', () => {
+  it('publishes the complete catalog only after confirmation and retries an uncertain import', async () => {
+    const season: CatalogEntry = {
+      id: 'fb0b172e-14bf-4512-bf09-47414fda069c',
+      format: 'season',
+      title: 'Specials',
+      year: 2024,
+      poster: null,
+      overview: '',
+      metadata: { parentId: series.id, number: 0, episodeCount: 1, loadedEpisodeNumbers: [1] },
+      classifications: [],
+      references: [],
+      editions: []
+    };
+    const episode: CatalogEntry = {
+      id: '1d25a23d-dcae-43e6-ad02-51d0e32cc832',
+      format: 'episode',
+      title: 'Special',
+      year: 2024,
+      poster: null,
+      overview: '',
+      metadata: { parentId: season.id, number: 1, runtime: 30 },
+      classifications: [],
+      references: [],
+      editions: []
+    };
+    const response = Promise.withResolvers<Response>();
+    const requests: RequestInit[] = [];
+    const confirmed = { entry: series, seasons: [season], episodes: [episode], library: null };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input) === '/api/catalog/tv') {
+          requests.push(init!);
+          return requests.length === 1 ? response.promise : Response.json(confirmed);
+        }
+        if (String(input) === '/api/catalog') return Response.json([series, season, episode]);
+        return Response.json([]);
+      })
+    );
+    const library = new Library('user-a');
+    const importing = library.importTmdbSeries(42, false);
+    expect(library.pending).toBe(true);
+    expect(library.catalog).toEqual([]);
+    response.reject(new TypeError('Lost response'));
+    await expect(importing).rejects.toThrow('Lost response');
+    expect(library.catalog).toEqual([]);
+    expect(library.retryableWrite).toBe(true);
+
+    await library.retry();
+    expect(library.catalog).toEqual([series, season, episode]);
+    expect(library.items).toEqual([]);
+    expect(new Headers(requests[1].headers).get('Idempotency-Key')).toBe(
+      new Headers(requests[0].headers).get('Idempotency-Key')
+    );
+    expect(requests[1].body).toBe(requests[0].body);
+  });
+
+  it('makes tracked imports and their episodes available immediately', async () => {
+    const season: CatalogEntry = {
+      id: 'fb0b172e-14bf-4512-bf09-47414fda069c',
+      format: 'season',
+      title: 'Season 1',
+      year: 2024,
+      poster: null,
+      overview: '',
+      metadata: { parentId: series.id, number: 1, episodeCount: 1, loadedEpisodeNumbers: [1] },
+      classifications: [],
+      references: [],
+      editions: []
+    };
+    const episode: CatalogEntry = {
+      id: '1d25a23d-dcae-43e6-ad02-51d0e32cc832',
+      format: 'episode',
+      title: 'Episode 1',
+      year: 2024,
+      poster: null,
+      overview: '',
+      metadata: { parentId: season.id, number: 1, runtime: 30 },
+      classifications: [],
+      references: [],
+      editions: []
+    };
+    const tracked = { entry: series, tracking: { ...newTracking(series, 1024), version: 1 } };
+    const fetcher = vi.fn(async () =>
+      Response.json({ entry: series, seasons: [season], episodes: [episode], library: tracked })
+    );
+    vi.stubGlobal('fetch', fetcher);
+    const library = new Library('user-a');
+    await library.importTmdbSeries(42, true);
+    expect(library.catalog).toEqual([series, season, episode]);
+    expect(library.itemFor(series.id)).toEqual(tracked);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('Library confirmed state', () => {
   it('retains confirmed data after a failed read until an explicit successful retry', async () => {
     let unavailable = false;

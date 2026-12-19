@@ -531,6 +531,36 @@ test('repeating an edition ignores object key order and omitted optional fields 
   }
 });
 
+test('collection pins independently accept seasons and episodes with only their own editions', () => {
+  const season = catalogEntrySchema.parse({
+    id: seasonId,
+    ...common,
+    format: 'season',
+    metadata: { parentId: seriesId, number: 1 },
+    editions: [edition]
+  });
+  const episode = catalogEntrySchema.parse({
+    id: newId,
+    ...common,
+    format: 'episode',
+    metadata: { parentId: seasonId, number: 1 },
+    editions: [secondEdition]
+  });
+
+  for (const [entry, ownEdition, otherEdition] of [
+    [season, edition, secondEdition],
+    [episode, secondEdition, edition]
+  ] as const) {
+    expect(validateCollectionPin({ entryId: entry.id }, entry)).toBeNull();
+    expect(
+      validateCollectionPin({ entryId: entry.id, editionId: ownEdition.id }, entry)
+    ).toBeNull();
+    expect(
+      validateCollectionPin({ entryId: entry.id, editionId: otherEdition.id }, entry)
+    ).not.toBeNull();
+  }
+});
+
 test('collection pins reference an entry and optionally only one of its own editions', () => {
   const entry = catalogEntrySchema.parse({ ...chapter, editions: [edition] });
   const other = catalogEntrySchema.parse({ ...chapter, id: newId, editions: [secondEdition] });

@@ -99,7 +99,7 @@
     ),
     seasons: z.array(
       z.object({
-        number: z.int().positive(),
+        number: z.int().nonnegative(),
         title: z.string(),
         episodeCount: z.int().nonnegative().optional()
       })
@@ -921,6 +921,22 @@
             />{/if}
           <small>{inLibrary ? 'In library' : 'In catalog · Add to library'}</small>
         </button>
+        {#if candidate.format === 'series' && !inLibrary}
+          <button
+            type="button"
+            class="link"
+            disabled={busy}
+            aria-label={`Browse seasons for ${candidate.title}`}
+            onclick={() => {
+              loadCatalogEntry(candidate);
+              if (hasTmdbMediaReference(candidate)) {
+                void library.refreshMedia(candidate).catch(() => {});
+              }
+            }}
+          >
+            Browse seasons
+          </button>
+        {/if}
       {/each}
     {/if}
     {#if matches.remote.length}

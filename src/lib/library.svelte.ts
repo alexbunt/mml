@@ -28,8 +28,7 @@ import {
   sortParts,
   tmdbSeriesId,
   type EpisodeEntry,
-  type MediaEntry,
-  type SeriesEntry
+  type MediaEntry
 } from './tv';
 
 export type Row = { entryId: string; tracking: Tracking };
@@ -116,7 +115,7 @@ export class Library {
   async request(path: string, init?: RequestInit) {
     const res = await fetch('/api/' + path, {
       ...init,
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(path === 'catalog/tv' ? 120000 : 15000),
       headers: { 'X-MML-User': this.owner, Accept: 'application/json', ...init?.headers }
     });
     if (res.status === 401) {
@@ -301,11 +300,22 @@ export class Library {
 
   async importTmdbSeries(tmdbId: number, track: boolean) {
     return this.write<
-      { entry: CatalogEntry; seasons: CatalogEntry[]; library: LibraryEntry | null },
-      { entry: CatalogEntry; seasons: CatalogEntry[]; library: LibraryEntry | null }
+      {
+        entry: CatalogEntry;
+        seasons: CatalogEntry[];
+        episodes: CatalogEntry[];
+        library: LibraryEntry | null;
+      },
+      {
+        entry: CatalogEntry;
+        seasons: CatalogEntry[];
+        episodes: CatalogEntry[];
+        library: LibraryEntry | null;
+      }
     >('catalog/tv', 'POST', { tmdbId, track }, (data) => {
       const entries = new Map(this.catalog.map((entry) => [entry.id, entry]));
-      for (const entry of [data.entry, ...data.seasons]) entries.set(entry.id, entry);
+      for (const entry of [data.entry, ...data.seasons, ...data.episodes])
+        entries.set(entry.id, entry);
       this.catalog = [...entries.values()];
       if (data.library) this.applyItems([data.library]);
       return data;
