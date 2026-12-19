@@ -17,6 +17,7 @@ vi.mock('../../src/lib/auth-client', () => ({
 }));
 
 import Dashboard from '../../src/lib/Dashboard.svelte';
+import { defaultExplorerConfig, type ExplorerInstance } from '../../src/lib/explorer';
 import Page from '../../src/routes/+page.svelte';
 
 function makeLibraryEntry(
@@ -1553,6 +1554,100 @@ describe('Dashboard.svelte', () => {
     // Switch to Manage users sub-page.
     await fireEvent.click(screen.getByRole('tab', { name: 'Manage users' }));
     expect(screen.getByRole('heading', { name: 'Manage users' })).toBeTruthy();
+  });
+
+  it('shows Modified, Save, Restore, and Retry save for a persisted Library Explorer without affecting Favourites', async () => {
+    const items = [
+      makeLibraryEntry({ title: 'Arrival', year: 2016 }, { favourite: true }),
+      makeLibraryEntry({ title: 'Dune', year: 2021 }, { favourite: false })
+    ];
+    let serverExplorer: ExplorerInstance = {
+      id: crypto.randomUUID(),
+      name: 'Library',
+      position: 1024,
+      collapsed: false,
+      working: defaultExplorerConfig(),
+      saved: defaultExplorerConfig(),
+      version: 1,
+      updatedAt: '2026-12-19T00:00:00.000Z'
+    };
+    let failNextSave = false;
+
+    renderDashboard(items, undefined, undefined, (path, init) => {
+      if (path === '/api/explorers' && (!init?.method || init.method === 'GET')) {
+        return Response.json([serverExplorer]);
+      }
+      if (path === '/api/explorers' && init?.method === 'PUT') {
+        if (failNextSave) {
+          failNextSave = false;
+          return Response.json({ message: 'Server busy' }, { status: 503 });
+        }
+        const body = JSON.parse(String(init.body)) as {
+          kind: 'working' | 'save' | 'restore';
+          working?: ExplorerInstance['working'];
+        };
+        serverExplorer = {
+          ...serverExplorer,
+          working: body.kind === 'restore' ? { ...serverExplorer.saved } : body.working!,
+          saved: body.kind === 'save' ? { ...body.working! } : serverExplorer.saved,
+          version: serverExplorer.version + 1
+        };
+        return Response.json(serverExplorer);
+      }
+      return undefined;
+    });
+
+    await screen.findByText('2 movies');
+    const restoreBtn = screen.getByRole<HTMLButtonElement>('button', { name: 'Restore' });
+    const saveBtn = screen.getByRole<HTMLButtonElement>('button', { name: 'Save' });
+    expect(restoreBtn.disabled).toBe(true);
+    expect(screen.queryByText('Modified')).toBeNull();
+
+    // Editing layout triggers immediate working autosave and shows Modified.
+    await fireEvent.click(screen.getByRole('button', { name: 'Show list' }));
+    await vi.waitFor(() => {
+      expect(serverExplorer.working.layout).toBe('list');
+      expect(restoreBtn.disabled).toBe(false);
+    });
+    expect(screen.getByText('Modified')).toBeTruthy();
+
+    // Save replaces the restore point and clears Modified.
+    await fireEvent.click(saveBtn);
+    await vi.waitFor(() => {
+      expect(serverExplorer.saved.layout).toBe('list');
+      expect(screen.queryByText('Modified')).toBeNull();
+      expect(restoreBtn.disabled).toBe(true);
+    });
+
+    // Failed sort save preserves draft and offers Retry save.
+    failNextSave = true;
+    await fireEvent.change(screen.getByLabelText('Sort by'), { target: { value: 'Title' } });
+    await screen.findByRole('button', { name: 'Retry save' });
+    expect((screen.getByLabelText('Sort by') as HTMLSelectElement).value).toBe('Title');
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry save' }));
+    await vi.waitFor(() => {
+      expect(serverExplorer.working.sort).toBe('Title');
+      expect(restoreBtn.disabled).toBe(false);
+    });
+    expect(screen.getByText('Modified')).toBeTruthy();
+
+    // Restore returns to saved sort ('Recent') and keeps saved layout ('list').
+    await fireEvent.click(restoreBtn);
+    await vi.waitFor(() => {
+      expect(serverExplorer.working.sort).toBe('Recent');
+      expect(screen.queryByText('Modified')).toBeNull();
+    });
+    expect((screen.getByLabelText('Sort by') as HTMLSelectElement).value).toBe('Recent');
+
+    // Favourites tab remains separate (no Save/Restore controls for Library Explorer).
+    await fireEvent.click(
+      within(screen.getByRole('navigation', { name: 'Library views' })).getByRole('button', {
+        name: 'Favourites'
+      })
+    );
+    expect(screen.queryByRole('button', { name: 'Restore' })).toBeNull();
+    expect(screen.getByText('1 movie')).toBeTruthy();
   });
 });
 

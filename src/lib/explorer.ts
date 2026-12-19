@@ -1,6 +1,129 @@
+import { z } from 'zod';
 import type { CatalogEntry } from './catalog';
 import { groupLibrary, priorities, type LibraryEntry } from './tracking';
 import { seriesRollup } from './tv';
+
+export const EXPLORER_CONFIG_VERSION = 1 as const;
+
+export const explorerSortValues = ['Recent', 'Rating', 'Priority', 'Title'] as const;
+export type ExplorerSort = (typeof explorerSortValues)[number];
+
+export const explorerFormatValues = ['', 'movie', 'tv'] as const;
+export type ExplorerFormat = (typeof explorerFormatValues)[number];
+
+export const explorerStatusValues = [
+  '',
+  'caught-up',
+  'backlog',
+  'queued',
+  'in-progress',
+  'on-hold',
+  'dropped',
+  'completed'
+] as const;
+export type ExplorerStatus = (typeof explorerStatusValues)[number];
+
+export const explorerPriorityValues = ['', 'urgent', 'high', 'normal', 'low'] as const;
+export type ExplorerPriority = (typeof explorerPriorityValues)[number];
+
+export const explorerLayoutValues = ['grid', 'list'] as const;
+export type ExplorerLayout = (typeof explorerLayoutValues)[number];
+
+export const explorerConfigV1Schema = z.strictObject({
+  version: z.literal(EXPLORER_CONFIG_VERSION),
+  search: z.string().max(200),
+  format: z.enum(explorerFormatValues),
+  status: z.enum(explorerStatusValues),
+  priority: z.enum(explorerPriorityValues),
+  tag: z.string().max(100),
+  sort: z.enum(explorerSortValues),
+  layout: z.enum(explorerLayoutValues)
+});
+
+export const explorerConfigSchema = z.discriminatedUnion('version', [explorerConfigV1Schema]);
+export type ExplorerConfig = z.infer<typeof explorerConfigSchema>;
+
+const uuid = z.uuid().toLowerCase();
+
+export const explorerInstanceSchema = z.strictObject({
+  id: uuid,
+  name: z.string().trim().min(1).max(120),
+  position: z.number().finite(),
+  collapsed: z.boolean(),
+  working: explorerConfigSchema,
+  saved: explorerConfigSchema,
+  version: z.int32().positive(),
+  updatedAt: z.iso.datetime()
+});
+export type ExplorerInstance = z.infer<typeof explorerInstanceSchema>;
+
+export const explorerMutationSchema = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('working'),
+    id: uuid,
+    version: z.int32().positive(),
+    working: explorerConfigSchema
+  }),
+  z.strictObject({
+    kind: z.literal('save'),
+    id: uuid,
+    version: z.int32().positive(),
+    working: explorerConfigSchema
+  }),
+  z.strictObject({
+    kind: z.literal('restore'),
+    id: uuid,
+    version: z.int32().positive()
+  })
+]);
+export type ExplorerMutation = z.infer<typeof explorerMutationSchema>;
+
+export function defaultExplorerConfig(): ExplorerConfig {
+  return {
+    version: EXPLORER_CONFIG_VERSION,
+    search: '',
+    format: '',
+    status: '',
+    priority: '',
+    tag: '',
+    sort: 'Recent',
+    layout: 'grid'
+  };
+}
+
+export function cloneExplorerConfig(config: ExplorerConfig): ExplorerConfig {
+  return structuredClone(config);
+}
+
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((item, index) => deepEqual(item, b[index]));
+  }
+  const aRecord = a as Record<string, unknown>;
+  const bRecord = b as Record<string, unknown>;
+  const aKeys = Object.keys(aRecord);
+  const bKeys = Object.keys(bRecord);
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every((key) => Object.hasOwn(bRecord, key) && deepEqual(aRecord[key], bRecord[key]));
+}
+
+export function explorerConfigsEqual(a: ExplorerConfig, b: ExplorerConfig): boolean {
+  return deepEqual(a, b);
+}
+
+export function explorerConfigToFilters(config: ExplorerConfig): ExplorerFilters {
+  return {
+    term: config.search,
+    format: config.format,
+    status: config.status,
+    priority: config.priority,
+    tag: config.tag,
+    sort: config.sort
+  };
+}
 
 export type ExplorerFilters = {
   term?: string;

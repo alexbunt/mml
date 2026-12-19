@@ -18,8 +18,10 @@ import {
   catalogMutations,
   catalogReferences,
   editions,
+  explorerMutations,
   fetchJobs,
   fetchProviders,
+  mediaExplorers,
   ownership,
   ownershipMutations,
   privateNotes,
@@ -86,6 +88,8 @@ test.skipIf(!integration)(
         expect(await db.select().from(catalogReferences)).toEqual([]);
         expect(await db.select().from(tracking)).toEqual([]);
         expect(await db.select().from(privateNotes)).toEqual([]);
+        expect(await db.select().from(mediaExplorers)).toEqual([]);
+        expect(await db.select().from(explorerMutations)).toEqual([]);
         expect(await db.select().from(catalogMutations)).toEqual([]);
         expect(await db.select().from(fetchJobs)).toEqual([]);
         expect(await db.select().from(fetchProviders)).toEqual([]);
@@ -174,6 +178,7 @@ test.skipIf(!integration)(
           VALUES (${aliceId}, ${keyA}, 'tracking', ${legacyPayload}, ARRAY[${tmdbEntryId}::uuid])
         `;
         await execMigrationFile(sql, 'drizzle/0009_blocked_notes.sql');
+        await execMigrationFile(sql, 'drizzle/0010_media_explorers.sql');
         const legacyReceipts = await sql`
           SELECT "payload" FROM "tracking_mutations" WHERE "user_id" = ${aliceId} AND "id" = ${keyA}
         `;

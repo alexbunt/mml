@@ -15,6 +15,7 @@ import {
   uuid
 } from 'drizzle-orm/pg-core';
 import type { CatalogEntry } from '../catalog';
+import type { ExplorerConfig } from '../explorer';
 import type { Priority, Progress, Tracking, TrackingStatus } from '../tracking';
 import { user } from './auth-schema';
 
@@ -155,6 +156,41 @@ export const privateNotes = pgTable(
     version: integer().notNull()
   },
   (table) => [primaryKey({ columns: [table.userId, table.entryId] })]
+);
+
+export const mediaExplorers = pgTable(
+  'media_explorers',
+  {
+    id: uuid().primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    name: text().notNull(),
+    position: doublePrecision().notNull(),
+    collapsed: boolean().notNull().default(false),
+    working: jsonb().$type<ExplorerConfig>().notNull(),
+    saved: jsonb().$type<ExplorerConfig>().notNull(),
+    version: integer().notNull().default(1),
+    updatedAt: text('updated_at').notNull()
+  },
+  (table) => [
+    index('media_explorers_user_position_idx').on(table.userId, table.position, table.id),
+    check('media_explorers_version_check', sql`${table.version} >= 1`)
+  ]
+);
+
+export const explorerMutations = pgTable(
+  'explorer_mutations',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    id: uuid().notNull(),
+    explorerId: uuid('explorer_id').notNull(),
+    kind: text().notNull(),
+    payload: text().notNull()
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.id] })]
 );
 
 export const trackingMutations = pgTable(
