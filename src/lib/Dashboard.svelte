@@ -26,7 +26,14 @@
   } from '@lucide/svelte';
   import { authClient, loginProvider, type Session } from './auth-client';
   import type { CatalogEntry } from './catalog';
-  import { seriesRollup, type SeriesEntry } from './tv';
+  import {
+    isReleased,
+    isTmdbSeason,
+    seasonEpisodesLoaded,
+    seriesRollup,
+    type EpisodeEntry,
+    type SeriesEntry
+  } from './tv';
   import { Library } from './library.svelte';
   import Administrators from './Administrators.svelte';
   import AdminPanel from './AdminPanel.svelte';
@@ -55,6 +62,7 @@
   let query = $state('');
   let priority = $state('');
   let status = $state('');
+  let format = $state('');
   let tag = $state('');
   let sort = $state('Recent');
   let filters = $state(false);
@@ -74,6 +82,17 @@
     library.items.filter(
       (item) => item.entry.format === 'movie' && item.tracking.status === 'in-progress'
     )
+  );
+  const watchingSeries = $derived(
+    library.groups.flatMap(({ root }) => {
+      const rollup = rollups.get(root.id);
+      return root.format === 'series' &&
+        rollup?.status === 'in-progress' &&
+        rollup.next &&
+        identifiableNext(root, rollup.next)
+        ? [{ root, next: rollup.next }]
+        : [];
+    })
   );
   const queue = $derived(selectQueue(library.items));
   const favourites = $derived(library.items.filter((item) => item.tracking.favourite));
@@ -105,21 +124,29 @@
     return result;
   });
   const filtered = $derived.by(() => {
-    const candidates = [...source];
-    if (tab === 'Library' && status) {
-      for (const { root } of library.groups) {
+    const caughtUpChildren = new Set<string>();
+    if (tab === 'Library' && status === 'caught-up') {
+      for (const { root, items } of library.groups) {
         if (
           root.format === 'series' &&
-          rollups.get(root.id)?.status === status &&
+          rollups.get(root.id)?.status === 'caught-up' &&
           !library.itemFor(root.id)
         ) {
-          candidates.push(library.draftFor(root));
+          for (const item of items) caughtUpChildren.add(item.entry.id);
         }
       }
     }
-    const rows = candidates.filter(
+    const rows = source.filter(
       (item) =>
-        (!status || (rollups.get(item.entry.id)?.status ?? item.tracking.status) === status) &&
+        (!format ||
+          (format === 'movie'
+            ? item.entry.format === 'movie'
+            : item.entry.format === 'season' ||
+              item.entry.format === 'episode' ||
+              item.entry.format === 'series')) &&
+        (!status ||
+          (rollups.get(item.entry.id)?.status ?? item.tracking.status) === status ||
+          caughtUpChildren.has(item.entry.id)) &&
         (!priority || item.tracking.priority === priority) &&
         (!tag || item.tracking.tags.includes(tag)) &&
         item.entry.title.toLowerCase().includes(term)
@@ -153,6 +180,38 @@
     )
   );
 
+  function identifiableNext(series: SeriesEntry, next: EpisodeEntry) {
+    const nextSeason = seasonNumbers.get(next.metadata.parentId);
+    if (nextSeason === undefined) return false;
+    return library.catalog.every((season) => {
+      if (
+        season.format !== 'season' ||
+        season.metadata.parentId !== series.id ||
+        season.metadata.number === 0 ||
+        season.metadata.number > nextSeason ||
+        !isReleased(season.metadata.airDate)
+      )
+        return true;
+      const episodes = library.catalog.filter(
+        (entry): entry is EpisodeEntry =>
+          entry.format === 'episode' && entry.metadata.parentId === season.id
+      );
+      const complete =
+        (season.metadata.loadedEpisodeNumbers !== undefined
+          ? seasonEpisodesLoaded(season, episodes)
+          : !isTmdbSeason(season) && season.metadata.episodeCount !== undefined) &&
+        (season.metadata.episodeCount === undefined ||
+          episodes.length >= season.metadata.episodeCount);
+      if (complete) return true;
+      if (season.metadata.number !== nextSeason) return false;
+      const numbers = new Set(episodes.map((episode) => episode.metadata.number));
+      for (let number = 1; number <= next.metadata.number; number++) {
+        if (!numbers.has(number)) return false;
+      }
+      return true;
+    });
+  }
+
   function displayStatus(item: LibraryEntry) {
     const rollup = rollups.get(item.entry.id);
     if (rollup?.status === 'caught-up') return 'Caught up';
@@ -168,6 +227,19 @@
         : `S${season}E${entry.metadata.number}`;
     }
     return '';
+  }
+
+  function partContext(entry: CatalogEntry) {
+    if (entry.format !== 'season' && entry.format !== 'episode') return '';
+    const season =
+      entry.format === 'season'
+        ? entry
+        : library.catalog.find(
+            (candidate) => candidate.id === entry.metadata.parentId && candidate.format === 'season'
+          );
+    if (!season || season.format !== 'season') return partLabel(entry);
+    const series = library.catalog.find((candidate) => candidate.id === season.metadata.parentId);
+    return [series?.title, partLabel(entry)].filter(Boolean).join(' · ');
   }
 
   function isEditableEntry(entry: CatalogEntry) {
@@ -205,7 +277,7 @@
   }
 
   function reset() {
-    query = priority = status = tag = '';
+    query = priority = status = format = tag = '';
     filters = false;
   }
   async function act(action: Promise<unknown>) {
@@ -300,7 +372,9 @@
           ? ''
           : ' · Incomplete episode data'}
       </p>
-      {#if rollup.next}<p>Next: {partLabel(rollup.next)} · {rollup.next.title}</p>{/if}
+      {#if rollup.next && identifiableNext(item.entry, rollup.next)}<p>
+          Next: {partLabel(rollup.next)} · {rollup.next.title}
+        </p>{/if}
     {/if}
   </div>
   {#if item.tracking.favourite || item.tracking.rating}
@@ -327,7 +401,9 @@
 {/snippet}
 
 {#snippet historyLabel(view: (typeof views)[number])}
-  {@render poster(view.item.entry)}<strong>{view.item.entry.title}</strong><span>
+  {@render poster(view.item.entry)}<strong>
+    {view.item.entry.title}
+  </strong>{#if partContext(view.item.entry)}<span>{partContext(view.item.entry)}</span>{/if}<span>
     {view.finished ? (view.item.entry.format === 'movie' ? 'Watched' : 'Finished') : 'Started'}
   </span><span>{view.day ?? 'Undated'}</span>
 {/snippet}
@@ -474,11 +550,15 @@
         <span>{i + 1}</span>
         {#if isEditableEntry(item.entry)}
           <button class="grow min-w-0 justify-start!" onclick={() => openEditor(item)}>
-            {@render poster(item.entry)}<strong>{item.entry.title}</strong>
+            {@render poster(item.entry)}<strong>
+              {item.entry.title}
+            </strong>{#if partContext(item.entry)}<span>{partContext(item.entry)}</span>{/if}
           </button>
         {:else}
           <div class="line grow min-w-0">
-            {@render poster(item.entry)}<strong>{item.entry.title}</strong>
+            {@render poster(item.entry)}<strong>
+              {item.entry.title}
+            </strong>{#if partContext(item.entry)}<span>{partContext(item.entry)}</span>{/if}
           </div>
         {/if}
         <span>{priorities[item.tracking.priority]}</span>
@@ -507,7 +587,7 @@
       </div>
     {:else}<p>Set a movie’s status to Queued to plan what to watch next.</p>{/each}
   {:else}
-    {#if tab === 'Library' && watching.length}
+    {#if tab === 'Library' && (watching.length || watchingSeries.length)}
       <h2 class="mb-4">Continue watching</h2>
       <div class="watching">
         {#each watching as item (item.entry.id)}
@@ -525,6 +605,25 @@
             </button>
           {/if}
         {/each}
+        {#each watchingSeries as { root, next } (root.id)}
+          <div class="row">
+            <button class="grow min-w-0" onclick={() => openSeriesGroup(root)}>
+              {@render poster(root)}
+              <div class="min-w-0 grow">
+                <h3>{root.title}</h3>
+                <p>Next: {partLabel(next)} · {next.title}</p>
+              </div>
+            </button>
+            <button
+              class="secondary"
+              disabled={library.pending}
+              aria-busy={library.pending}
+              onclick={() => act(library.setEpisodeWatched(next.id, true))}
+            >
+              Mark watched
+            </button>
+          </div>
+        {/each}
       </div>
     {/if}
     <div class="toolbar">
@@ -538,7 +637,7 @@
       </label>
       <button
         class="secondary"
-        class:selected={filters || status || priority || tag}
+        class:selected={filters || status || format || priority || tag}
         onclick={() => (filters = !filters)}
       >
         <SlidersHorizontal size={16} />Filters
@@ -556,6 +655,11 @@
     </div>
     {#if filters}
       <div class="toolbar">
+        <select bind:value={format} aria-label="Filter by format">
+          <option value="">All</option>
+          <option value="movie">Movies</option>
+          <option value="tv">TV</option>
+        </select>
         <select bind:value={status} aria-label="Filter by status">
           <option value=""> All statuses </option>{#if hasNonMovies}<option value="caught-up">
               Caught up
@@ -593,7 +697,7 @@
         <p>{hasNonMovies ? 'No matching entries.' : 'No matching movies.'}</p>
       {:else if tab === 'Library'}
         {#each groups as { root, items } (root.id)}
-          {#if filtering && items.some(({ entry }) => entry.format !== root.format && (entry.format === 'season' || entry.format === 'episode'))}
+          {#if filtering && (status !== 'caught-up' || term || priority || tag) && items.some(({ entry }) => entry.format !== root.format && (entry.format === 'season' || entry.format === 'episode'))}
             <div class="group">
               <h2 class="group-title">{root.title}</h2>
               {#each items as item (item.entry.id)}
@@ -647,7 +751,14 @@
         {/each}
       {:else}
         {#each filtered as item (item.entry.id)}
-          {@render itemCard(item)}
+          {#if partContext(item.entry)}
+            <button class:row={!grid} class:card={grid} onclick={() => openEditor(item)}>
+              {@render poster(item.entry)}
+              {@render itemLabel(item, item.entry.title, partContext(item.entry))}
+            </button>
+          {:else}
+            {@render itemCard(item)}
+          {/if}
         {/each}
       {/if}
     </section>

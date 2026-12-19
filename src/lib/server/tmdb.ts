@@ -197,7 +197,7 @@ export const tvSeriesDetail = z
     overview: z.string().nullish(),
     poster_path: z.string().nullish(),
     status: z.string().nullish(),
-    seasons: z.array(rawSeason).default([])
+    seasons: z.array(rawSeason)
   })
   .transform((item): TmdbSeriesDetail => {
     const seen = new Set<number>();

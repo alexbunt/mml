@@ -1,9 +1,16 @@
-import { and, eq, gt } from 'drizzle-orm';
+import { and, eq, gt, inArray } from 'drizzle-orm';
 import { z } from 'zod';
-import { importTmdbTvSeason, importTmdbTvSeries, refreshTmdbMovieInDb } from './catalog';
+import { partId } from '../catalog';
+import { isReleased } from '../tv';
+import {
+  importTmdbTvSeason,
+  importTmdbTvSeries,
+  lockCatalogClaims,
+  refreshTmdbMovieInDb
+} from './catalog';
 import type { db } from './db';
 import { registerFetchHandler, type FetchHandler, type FetchHandlerResult } from './fetch-queue';
-import { fetchJobs } from './movie-schema';
+import { catalog, fetchJobs } from './movie-schema';
 import { film, tmdbSafe, tvSeasonDetail, tvSeriesDetail, type TmdbFetchResult } from './tmdb';
 
 export const TMDB_TV_REFRESH_KIND = 'tmdb.tv_refresh';
@@ -67,6 +74,15 @@ export async function refreshTmdbSeries(
 ): Promise<FetchHandlerResult> {
   const renew = renewRefreshLease({ database, job });
   try {
+    const [snapshot] = await database
+      .select({ revision: catalog.revision })
+      .from(catalog)
+      .where(eq(catalog.id, seriesId));
+    if (!snapshot) return { kind: 'retryable', message: 'Series not found.' };
+    const seasonSnapshots = await database
+      .select({ id: catalog.id, revision: catalog.revision })
+      .from(catalog)
+      .where(and(eq(catalog.parentId, seriesId), eq(catalog.format, 'season')));
     const detail = await fetcher(
       `tv/${tmdbSeriesId}`,
       tvSeriesDetail.refine((value) =>
@@ -81,6 +97,8 @@ export async function refreshTmdbSeries(
     );
     if (!detail.ok) return fetchFailure(detail);
     const seasons: z.infer<typeof tvSeasonDetail>[] = [];
+    const shortSeasons = new Set<number>();
+    let incomplete = false;
     for (const season of detail.data.seasons) {
       const result = await fetcher(
         `tv/${tmdbSeriesId}/season/${season.number}`,
@@ -97,12 +115,56 @@ export async function refreshTmdbSeries(
         { lane: 'background', endpoint: 'tv-season' }
       );
       if (!result.ok) return fetchFailure(result);
+      if (season.episodeCount !== undefined && result.data.episodes.length < season.episodeCount) {
+        shortSeasons.add(season.number);
+        if (season.number !== 0 && isReleased(season.airDate)) incomplete = true;
+      }
       seasons.push(result.data);
     }
     return await database.transaction(async (tx): Promise<FetchHandlerResult> => {
       if (!(await lockRefreshLease(tx, job)))
         return { kind: 'retryable', message: 'Refresh lease expired.' };
-      const series = await importTmdbTvSeries(tx, detail.data, new Date().toISOString(), false);
+      const ids = [seriesId];
+      const seasonIds: string[] = [];
+      for (const season of seasons) {
+        const seasonId = await partId(seriesId, 'season', season.seasonNumber);
+        seasonIds.push(seasonId);
+        ids.push(seasonId);
+        ids.push(
+          ...(await Promise.all(
+            season.episodes.map((episode) => partId(seasonId, 'episode', episode.number))
+          ))
+        );
+      }
+      await lockCatalogClaims(tx, ids, [
+        ...detail.data.series.references,
+        ...detail.data.seasons.flatMap((season) => season.references),
+        ...seasons.flatMap((season) => season.episodes.flatMap((episode) => episode.references))
+      ]);
+      const [current] = await tx
+        .select({ revision: catalog.revision })
+        .from(catalog)
+        .where(eq(catalog.id, seriesId));
+      if (!current || current.revision !== snapshot.revision)
+        return { kind: 'retryable', message: 'Series changed while loading.' };
+      if (seasonIds.length) {
+        const currentSeasons = await tx
+          .select({ id: catalog.id, revision: catalog.revision })
+          .from(catalog)
+          .where(inArray(catalog.id, seasonIds));
+        const revisions = new Map(seasonSnapshots.map((season) => [season.id, season.revision]));
+        const currentRevisions = new Map(
+          currentSeasons.map((season) => [season.id, season.revision])
+        );
+        if (seasonIds.some((id) => revisions.get(id) !== currentRevisions.get(id)))
+          return { kind: 'retryable', message: 'Season changed while loading.' };
+      }
+      const series = await importTmdbTvSeries(
+        tx,
+        detail.data,
+        incomplete ? undefined : new Date().toISOString(),
+        false
+      );
       if ('status' in series || series.entry.id !== seriesId)
         throw new Error('TMDB series identity conflict.');
       for (const season of seasons) {
@@ -112,8 +174,16 @@ export async function refreshTmdbSeries(
         if (!savedSeason) throw new Error('TMDB season identity conflict.');
         const saved = await importTmdbTvSeason(tx, savedSeason.id, season.episodes);
         if ('status' in saved) throw new Error(saved.message);
+        if (shortSeasons.has(season.seasonNumber)) {
+          await tx
+            .update(catalog)
+            .set({ metadata: { ...saved.season.metadata, loadedEpisodeNumbers: undefined } })
+            .where(eq(catalog.id, savedSeason.id));
+        }
       }
-      return { kind: 'ok' };
+      return incomplete
+        ? { kind: 'retryable', message: 'TMDB season inventory is incomplete.' }
+        : { kind: 'ok' };
     });
   } finally {
     clearInterval(renew);

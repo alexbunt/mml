@@ -99,6 +99,13 @@ test('multiSearch keeps movies and TV series while ignoring people and other med
   });
 });
 
+test('tvSeriesDetail requires an explicit season inventory', () => {
+  const series = { id: 95396, name: 'Severance' };
+
+  expect(tvSeriesDetail.safeParse(series).success).toBe(false);
+  expect(tvSeriesDetail.parse({ ...series, seasons: [] }).seasons).toEqual([]);
+});
+
 test('tvSeriesDetail parses series status and includes Season 0 Specials', () => {
   const detail = tvSeriesDetail.parse({
     id: 95396,

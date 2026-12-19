@@ -62,6 +62,7 @@ function makeLibrary(
       metadata: { seriesStatus: 'ongoing' }
     },
     seasons: [],
+    episodes: [],
     library: null
   });
   const items = overrides.items ?? [];
@@ -471,6 +472,59 @@ describe('Editor.svelte', () => {
       { started: '2026-01-01', finished: '2026-01-02' },
       { started: today(), finished: null }
     ]);
+  });
+
+  it('browses catalog-only series and acts on episodes without adding the series', async () => {
+    const series: Extract<CatalogEntry, { format: 'series' }> = {
+      ...makeEntry({ title: 'Example Show', references: [] }),
+      format: 'series',
+      metadata: { seriesStatus: 'ongoing' }
+    };
+    const season: Extract<CatalogEntry, { format: 'season' }> = {
+      ...series,
+      id: await partId(series.id, 'season', 1),
+      format: 'season',
+      title: 'Season 1',
+      metadata: { parentId: series.id, number: 1 }
+    };
+    const episode: Extract<CatalogEntry, { format: 'episode' }> = {
+      ...season,
+      id: await partId(season.id, 'episode', 1),
+      format: 'episode',
+      title: 'Pilot',
+      metadata: { parentId: season.id, number: 1 }
+    };
+    const { library, add, saveEntryTracking, setEpisodeWatched } = makeLibrary({
+      catalog: [series, season, episode]
+    });
+    render(Editor, { library, initial: null, close: vi.fn() });
+
+    await fireEvent.input(screen.getByLabelText('Search movies and TV'), {
+      target: { value: 'Example Show' }
+    });
+    expect(screen.getByRole('button', { name: /Example Show.*Add to library/ })).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Browse seasons for Example Show' }));
+    await fireEvent.click(screen.getByRole('button', { name: /^Season 1/ }));
+    expect(screen.getByText('E1: Pilot')).toBeTruthy();
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Mark Pilot watched' }));
+    expect(setEpisodeWatched).toHaveBeenCalledExactlyOnceWith(episode.id, true);
+    expect(add).not.toHaveBeenCalled();
+    expect(saveEntryTracking).not.toHaveBeenCalled();
+  });
+
+  it('adds a catalog-only series explicitly from search', async () => {
+    const series: Extract<CatalogEntry, { format: 'series' }> = {
+      ...makeEntry({ title: 'Example Show', references: [] }),
+      format: 'series',
+      metadata: { seriesStatus: 'ongoing' }
+    };
+    const { library, add } = makeLibrary({ catalog: [series] });
+    render(Editor, { library, initial: null, close: vi.fn() });
+    await fireEvent.input(screen.getByLabelText('Search movies and TV'), {
+      target: { value: 'Example Show' }
+    });
+    await fireEvent.click(screen.getByRole('button', { name: /Example Show.*Add to library/ }));
+    expect(add).toHaveBeenCalledExactlyOnceWith(series, true);
   });
 
   it('adds matching catalog entries without duplicate membership', async () => {
