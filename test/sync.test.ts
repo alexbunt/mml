@@ -195,7 +195,8 @@ async function save(account: Account, entry: CatalogEntry, track = false) {
 test.skipIf(!integration)(
   'private Notes are independent of Tracking, isolated, replay-safe, retained and cascaded',
   async () => {
-    const [alice, bob] = await Promise.all([registerUser(), registerUser()]);
+    const alice = await registerUser();
+    const bob = await registerUser();
     const { entry: movie } = await save(alice, entry('Private notes', 2026));
     const empty = { entryId: movie.id, notes: '', version: 0 };
     const first = { ...empty, notes: 'Alice private notes' };

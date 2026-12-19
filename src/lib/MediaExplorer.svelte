@@ -174,7 +174,7 @@
     const focusedIndex = currentRows.findIndex((row) => row.id === focusedResult);
     const count = Math.ceil(currentRows.length / columns);
     const cards = isGrid;
-    viewportWidth;
+    void viewportWidth;
     const version = ++measurementVersion;
     untrack(() => {
       $virtualizer.setOptions({
@@ -815,11 +815,11 @@
       {/each}
     </section>
   {:else}
-    <!-- svelte-ignore a11y_no_redundant_roles: Safari needs explicit roles when table display is changed. -->
+    <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
     <table role="table" aria-rowcount={rows.length + 1}>
-      <!-- svelte-ignore a11y_no_redundant_roles: Safari needs explicit roles when table display is changed. -->
+      <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
       <thead role="rowgroup">
-        <!-- svelte-ignore a11y_no_redundant_roles: Safari needs explicit roles when table display is changed. -->
+        <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
         <tr role="row" aria-rowindex="1">
           <th role="columnheader" scope="col">Title</th><th role="columnheader" scope="col">
             Status
@@ -828,7 +828,7 @@
           </th>
         </tr>
       </thead>
-      <!-- svelte-ignore a11y_no_redundant_roles: Safari needs explicit roles when table display is changed. -->
+      <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
       <tbody role="rowgroup" class="virtual-space" style:height="{$virtualizer.getTotalSize()}px">
         {#each $virtualizer.getVirtualItems() as virtualRow (virtualRow.key)}
           {@const row = rows[virtualRow.index]}
@@ -837,7 +837,7 @@
               row.original.favourite || row.original.expanded
                 ? row.original.items[0]
                 : trackedRoot(row.original)}
-            <!-- svelte-ignore a11y_no_redundant_roles: Safari needs explicit roles when table display is changed. -->
+            <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
             <tr
               class="virtual-row table-row"
               role="row"
