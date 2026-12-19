@@ -6,7 +6,8 @@ import {
   sortReferences,
   type CatalogEntry
 } from './catalog';
-import { explorerInstanceSchema, type ExplorerInstance } from './explorer';
+import { z } from 'zod';
+import { cloneExplorerConfig, explorerInstanceSchema, type ExplorerInstance } from './explorer';
 import { ExplorerController } from './explorer-store.svelte';
 import {
   changeStatus,
@@ -37,6 +38,19 @@ import {
 export type Row = { entryId: string; tracking: Tracking };
 export type PendingRow = Row & { entry: CatalogEntry };
 
+const explorerLayoutSchema = z.object({
+  revision: z.number().int().nonnegative(),
+  explorers: z.array(explorerInstanceSchema)
+});
+type ExplorerLayout = z.infer<typeof explorerLayoutSchema>;
+type LayoutAction =
+  | { kind: 'add'; id: string; name: string }
+  | { kind: 'duplicate'; id: string; sourceId: string; sourceVersion: number; name: string; working: ExplorerInstance['working'] }
+  | { kind: 'rename'; id: string; name: string }
+  | { kind: 'collapse'; id: string; collapsed: boolean }
+  | { kind: 'remove'; id: string }
+  | { kind: 'reorder'; ids: string[] };
+
 class RequestError extends Error {
   constructor(
     message: string,
@@ -56,6 +70,11 @@ export class Library {
   private seasonLoads = new Map<string, Promise<EpisodeEntry[]>>();
   private catalogRefreshes = new Map<string, Promise<void>>();
   private explorerMap = new Map<string, ExplorerController>();
+  private layoutRevision = -1;
+  private failedLayout?: { key: string; body: LayoutAction & { revision: number } };
+  layoutPending = $state(false);
+  layoutError = $state('');
+  layoutRetryable = $state(false);
   rows = $state.raw<Row[]>([]);
   catalog = $state.raw<CatalogEntry[]>([]);
   explorers = $state.raw<ExplorerController[]>([]);
@@ -152,6 +171,80 @@ export class Library {
     for (const controller of this.explorerMap.values()) controller.destroy();
     this.explorerMap.clear();
     this.explorers = [];
+    this.layoutRevision = -1;
+    this.failedLayout = undefined;
+    this.layoutPending = false;
+    this.layoutRetryable = false;
+    this.layoutError = '';
+  }
+
+  private applyLayout(layout: ExplorerLayout) {
+    if (layout.revision < this.layoutRevision) return;
+    this.layoutRevision = layout.revision;
+    this.reconcileExplorers(layout.explorers);
+  }
+
+  async changeExplorerLayout(action: LayoutAction): Promise<void> {
+    if (!this.active || this.layoutPending || this.failedLayout || this.layoutRevision < 0) return;
+    await this.sendExplorerLayout({ key: crypto.randomUUID(), body: { ...action, revision: this.layoutRevision } });
+  }
+
+  addExplorer() {
+    return this.changeExplorerLayout({ kind: 'add', id: crypto.randomUUID(), name: 'Explorer' });
+  }
+
+  duplicateExplorer(source: ExplorerController) {
+    if (source.pending) return Promise.resolve();
+    return this.changeExplorerLayout({
+      kind: 'duplicate',
+      id: crypto.randomUUID(),
+      sourceId: source.id,
+      sourceVersion: source.version,
+      name: `${source.name} copy`.slice(0, 120),
+      working: cloneExplorerConfig(source.working)
+    });
+  }
+
+  retryExplorerLayout() {
+    if (!this.failedLayout || this.layoutPending) return Promise.resolve();
+    return this.sendExplorerLayout(this.failedLayout);
+  }
+
+  private async sendExplorerLayout(operation: { key: string; body: LayoutAction & { revision: number } }) {
+    const generation = this.generation;
+    this.layoutPending = true;
+    this.layoutError = '';
+    try {
+      const res = await this.request('explorers/layout', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': operation.key },
+        body: JSON.stringify(operation.body)
+      });
+      const data = await res.json().catch(() => null);
+      if (!this.active || generation !== this.generation) return;
+      const layout = explorerLayoutSchema.safeParse(data);
+      if (res.status === 409 && layout.success) {
+        this.applyLayout(layout.data);
+        this.failedLayout = undefined;
+        this.layoutRetryable = false;
+        this.layoutError = 'Explorers changed elsewhere. Review the latest layout and try again.';
+      } else if (!res.ok) {
+        this.failedLayout = res.status >= 500 ? operation : undefined;
+        this.layoutRetryable = !!this.failedLayout;
+        this.layoutError = data?.message || 'Could not change Explorers.';
+      } else {
+        this.applyLayout(explorerLayoutSchema.parse(data));
+        this.failedLayout = undefined;
+        this.layoutRetryable = false;
+      }
+    } catch (error) {
+      if (!this.active || generation !== this.generation) return;
+      this.failedLayout = operation;
+      this.layoutRetryable = true;
+      this.layoutError = error instanceof Error ? error.message : 'Could not change Explorers.';
+    } finally {
+      if (this.active && generation === this.generation) this.layoutPending = false;
+    }
   }
 
   private reconcileExplorers(items: ExplorerInstance[]) {
@@ -213,13 +306,13 @@ export class Library {
         this.request('catalog'),
         this.request('tracking'),
         this.request('ownership'),
-        this.request('explorers')
+        this.request('explorers/layout')
       ]);
       const [catalog, tracking, owned, explorers] = await Promise.all([
         this.response<CatalogEntry[]>(catalogRes, 'Could not load catalog.'),
         this.response<LibraryEntry[]>(trackingRes, 'Could not load library.'),
         this.response<string[]>(ownershipRes, 'Could not load ownership.'),
-        this.response<ExplorerInstance[]>(explorersRes, 'Could not load explorer views.')
+        this.response<ExplorerLayout>(explorersRes, 'Could not load explorer views.')
       ]);
       if (!this.active || generation !== this.generation || read !== this.readGeneration) return;
       const entries = new Map(catalog.map((entry) => [entry.id, entry]));
@@ -227,7 +320,7 @@ export class Library {
       this.catalog = [...entries.values()];
       this.rows = tracking.map(({ entry, tracking }) => ({ entryId: entry.id, tracking }));
       this.ownedEditionIds = new Set(owned);
-      this.reconcileExplorers(explorers);
+      if (!this.layoutPending && !this.failedLayout) this.applyLayout(explorerLayoutSchema.parse(explorers));
       this.stale = false;
       if (!this.retryableWrite) this.warning = '';
       if (revalidate) {

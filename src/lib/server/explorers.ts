@@ -7,7 +7,7 @@ import {
   type ExplorerInstance
 } from '../explorer';
 import { db } from './db';
-import { mediaExplorers } from './movie-schema';
+import { explorerLayouts, mediaExplorers } from './movie-schema';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -53,11 +53,12 @@ export async function readExplorer(
 }
 
 export async function ensureExplorers(tx: Tx, userId: string): Promise<ExplorerInstance[]> {
+  await lockExplorersOwner(tx, userId);
+  const [layout] = await tx.select().from(explorerLayouts).where(eq(explorerLayouts.userId, userId));
+  if (layout) return selectExplorers(tx, userId);
+  await tx.insert(explorerLayouts).values({ userId });
   const existing = await selectExplorers(tx, userId);
   if (existing.length > 0) return existing;
-  await lockExplorersOwner(tx, userId);
-  const rechecked = await selectExplorers(tx, userId);
-  if (rechecked.length > 0) return rechecked;
   const config = defaultExplorerConfig();
   const initial: ExplorerInstance = {
     id: crypto.randomUUID(),

@@ -89,10 +89,26 @@ describe('Dashboard.svelte', () => {
     const userId = `dash-${crypto.randomUUID()}`;
     const session = makeSession(userId);
     const byId = new Map(items.map((item) => [item.entry.id, item]));
+    let explorer: ExplorerInstance = {
+      id: crypto.randomUUID(), name: 'Library', position: 1024, collapsed: false,
+      working: defaultExplorerConfig(), saved: defaultExplorerConfig(), version: 1,
+      updatedAt: '2026-12-19T00:00:00.000Z'
+    };
     fetchSpy.mockImplementation(async (input, init) => {
       const path = String(input);
       const custom = extra?.(path, init);
       if (custom) return custom;
+      if (path === '/api/explorers/layout') return Response.json({ revision: 1, explorers: [explorer] });
+      if (path === '/api/explorers' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body));
+        explorer = {
+          ...explorer,
+          working: body.kind === 'restore' ? explorer.saved : body.working,
+          saved: body.kind === 'save' ? body.working : explorer.saved,
+          version: explorer.version + 1
+        };
+        return Response.json(explorer);
+      }
       if (path === '/api/tracking' && init?.method === 'PUT') {
         const body = JSON.parse(String(init.body)) as Tracking;
         const entry = byId.get(body.entryId)!.entry;
@@ -432,7 +448,7 @@ describe('Dashboard.svelte', () => {
       target: { value: 'movie' }
     });
     expect(getCardTitles(container)).toEqual(['Pilot movie']);
-    expect(fetchSpy.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
+    expect(fetchSpy.mock.calls.some(([path, init]) => path !== '/api/explorers' && init?.method === 'PUT')).toBe(false);
   });
 
   it('shows filtered TV parts as independent table rows with their own tracking and actions', async () => {
@@ -498,7 +514,7 @@ describe('Dashboard.svelte', () => {
       '2'
     );
     expect(
-      fetchSpy.mock.calls.some(([, init]) => init?.method === 'PUT' || init?.method === 'POST')
+      fetchSpy.mock.calls.some(([path, init]) => path !== '/api/explorers' && (init?.method === 'PUT' || init?.method === 'POST'))
     ).toBe(false);
   });
 
@@ -531,7 +547,7 @@ describe('Dashboard.svelte', () => {
       target: { value: 'low' }
     });
     expect(screen.getByText('No matching entries.')).toBeTruthy();
-    expect(fetchSpy.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
+    expect(fetchSpy.mock.calls.some(([path, init]) => path !== '/api/explorers' && init?.method === 'PUT')).toBe(false);
   });
 
   it('counts grouped titles in Library and expanded or flat items when parts are shown', async () => {
@@ -1004,6 +1020,7 @@ describe('Dashboard.svelte', () => {
     }> = [];
     const userId = `queue-${crypto.randomUUID()}`;
     const session = makeSession(userId);
+    const explorerId = crypto.randomUUID();
 
     fetchSpy.mockImplementation(async (input, init) => {
       if (String(input) === '/api/tracking' && init?.method === 'POST') {
@@ -1015,6 +1032,16 @@ describe('Dashboard.svelte', () => {
         };
         serverItems.set(saved.entry.id, saved);
         return Response.json([saved]);
+      }
+      if (String(input) === '/api/explorers/layout') {
+        return Response.json({
+          revision: 1,
+          explorers: [{
+            id: explorerId, name: 'Library', position: 1024, collapsed: false,
+            working: defaultExplorerConfig(), saved: defaultExplorerConfig(), version: 1,
+            updatedAt: '2026-12-19T00:00:00.000Z'
+          }]
+        });
       }
       if (String(input) === '/api/tracking') return Response.json([...serverItems.values()]);
       if (String(input) === '/api/catalog')
@@ -1200,7 +1227,7 @@ describe('Dashboard.svelte', () => {
         target: { value: 'caught-up' }
       });
       expect(screen.getByRole('button', { name: /Rollup series.*Caught up/ })).toBeTruthy();
-      expect(fetchSpy.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
+      expect(fetchSpy.mock.calls.some(([path, init]) => path !== '/api/explorers' && init?.method === 'PUT')).toBe(false);
     }
   );
 
@@ -1650,8 +1677,8 @@ describe('Dashboard.svelte', () => {
     const restoreResponse = Promise.withResolvers<Response>();
 
     renderDashboard(items, undefined, undefined, (path, init) => {
-      if (path === '/api/explorers' && (!init?.method || init.method === 'GET')) {
-        return Response.json([serverExplorer]);
+      if (path === '/api/explorers/layout' && (!init?.method || init.method === 'GET')) {
+        return Response.json({ revision: 1, explorers: [serverExplorer] });
       }
       if (path === '/api/explorers' && init?.method === 'PUT') {
         if (failNextSave) {

@@ -83,6 +83,7 @@ describe('Movie refresh', () => {
       const current = { ...movie, title: updated ? 'Updated movie' : movie.title };
       if (path === '/api/catalog') return Response.json([current]);
       if (path === '/api/tracking') return Response.json([{ ...tracked, entry: current }]);
+      if (path === '/api/explorers/layout') return Response.json({ revision: 1, explorers: [] });
       return Response.json([]);
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -200,6 +201,7 @@ describe('TV refresh', () => {
         return Response.json([
           { ...tracked, entry: { ...series, title: updated ? 'Updated series' : series.title } }
         ]);
+      if (path === '/api/explorers/layout') return Response.json({ revision: 1, explorers: [] });
       return Response.json([]);
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -358,6 +360,7 @@ describe('Library confirmed state', () => {
           }
           if (path === '/api/catalog') return Response.json([entry]);
           if (path === '/api/ownership') return Response.json([]);
+          if (path === '/api/explorers/layout') return Response.json({ revision: 1, explorers: [] });
           if (path === '/api/tracking' && init?.method === 'PUT') {
             const next = JSON.parse(String(init.body));
             if (next.version !== retained.version)
@@ -421,6 +424,7 @@ describe('Library confirmed state', () => {
         if (unavailable) throw new TypeError('Network unavailable');
         if (String(input) === '/api/catalog') return Response.json([entry]);
         if (String(input) === '/api/tracking') return Response.json([{ entry, tracking }]);
+        if (String(input) === '/api/explorers/layout') return Response.json({ revision: 1, explorers: [] });
         return Response.json([]);
       })
     );
@@ -469,6 +473,99 @@ describe('Library confirmed state', () => {
     expect(firstHeaders.get('Idempotency-Key')).toBeTruthy();
     expect(retryHeaders.get('Idempotency-Key')).toBe(firstHeaders.get('Idempotency-Key'));
     expect(requests[1]?.body).toBe(requests[0]?.body);
+  });
+});
+
+describe('Explorer layout refresh', () => {
+  it('ignores a stale layout read after a rename and ignores responses after account teardown', async () => {
+    const config = defaultExplorerConfig();
+    const source: ExplorerInstance = {
+      id: crypto.randomUUID(), name: 'Library', position: 1024, collapsed: false,
+      working: config, saved: config, version: 1, updatedAt: '2026-12-19T00:00:00.000Z'
+    };
+    const stale = Promise.withResolvers<Response>();
+    const pending = Promise.withResolvers<Response>();
+    let reads = 0;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path === '/api/explorers/layout' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body));
+        if (body.name === 'Late') return pending.promise;
+        return Response.json({ revision: 2, explorers: [{ ...source, name: 'Renamed' }] });
+      }
+      if (path === '/api/explorers/layout') {
+        reads++;
+        return reads === 2 ? stale.promise : Response.json({ revision: 1, explorers: [source] });
+      }
+      return Response.json([]);
+    }));
+    const library = new Library('user-a');
+    const stop = library.start();
+    await vi.waitFor(() => expect(library.explorers).toHaveLength(1));
+    const refresh = library.refresh(false);
+    await library.changeExplorerLayout({ kind: 'rename', id: source.id, name: 'Renamed' });
+    stale.resolve(Response.json({ revision: 1, explorers: [source] }));
+    await refresh;
+    expect(library.explorers[0].name).toBe('Renamed');
+
+    const late = library.changeExplorerLayout({ kind: 'rename', id: source.id, name: 'Late' });
+    stop();
+    pending.resolve(Response.json({ revision: 3, explorers: [{ ...source, name: 'Late' }] }));
+    await late;
+    expect(library.explorers).toEqual([]);
+  });
+});
+
+describe('Explorer layout', () => {
+  it('duplicates a local draft, preserves layout metadata across config responses, and retries a lost layout response', async () => {
+    vi.useFakeTimers();
+    const config = defaultExplorerConfig();
+    const source: ExplorerInstance = {
+      id: crypto.randomUUID(), name: 'Original', position: 1024, collapsed: false,
+      working: config, saved: { ...config, search: 'saved' }, version: 1,
+      updatedAt: '2026-12-19T00:00:00.000Z'
+    };
+    const requests: Array<{ key: string | null; body: Record<string, unknown> }> = [];
+    let layout = { revision: 1, explorers: [source] };
+    let lost = true;
+    const configResponse = Promise.withResolvers<Response>();
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path === '/api/explorers/layout' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body));
+        requests.push({ key: new Headers(init.headers).get('Idempotency-Key'), body });
+        if (lost) {
+          lost = false;
+          layout = { revision: 2, explorers: [source, {
+            ...source, id: body.id, name: body.name, working: body.working, position: 2048
+          }] };
+          throw new TypeError('Lost response');
+        }
+        return Response.json(layout);
+      }
+      if (path === '/api/explorers/layout') return Response.json(layout);
+      if (path === '/api/explorers' && init?.method === 'PUT') return configResponse.promise;
+      return Response.json([]);
+    }));
+    const library = new Library('user-a');
+    await library.refresh(false);
+    const original = library.explorers[0];
+    original.updateWorking({ search: 'draft' });
+    await library.duplicateExplorer(original);
+    expect(library.layoutRetryable).toBe(true);
+    expect(requests[0].body).toMatchObject({ sourceVersion: 1, working: { search: 'draft' } });
+    await library.retryExplorerLayout();
+    expect(requests[1]).toEqual(requests[0]);
+    expect(library.explorers[1].working.search).toBe('draft');
+    expect(library.explorers[1].confirmedSaved.search).toBe('saved');
+
+    await vi.advanceTimersByTimeAsync(250);
+    original.applyRefresh({ ...source, name: 'Renamed', collapsed: true });
+    configResponse.resolve(Response.json({ ...source, version: 2, working: { ...config, search: 'draft' } }));
+    await vi.waitFor(() => expect(original.pending).toBe(false));
+    expect(original.name).toBe('Renamed');
+    expect(original.collapsed).toBe(true);
+    original.destroy();
   });
 });
 

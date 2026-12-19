@@ -35,6 +35,7 @@
   import Editor from './Editor.svelte';
   import MediaExplorer from './MediaExplorer.svelte';
   import { prepareExplorer, type ExplorerSort } from './explorer';
+  import type { ExplorerController } from './explorer-store.svelte';
   import {
     changeStatus,
     priorities,
@@ -67,6 +68,21 @@
   let signingOut = $state(false);
   let linkingProvider = $state('');
   let moving = $state.raw<{ id: string; step: -1 | 1 }>();
+  let renaming = $state<string>();
+  let explorerName = $state('');
+  function moveExplorer(index: number, step: -1 | 1) {
+    const ids = library.explorers.map((item) => item.id);
+    const target = index + step;
+    if (target < 0 || target >= ids.length) return;
+    [ids[index], ids[target]] = [ids[target], ids[index]];
+    void library.changeExplorerLayout({ kind: 'reorder', ids });
+  }
+  async function renameExplorer(id: string) {
+    const name = explorerName.trim();
+    if (!name) return;
+    await library.changeExplorerLayout({ kind: 'rename', id, name });
+    if (!library.layoutError) renaming = undefined;
+  }
   const explorer = $derived(prepareExplorer({ catalog: library.catalog, items: library.items }));
   const rollups = $derived(explorer.rollups);
   const seriesWithNonTvParts = $derived(explorer.nonTvSeries);
@@ -400,16 +416,6 @@
     </p>
   {:else if library.stale && !library.items.length && !library.catalog.length}
     <p>Could not load library. Retry when the instance is available.</p>
-  {:else if tab === 'Library' && !library.items.length}
-    <section class="empty">
-      <h2>Start your library</h2>
-      <p>
-        Save movies and TV for later, pick what to watch next and keep a record of every viewing.
-      </p>
-      <button class="primary" onclick={() => openEditor(null)}>
-        <Plus size={18} />Add your first entry
-      </button>
-    </section>
   {:else if tab === 'History'}
     {#each views as view, i (`${view.item.entry.id}-${i}`)}
       {#if isEditableEntry(view.item.entry)}
@@ -465,6 +471,15 @@
       </div>
     {:else}<p>Set a movie’s status to Queued to plan what to watch next.</p>{/each}
   {:else}
+    {#if tab === 'Library' && !library.items.length}
+      <section class="empty">
+        <h2>Start your library</h2>
+        <p>Save movies and TV for later, pick what to watch next and keep a record of every viewing.</p>
+        <button class="primary" onclick={() => openEditor(null)}>
+          <Plus size={18} />Add your first entry
+        </button>
+      </section>
+    {/if}
     {#if tab === 'Library' && (watching.length || watchingSeries.length)}
       <h2 class="mb-4">Continue watching</h2>
       <div class="watching">
@@ -507,10 +522,10 @@
         {/each}
       </div>
     {/if}
-    {#key tab}
+    {#snippet explorerView(controller?: ExplorerController)}
       <MediaExplorer
         context={explorer}
-        controller={tab === 'Library' ? library.explorers[0] : undefined}
+        {controller}
         favourites={tab === 'Favourites'}
         pending={library.pending}
         bind:sort
@@ -525,7 +540,64 @@
         draftFor={(entry) => library.draftFor(entry)}
         {completeSeries}
       />
-    {/key}
+    {/snippet}
+    {#if tab === 'Library'}
+      {#if library.layoutPending}<p role="status">Saving Explorers…</p>{/if}
+      {#if library.layoutError}
+        <p role="alert">
+          {library.layoutError}
+          {#if library.layoutRetryable}
+            <button class="secondary" disabled={library.layoutPending} onclick={() => void library.retryExplorerLayout()}>
+              Retry Explorers
+            </button>
+          {/if}
+        </p>
+      {/if}
+      {#each library.explorers as controller, index (controller.id)}
+        <section aria-label={controller.name} class="mb-6">
+          <div class="between mb-4">
+            <strong>{controller.name}</strong>
+            <div class="flex flex-wrap gap-2">
+              <button class="secondary" disabled={library.layoutPending || library.layoutRetryable}
+                aria-label={`${controller.collapsed ? 'Expand' : 'Collapse'} ${controller.name}`}
+                aria-expanded={!controller.collapsed}
+                onclick={() => void library.changeExplorerLayout({ kind: 'collapse', id: controller.id, collapsed: !controller.collapsed })}>
+                {controller.collapsed ? 'Expand' : 'Collapse'}
+              </button>
+              <button class="secondary" disabled={library.layoutPending || library.layoutRetryable}
+                aria-label={`Rename ${controller.name}`}
+                onclick={() => { renaming = controller.id; explorerName = controller.name; }}>Rename</button>
+              <button class="secondary" disabled={library.layoutPending || library.layoutRetryable || controller.pending}
+                aria-label={`Duplicate ${controller.name}`}
+                onclick={() => void library.duplicateExplorer(controller)}>Duplicate</button>
+              <button class="secondary" disabled={library.layoutPending || library.layoutRetryable || index === 0}
+                aria-label={`Move ${controller.name} up`} onclick={() => moveExplorer(index, -1)}>↑</button>
+              <button class="secondary" disabled={library.layoutPending || library.layoutRetryable || index === library.explorers.length - 1}
+                aria-label={`Move ${controller.name} down`} onclick={() => moveExplorer(index, 1)}>↓</button>
+              <button class="secondary" disabled={library.layoutPending || library.layoutRetryable}
+                aria-label={`Remove ${controller.name}`}
+                onclick={() => void library.changeExplorerLayout({ kind: 'remove', id: controller.id })}>Remove</button>
+            </div>
+          </div>
+          {#if renaming === controller.id}
+            <form class="flex gap-2 mb-4" onsubmit={(event) => { event.preventDefault(); void renameExplorer(controller.id); }}>
+              <label>Explorer name <input required maxlength="120" bind:value={explorerName} /></label>
+              <button class="secondary" disabled={library.layoutPending || library.layoutRetryable || !explorerName.trim()}>Rename</button>
+              <button type="button" class="secondary" onclick={() => renaming = undefined}>Cancel</button>
+            </form>
+          {/if}
+          <div hidden={controller.collapsed}>
+            {@render explorerView(controller)}
+          </div>
+        </section>
+      {/each}
+      <button class="secondary" disabled={library.loading || library.layoutPending || library.layoutRetryable}
+        onclick={() => void library.addExplorer()}><Plus size={16} />Add Explorer</button>
+    {:else}
+      {#key tab}
+        {@render explorerView()}
+      {/key}
+    {/if}
   {/if}
 </main>
 {#if editing !== undefined || editingUntracked !== null}<Editor
