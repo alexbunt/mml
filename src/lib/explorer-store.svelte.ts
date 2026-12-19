@@ -72,17 +72,17 @@ export class ExplorerController {
 
   applyRefresh(remote: ExplorerInstance): void {
     if (!this.active) return;
-    if (remote.version < this.version) return;
-    if (this.pending) return;
-
     this.name = remote.name;
     this.position = remote.position;
     this.collapsed = remote.collapsed;
+    if (remote.version < this.version || this.pending) return;
+
+    const hasDraft = this.hasLocalDraft();
     this.updatedAt = remote.updatedAt;
     this.confirmedWorking = cloneExplorerConfig(remote.working);
     this.confirmedSaved = cloneExplorerConfig(remote.saved);
 
-    if (this.hasLocalDraft()) {
+    if (hasDraft) {
       if (this.conflict) this.version = remote.version;
       return;
     }
@@ -221,9 +221,6 @@ export class ExplorerController {
   }
 
   private applyServerSnapshot(remote: ExplorerInstance): void {
-    this.name = remote.name;
-    this.position = remote.position;
-    this.collapsed = remote.collapsed;
     this.confirmedWorking = cloneExplorerConfig(remote.working);
     this.confirmedSaved = cloneExplorerConfig(remote.saved);
     this.version = remote.version;

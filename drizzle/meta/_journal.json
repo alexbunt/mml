@@ -78,6 +78,13 @@
       "when": 1797710305667,
       "tag": "0010_media_explorers",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797721664600,
+      "tag": "0011_quiet_spectrum",
+      "breakpoints": true
     }
   ]
 }

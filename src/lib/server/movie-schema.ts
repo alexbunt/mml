@@ -179,6 +179,17 @@ export const mediaExplorers = pgTable(
   ]
 );
 
+export const explorerLayouts = pgTable('explorer_layouts', {
+  userId: text('user_id').primaryKey().references(() => user.id, { onDelete: 'cascade' }),
+  revision: integer().notNull().default(1)
+}, (table) => [check('explorer_layouts_revision_check', sql`${table.revision} >= 1`)]);
+
+export const explorerLayoutMutations = pgTable('explorer_layout_mutations', {
+  userId: text('user_id').notNull().references(() => user.id, { onDelete: 'cascade' }),
+  id: uuid().notNull(),
+  payload: text().notNull()
+}, (table) => [primaryKey({ columns: [table.userId, table.id] })]);
+
 export const explorerMutations = pgTable(
   'explorer_mutations',
   {

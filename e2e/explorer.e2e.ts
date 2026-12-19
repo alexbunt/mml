@@ -18,6 +18,76 @@ const titles = async (page: Page) => {
   return page.locator('main section h3').allTextContents();
 };
 
+test('arranges independent Explorers and recovers an empty stack after reload', async ({ page }) => {
+  const user = uniqueUser('explorer-stack');
+  await signUp(page, user);
+  await addManualMovie(page, { title: 'Arrival', year: 2016 });
+  await addManualMovie(page, { title: 'Dune', year: 2021 });
+
+  const original = page.getByRole('region', { name: 'Library', exact: true });
+  const originalSearch = original.getByLabel('Search library');
+  await originalSearch.fill('Arrival');
+  await expect(original.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+  await original.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(original.getByText('View saved')).toBeVisible();
+
+  await originalSearch.fill('Dune');
+  await original.getByRole('button', { name: 'Duplicate Library' }).click();
+  const copy = page.getByRole('region', { name: 'Library copy', exact: true });
+  await expect(copy.getByLabel('Search library')).toHaveValue('Dune');
+  await copy.getByRole('button', { name: 'Restore', exact: true }).click();
+  await expect(copy.getByLabel('Search library')).toHaveValue('Arrival');
+  await expect(originalSearch).toHaveValue('Dune');
+
+  await copy.getByRole('button', { name: 'Rename Library copy' }).click();
+  await copy.getByLabel('Explorer name').fill('Films');
+  await copy.getByRole('button', { name: 'Rename', exact: true }).click();
+  const films = page.getByRole('region', { name: 'Films', exact: true });
+  await films.getByRole('button', { name: 'Move Films up' }).click();
+  await films.getByRole('button', { name: 'Collapse Films' }).click();
+  await expect(films.getByLabel('Search library')).toBeHidden();
+  await page.reload();
+  await expect(page.getByRole('region', { name: 'Films', exact: true }).getByRole('button', { name: 'Expand Films' })).toBeVisible();
+  await expect(page.locator('main > section[aria-label]').first()).toHaveAttribute('aria-label', 'Films');
+  await page.getByRole('button', { name: 'Remove Films' }).click();
+  await page.getByRole('button', { name: 'Remove Library', exact: true }).click();
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Add Explorer' })).toBeVisible();
+  await page.getByRole('button', { name: 'Add Explorer' }).click();
+  await expect(page.getByRole('region', { name: 'Explorer', exact: true })).toBeVisible();
+  await expect(page.getByText('2 movies')).toBeVisible();
+});
+
+test('confirmed tracking changes update every Explorer without changing their searches', async ({ page }) => {
+  await signUp(page, uniqueUser('explorer-shared'));
+  await addManualMovie(page, { title: 'Dune', year: 2021, status: 'backlog' });
+
+  const backlog = page.getByRole('region', { name: 'Library', exact: true });
+  await page.getByRole('button', { name: 'Add Explorer' }).click();
+  const completed = page.getByRole('region', { name: 'Explorer', exact: true });
+  await backlog.getByLabel('Search library').fill('Dune');
+  await completed.getByLabel('Search library').fill('Du');
+  await backlog.getByRole('button', { name: 'Filters' }).click();
+  await backlog.getByLabel('Filter by status').selectOption('backlog');
+  await completed.getByRole('button', { name: 'Filters' }).click();
+  await completed.getByLabel('Filter by status').selectOption('completed');
+
+  const backlogMovie = backlog.locator('section.cards button.card', { hasText: 'Dune' });
+  const completedMovie = completed.locator('section.cards button.card', { hasText: 'Dune' });
+  await expect(backlogMovie).toBeVisible();
+  await expect(completedMovie).toHaveCount(0);
+  await backlogMovie.click();
+  const editor = page.getByRole('dialog', { name: 'Edit movie' });
+  await editor.getByLabel('Status').selectOption('completed');
+  await expect(editor.getByText('Changes saved')).toBeVisible();
+  await closeEditor(editor);
+
+  await expect(backlogMovie).toHaveCount(0);
+  await expect(completedMovie).toBeVisible();
+  await expect(backlog.getByLabel('Search library')).toHaveValue('Dune');
+  await expect(completed.getByLabel('Search library')).toHaveValue('Du');
+});
+
 test.describe('Media Explorer persistence, Save and Restore', () => {
   test('Save -> edit -> reload -> fresh device -> Restore without undoing media edits', async ({
     page,
@@ -217,7 +287,7 @@ test.describe('Media Explorer persistence, Save and Restore', () => {
       // 2. Focus refresh while local failed draft is active: refreshes media without erasing draft!
       await addManualMovie(other, { title: 'Dune: Part Two', year: 2024 });
       const focusRefresh = page.waitForResponse(
-        (res) => res.url().endsWith('/api/explorers') && res.request().method() === 'GET'
+        (res) => res.url().endsWith('/api/explorers/layout') && res.request().method() === 'GET'
       );
       await page.evaluate(() => window.dispatchEvent(new Event('focus')));
       await focusRefresh;
@@ -241,7 +311,7 @@ test.describe('Media Explorer persistence, Save and Restore', () => {
       const staleCaptured = Promise.withResolvers<void>();
       const staleDelivered = Promise.withResolvers<void>();
       let heldGet = false;
-      await page.route('**/api/explorers', async (route) => {
+      await page.route('**/api/explorers/layout', async (route) => {
         if (route.request().method() === 'GET' && !heldGet) {
           heldGet = true;
           const response = await route.fetch();
@@ -270,7 +340,7 @@ test.describe('Media Explorer persistence, Save and Restore', () => {
       // Release the stale GET response -> must be ignored!
       staleGate.resolve();
       await staleDelivered.promise;
-      await page.unroute('**/api/explorers');
+      await page.unroute('**/api/explorers/layout');
       await expect(searchInput).toHaveValue('Arrival');
       await expect.poll(() => titles(page)).toEqual(['Arrival']);
 

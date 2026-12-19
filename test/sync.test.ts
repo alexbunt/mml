@@ -6,7 +6,7 @@ import {
   type PartEntry,
   type ProviderReference
 } from '../src/lib/catalog';
-import { defaultExplorerConfig, type ExplorerInstance } from '../src/lib/explorer';
+import { defaultExplorerConfig, type ExplorerInstance, type ExplorerStack } from '../src/lib/explorer';
 import {
   attachVerifiedReferenceInDb,
   findCatalogClaims,
@@ -133,6 +133,23 @@ function putExplorer(account: Account, body: unknown, key: string = crypto.rando
       'Content-Type': 'application/json',
       'X-MML-User': account.id,
       'Idempotency-Key': key
+    },
+    body: JSON.stringify(body)
+  });
+}
+
+function getExplorerLayout(account: Account) {
+  return fetch(`${origin}/api/explorers/layout`, {
+    headers: { cookie: account.cookie, 'X-MML-User': account.id }
+  });
+}
+
+function putExplorerLayout(account: Account, body: unknown, key = crypto.randomUUID()) {
+  return fetch(`${origin}/api/explorers/layout`, {
+    method: 'PUT',
+    headers: {
+      cookie: account.cookie, origin, 'Content-Type': 'application/json',
+      'X-MML-User': account.id, 'Idempotency-Key': key
     },
     body: JSON.stringify(body)
   });
@@ -3027,6 +3044,98 @@ test.skipIf(!integration)(
     expect(
       await db.select().from(explorerMutations).where(eq(explorerMutations.userId, alice.id))
     ).toEqual([]);
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  'Explorer layout revisions preserve drafts, isolate accounts, and replay without undoing later changes',
+  async () => {
+    const [alice, bob] = await Promise.all([registerUser(), registerUser()]);
+    try {
+      let stack = await json<ExplorerStack>(await getExplorerLayout(alice));
+      const original = stack.explorers[0];
+      const other = await json<ExplorerStack>(await getExplorerLayout(bob));
+      const saved = { ...defaultExplorerConfig(), search: 'saved' };
+      const savedSource = await json<ExplorerInstance>(await putExplorer(alice, {
+        kind: 'save', id: original.id, version: original.version, working: saved
+      }));
+      const draft = { ...saved, search: 'unsaved draft' };
+      const copyId = crypto.randomUUID();
+      const duplicate = {
+        kind: 'duplicate', revision: stack.revision, id: copyId, sourceId: original.id,
+        sourceVersion: savedSource.version, name: 'Copy', working: draft
+      };
+      const duplicateKey = crypto.randomUUID();
+      stack = await json<ExplorerStack>(await putExplorerLayout(alice, duplicate, duplicateKey));
+      expect(stack.explorers[1].working).toEqual(draft);
+      expect(stack.explorers[1].saved).toEqual(saved);
+      const stale = await json<ExplorerStack>(await putExplorerLayout(alice, {
+        kind: 'rename', revision: duplicate.revision, id: original.id, name: 'Stale'
+      }), 409);
+      expect(stale).toEqual(stack);
+      expect((await putExplorerLayout(alice, { ...duplicate, name: 'Changed' }, duplicateKey)).status).toBe(409);
+      expect((await putExplorerLayout(bob, {
+        kind: 'remove', revision: other.revision, id: original.id
+      })).status).toBe(404);
+      expect((await putExplorerLayout(alice, {
+        ...duplicate, revision: stack.revision, id: crypto.randomUUID(), sourceVersion: 1
+      })).status).toBe(409);
+      expect((await putExplorerLayout(alice, {
+        kind: 'reorder', revision: stack.revision, ids: [original.id, original.id]
+      })).status).toBe(400);
+
+      stack = await json<ExplorerStack>(await putExplorerLayout(alice, {
+        kind: 'reorder', revision: stack.revision, ids: [copyId, original.id]
+      }));
+      expect(stack.explorers.map((item) => item.id)).toEqual([copyId, original.id]);
+      stack = await json<ExplorerStack>(await putExplorerLayout(alice, {
+        kind: 'collapse', revision: stack.revision, id: copyId, collapsed: true
+      }));
+      stack = await json<ExplorerStack>(await putExplorerLayout(alice, {
+        kind: 'rename', revision: stack.revision, id: copyId, name: 'Renamed'
+      }));
+      expect(stack.explorers[0].collapsed).toBe(true);
+      expect(stack.explorers[0].name).toBe('Renamed');
+      const restored = await json<ExplorerInstance>(await putExplorer(alice, {
+        kind: 'restore', id: copyId, version: stack.explorers[0].version
+      }));
+      expect(restored.working).toEqual(saved);
+      const unchanged = (await json<ExplorerInstance[]>(await getExplorers(alice)))[1];
+      expect(unchanged.working).toEqual(savedSource.working);
+      expect(unchanged.saved).toEqual(savedSource.saved);
+      expect(unchanged.version).toBe(savedSource.version);
+      stack = await json<ExplorerStack>(await putExplorerLayout(alice, {
+        kind: 'remove', revision: stack.revision, id: copyId
+      }));
+      expect(await json<ExplorerStack>(await putExplorerLayout(alice, duplicate, duplicateKey))).toEqual(stack);
+      stack = await json<ExplorerStack>(await putExplorerLayout(alice, {
+        kind: 'remove', revision: stack.revision, id: original.id
+      }));
+      expect(stack.explorers).toEqual([]);
+      expect(await json<ExplorerStack>(await getExplorerLayout(alice))).toEqual(stack);
+      expect(await json<ExplorerInstance[]>(await getExplorers(alice))).toEqual([]);
+      expect(await json<ExplorerStack>(await getExplorerLayout(bob))).toEqual(other);
+      const newId = crypto.randomUUID();
+      stack = await json<ExplorerStack>(await putExplorerLayout(alice, {
+        kind: 'add', revision: stack.revision, id: newId, name: 'New'
+      }));
+      expect(stack.explorers.map((item) => item.id)).toEqual([newId]);
+      const competing = await Promise.all([
+        putExplorerLayout(alice, { kind: 'rename', revision: stack.revision, id: newId, name: 'One' }),
+        putExplorerLayout(alice, { kind: 'rename', revision: stack.revision, id: newId, name: 'Two' })
+      ]);
+      expect(competing.map((response) => response.status).sort()).toEqual([200, 409]);
+      for (const account of [{ id: '', cookie: '' }, { id: bob.id, cookie: alice.cookie }]) {
+        expect((await getExplorerLayout(account)).status).toBe(401);
+        expect((await putExplorerLayout(account, {
+          kind: 'remove', revision: stack.revision, id: newId
+        })).status).toBe(401);
+      }
+    } finally {
+      await db.delete(user).where(eq(user.id, alice.id));
+      await db.delete(user).where(eq(user.id, bob.id));
+    }
   },
   20000
 );
