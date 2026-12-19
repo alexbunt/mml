@@ -91,10 +91,7 @@ export class ExplorerController {
     this.working = cloneExplorerConfig(remote.working);
   }
 
-  updateWorking(
-    patch: Partial<Omit<ExplorerConfig, 'version'>>,
-    options?: { immediate?: boolean }
-  ): void {
+  updateWorking(patch: Partial<ExplorerConfig>, options?: { immediate?: boolean }): void {
     if (!this.active) return;
     const next: ExplorerConfig = {
       ...this.working,
@@ -132,6 +129,13 @@ export class ExplorerController {
         priority: '',
         tag: ''
       },
+      { immediate: true }
+    );
+  }
+
+  resetDisplay(): void {
+    this.updateWorking(
+      { layout: 'cards', cardSettings: {}, tableSettings: {} },
       { immediate: true }
     );
   }

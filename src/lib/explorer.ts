@@ -26,7 +26,7 @@ export type ExplorerStatus = (typeof explorerStatusValues)[number];
 export const explorerPriorityValues = ['', 'urgent', 'high', 'normal', 'low'] as const;
 export type ExplorerPriority = (typeof explorerPriorityValues)[number];
 
-export const explorerLayoutValues = ['grid', 'list'] as const;
+export const explorerLayoutValues = ['cards', 'table'] as const;
 export type ExplorerLayout = (typeof explorerLayoutValues)[number];
 
 export const explorerConfigV1Schema = z.strictObject({
@@ -37,7 +37,9 @@ export const explorerConfigV1Schema = z.strictObject({
   priority: z.enum(explorerPriorityValues),
   tag: z.string().max(100),
   sort: z.enum(explorerSortValues),
-  layout: z.enum(explorerLayoutValues)
+  layout: z.enum(explorerLayoutValues),
+  cardSettings: z.strictObject({}),
+  tableSettings: z.strictObject({})
 });
 
 export const explorerConfigSchema = z.discriminatedUnion('version', [explorerConfigV1Schema]);
@@ -87,7 +89,9 @@ export function defaultExplorerConfig(): ExplorerConfig {
     priority: '',
     tag: '',
     sort: 'Recent',
-    layout: 'grid'
+    layout: 'cards',
+    cardSettings: {},
+    tableSettings: {}
   };
 }
 

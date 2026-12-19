@@ -154,7 +154,7 @@ describe('Dashboard.svelte', () => {
     }
   });
 
-  it('supports search, status/priority/tag filters, reset, sorting, and grid/list toggle', async () => {
+  it('supports search, status/priority/tag filters, reset, sorting, and cards/table display', async () => {
     const items = [
       makeLibraryEntry(
         { title: 'Zodiac', year: 2007 },
@@ -239,16 +239,20 @@ describe('Dashboard.svelte', () => {
     expect(screen.getByText('3 movies')).toBeTruthy();
     expect(screen.queryByLabelText('Filter by status')).toBeNull();
 
-    // Grid / List toggle.
-    const gridSection = container.querySelector('main section')!;
-    expect(gridSection.classList.contains('cards')).toBe(true);
-    await fireEvent.click(screen.getByRole('button', { name: 'Show list' }));
-    expect(gridSection.classList.contains('cards')).toBe(false);
-    expect(gridSection.querySelector('button.row')).toBeTruthy();
+    // Display layout switch preserves results and ordering.
+    expect(getCardTitles(container)).toEqual(['Alien', 'Blade Runner', 'Zodiac']);
+    await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
+    await fireEvent.click(screen.getByRole('radio', { name: 'Table' }));
+    const table = screen.getByRole('table');
+    expect(
+      within(table)
+        .getAllByRole('button', { name: /^Open / })
+        .map((button) => button.getAttribute('aria-label'))
+    ).toEqual(['Open Alien', 'Open Blade Runner', 'Open Zodiac']);
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Show grid' }));
-    expect(gridSection.classList.contains('cards')).toBe(true);
-    expect(gridSection.querySelector('button.card')).toBeTruthy();
+    await fireEvent.click(screen.getByRole('radio', { name: 'Cards' }));
+    expect(screen.queryByRole('table')).toBeNull();
+    expect(getCardTitles(container)).toEqual(['Alien', 'Blade Runner', 'Zodiac']);
   });
 
   it.each([false, true])(
@@ -309,16 +313,17 @@ describe('Dashboard.svelte', () => {
       expect(screen.queryByText(volume.title)).toBeNull();
       expect(within(gridGroup).queryByRole('button')).toBeNull();
 
-      await fireEvent.click(screen.getByRole('button', { name: 'Show list' }));
+      await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
+      await fireEvent.click(screen.getByRole('radio', { name: 'Table' }));
       await fireEvent.input(screen.getByRole('searchbox', { name: 'Search library' }), {
         target: { value: first.title }
       });
-      const listSummary = screen.getByText(series.title);
-      const listGroup = listSummary.closest('details')!;
-      if (!listGroup.open) await fireEvent.click(listSummary);
-      expect(within(listGroup).getByRole('heading', { name: first.title })).toBeTruthy();
+      const tableSummary = screen.getByText(series.title);
+      const tableGroup = tableSummary.closest('details')!;
+      if (!tableGroup.open) await fireEvent.click(tableSummary);
+      expect(within(tableGroup).getByRole('heading', { name: first.title })).toBeTruthy();
       expect(screen.queryByText(second.title)).toBeNull();
-      expect(within(listGroup).queryByRole('heading', { name: 'Series' })).toBeNull();
+      expect(within(tableGroup).queryByRole('heading', { name: 'Series' })).toBeNull();
       expect(screen.getByText('1 entry')).toBeTruthy();
 
       if (tracked) {
@@ -428,6 +433,73 @@ describe('Dashboard.svelte', () => {
     });
     expect(getCardTitles(container)).toEqual(['Pilot movie']);
     expect(fetchSpy.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
+  });
+
+  it('shows filtered TV parts as independent table rows with their own tracking and actions', async () => {
+    const { series, season, first, second } = await tvFixture();
+    const firstItem = trackEntry(first, 1024);
+    const secondItem = trackEntry(second, 2048);
+    firstItem.tracking.status = 'in-progress';
+    firstItem.tracking.progress = { format: 'episode', minutes: 12 };
+    firstItem.tracking.rating = 7;
+    firstItem.tracking.tags = ['selected'];
+    secondItem.tracking.status = 'completed';
+    secondItem.tracking.progress = { format: 'episode', minutes: 42 };
+    secondItem.tracking.rating = 9;
+    secondItem.tracking.tags = ['selected'];
+    renderDashboard([firstItem, secondItem], undefined, () => [series, season, first, second]);
+
+    const results = await screen.findByRole('region', { name: 'Results' });
+    await within(results).findByRole('heading', { name: series.title });
+    await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
+    await fireEvent.click(screen.getByRole('radio', { name: 'Table' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    await fireEvent.change(screen.getByLabelText('Filter by tag'), {
+      target: { value: 'selected' }
+    });
+
+    const table = screen.getByRole('table');
+    const firstRow = within(table).getByText(first.title).closest('tr')!;
+    const secondRow = within(table).getByText(second.title).closest('tr')!;
+    expect(firstRow).not.toBe(secondRow);
+    expect(table.getAttribute('aria-rowcount')).toBe('3');
+    expect(
+      within(table)
+        .getByRole('columnheader', { name: 'Title' })
+        .closest('tr')
+        ?.getAttribute('aria-rowindex')
+    ).toBe('1');
+    expect(
+      [firstRow.getAttribute('aria-rowindex'), secondRow.getAttribute('aria-rowindex')].sort()
+    ).toEqual(['2', '3']);
+    expect(within(firstRow).getByRole('cell', { name: 'In progress' })).toBeTruthy();
+    expect(within(firstRow).getByRole('cell', { name: '12 min' })).toBeTruthy();
+    expect(within(firstRow).getByRole('cell', { name: '7' })).toBeTruthy();
+    expect(within(secondRow).getByRole('cell', { name: 'Completed' })).toBeTruthy();
+    expect(within(secondRow).getByRole('cell', { name: '42 min' })).toBeTruthy();
+    expect(within(secondRow).getByRole('cell', { name: '9' })).toBeTruthy();
+
+    for (const [row, title, position] of [
+      [firstRow, first.title, 'S1E1'],
+      [secondRow, second.title, 'S1E2']
+    ] as const) {
+      await fireEvent.click(
+        within(row).getByRole('button', { name: `Open ${title} · ${series.title} · ${position}` })
+      );
+      const editor = within(screen.getByRole('dialog', { name: 'Edit episode' }));
+      expect(editor.getByRole('heading', { name: (name) => name.startsWith(title) })).toBeTruthy();
+      await fireEvent.click(editor.getByRole('button', { name: 'Close' }));
+    }
+    await fireEvent.input(screen.getByLabelText('Search library'), {
+      target: { value: first.title }
+    });
+    expect(table.getAttribute('aria-rowcount')).toBe('2');
+    expect(within(table).getByText(first.title).closest('tr')?.getAttribute('aria-rowindex')).toBe(
+      '2'
+    );
+    expect(
+      fetchSpy.mock.calls.some(([, init]) => init?.method === 'PUT' || init?.method === 'POST')
+    ).toBe(false);
   });
 
   it('composes caught-up with tracked child priority and tags without creating a parent', async () => {
@@ -1067,7 +1139,8 @@ describe('Dashboard.svelte', () => {
       expect(episodeEditor.getByRole('heading', { name: episode.title })).toBeTruthy();
       await fireEvent.click(episodeEditor.getByRole('button', { name: 'Close' }));
 
-      await fireEvent.click(screen.getByRole('button', { name: 'Show list' }));
+      await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
+      await fireEvent.click(screen.getByRole('radio', { name: 'Table' }));
       await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
       await fireEvent.input(screen.getByRole('searchbox', { name: 'Search library' }), {
         target: { value: '' }
@@ -1085,7 +1158,7 @@ describe('Dashboard.svelte', () => {
 
       await fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
       expect(screen.queryByRole('button', { name: /Season 2/ })).toBeNull();
-      await fireEvent.click(screen.getByRole('button', { name: /Severance.*TV/ }));
+      await fireEvent.click(screen.getByRole('button', { name: 'Open Severance' }));
       expect(await screen.findByRole('dialog', { name: 'Edit TV series' })).toBeTruthy();
     }
   );
@@ -1182,7 +1255,9 @@ describe('Dashboard.svelte', () => {
         target: { value: status }
       });
       expect(
-        screen.getByRole('button', { name: new RegExp(`Paused series.*${label}`) })
+        screen.getByRole('button', {
+          name: new RegExp(`Paused series.*${label}.*1 / 2 episodes watched`)
+        })
       ).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Mark watched' })).toBeNull();
     }
@@ -1572,6 +1647,7 @@ describe('Dashboard.svelte', () => {
       updatedAt: '2026-12-19T00:00:00.000Z'
     };
     let failNextSave = false;
+    const restoreResponse = Promise.withResolvers<Response>();
 
     renderDashboard(items, undefined, undefined, (path, init) => {
       if (path === '/api/explorers' && (!init?.method || init.method === 'GET')) {
@@ -1586,9 +1662,10 @@ describe('Dashboard.svelte', () => {
           kind: 'working' | 'save' | 'restore';
           working?: ExplorerInstance['working'];
         };
+        if (body.kind === 'restore') return restoreResponse.promise;
         serverExplorer = {
           ...serverExplorer,
-          working: body.kind === 'restore' ? { ...serverExplorer.saved } : body.working!,
+          working: body.working!,
           saved: body.kind === 'save' ? { ...body.working! } : serverExplorer.saved,
           version: serverExplorer.version + 1
         };
@@ -1604,9 +1681,10 @@ describe('Dashboard.svelte', () => {
     expect(screen.queryByText('Modified')).toBeNull();
 
     // Editing layout triggers immediate working autosave and shows Modified.
-    await fireEvent.click(screen.getByRole('button', { name: 'Show list' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
+    await fireEvent.click(screen.getByRole('radio', { name: 'Table' }));
     await vi.waitFor(() => {
-      expect(serverExplorer.working.layout).toBe('list');
+      expect(serverExplorer.working.layout).toBe('table');
       expect(restoreBtn.disabled).toBe(false);
     });
     expect(screen.getByText('Modified')).toBeTruthy();
@@ -1614,7 +1692,7 @@ describe('Dashboard.svelte', () => {
     // Save replaces the restore point and clears Modified.
     await fireEvent.click(saveBtn);
     await vi.waitFor(() => {
-      expect(serverExplorer.saved.layout).toBe('list');
+      expect(serverExplorer.saved.layout).toBe('table');
       expect(screen.queryByText('Modified')).toBeNull();
       expect(restoreBtn.disabled).toBe(true);
     });
@@ -1632,13 +1710,32 @@ describe('Dashboard.svelte', () => {
     });
     expect(screen.getByText('Modified')).toBeTruthy();
 
-    // Restore returns to saved sort ('Recent') and keeps saved layout ('list').
-    await fireEvent.click(restoreBtn);
-    await vi.waitFor(() => {
+    // Restore returns to saved sort ('Recent') and keeps saved layout ('table').
+    const resetBtn = screen.getByRole<HTMLButtonElement>('button', { name: 'Reset display' });
+    expect(resetBtn.disabled).toBe(false);
+    try {
+      await fireEvent.click(restoreBtn);
+      expect(resetBtn.disabled).toBe(true);
+      expect(serverExplorer.working.sort).toBe('Title');
+      expect((screen.getByLabelText('Sort by') as HTMLSelectElement).value).toBe('Title');
+      expect(screen.getByText('Modified')).toBeTruthy();
+
+      serverExplorer = {
+        ...serverExplorer,
+        working: { ...serverExplorer.saved },
+        version: serverExplorer.version + 1
+      };
+      restoreResponse.resolve(Response.json(serverExplorer));
+      await vi.waitFor(() => {
+        expect(screen.queryByText('Modified')).toBeNull();
+        expect(resetBtn.disabled).toBe(false);
+      });
       expect(serverExplorer.working.sort).toBe('Recent');
-      expect(screen.queryByText('Modified')).toBeNull();
-    });
-    expect((screen.getByLabelText('Sort by') as HTMLSelectElement).value).toBe('Recent');
+      expect(serverExplorer.working.layout).toBe('table');
+      expect((screen.getByLabelText('Sort by') as HTMLSelectElement).value).toBe('Recent');
+    } finally {
+      restoreResponse.resolve(Response.json(serverExplorer));
+    }
 
     // Favourites tab remains separate (no Save/Restore controls for Library Explorer).
     await fireEvent.click(

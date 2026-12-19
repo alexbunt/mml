@@ -6,12 +6,19 @@
     Star,
     Search,
     SlidersHorizontal,
-    List,
-    LayoutGrid,
     LoaderCircle,
     RotateCcw,
     Save
   } from '@lucide/svelte';
+  import { tick, untrack } from 'svelte';
+  import {
+    createTable,
+    functionalUpdate,
+    getCoreRowModel,
+    type ColumnDef,
+    type TableState
+  } from '@tanstack/table-core';
+  import { createVirtualizer, defaultRangeExtractor } from '@tanstack/svelte-virtual';
   import type { CatalogEntry } from './catalog';
   import type { SeriesEntry, EpisodeEntry } from './tv';
   import type { LibraryEntry } from './tracking';
@@ -60,19 +67,23 @@
     draftFor: (entry: CatalogEntry) => LibraryEntry;
     completeSeries: (series: SeriesEntry) => void;
   } = $props();
+  const instanceId = $props.id();
   let localQuery = $state('');
   let localPriority = $state<ExplorerPriority>('');
   let localStatus = $state<ExplorerStatus>('');
   let localFormat = $state<ExplorerFormat>('');
   let localTag = $state('');
   let filters = $state(false);
+  let display = $state(false);
+  let viewport: HTMLDivElement;
+  let viewportWidth = $state(0);
   const query = $derived(controller ? controller.working.search : localQuery);
   const priority = $derived(controller ? controller.working.priority : localPriority);
   const status = $derived(controller ? controller.working.status : localStatus);
   const format = $derived(controller ? controller.working.format : localFormat);
   const tag = $derived(controller ? controller.working.tag : localTag);
   const currentSort = $derived(controller ? controller.working.sort : sort);
-  const isGrid = $derived(controller ? controller.working.layout === 'grid' : grid);
+  const isGrid = $derived(controller ? controller.working.layout === 'cards' : grid);
   const rollups = $derived(context.rollups);
   const source = $derived(
     favourites ? context.active.filter((item) => item.tracking.favourite) : context.active
@@ -103,14 +114,177 @@
       )
     );
   }
-  const visibleCount = $derived(
-    !favourites
-      ? groups.reduce(
-          (count, { root, items }) => count + (expandsTvParts(root, items) ? items.length : 1),
-          0
+  type ResultRow = {
+    root: CatalogEntry;
+    items: LibraryEntry[];
+    favourite: boolean;
+    expanded?: boolean;
+    groupHeading?: boolean;
+  };
+  const resultRows = $derived<ResultRow[]>(
+    favourites
+      ? filtered.map((item) => ({ root: item.entry, items: [item], favourite: true }))
+      : groups.flatMap(({ root, items }) =>
+          expandsTvParts(root, items)
+            ? items.map((item, index) => ({
+                root,
+                items: [item],
+                favourite: false,
+                expanded: true,
+                groupHeading: index === 0 && !items.some(({ entry }) => entry.id === root.id)
+              }))
+            : [{ root, items, favourite: false }]
         )
-      : filtered.length
   );
+  const visibleCount = $derived(resultRows.length);
+  let openGroups = $state<Record<string, boolean>>({});
+  const columns: ColumnDef<ResultRow>[] = [
+    { id: 'title', header: 'Title' },
+    { id: 'status', header: 'Status' },
+    { id: 'progress', header: 'Progress' },
+    { id: 'rating', header: 'Rating' }
+  ];
+  let tableState = $state.raw<TableState>({} as TableState);
+  const table = createTable<ResultRow>({
+    data: [],
+    columns,
+    getCoreRowModel: getCoreRowModel(),
+    getRowId: (row) => (row.expanded ? row.items[0].entry.id : row.root.id),
+    state: {} as TableState,
+    onStateChange: (updater) => (tableState = functionalUpdate(updater, tableState)),
+    renderFallbackValue: null
+  });
+  tableState = table.initialState;
+  const rows = $derived.by(() => {
+    table.setOptions((options) => ({ ...options, data: resultRows, state: tableState }));
+    return table.getRowModel().rows;
+  });
+  const columnCount = $derived(isGrid ? Math.max(1, Math.floor((viewportWidth + 20) / 185)) : 1);
+  const virtualizer = createVirtualizer<HTMLDivElement, HTMLElement>({
+    count: 0,
+    getScrollElement: () => viewport,
+    estimateSize: () => 320,
+    overscan: 3
+  });
+  let focusedResult = $state<string>();
+  let measurementVersion = 0;
+  $effect(() => {
+    const currentRows = rows;
+    const columns = columnCount;
+    const focusedIndex = currentRows.findIndex((row) => row.id === focusedResult);
+    const count = Math.ceil(currentRows.length / columns);
+    const cards = isGrid;
+    viewportWidth;
+    const version = ++measurementVersion;
+    untrack(() => {
+      $virtualizer.setOptions({
+        count,
+        estimateSize: () => (cards ? 320 : 64),
+        rangeExtractor: (range) => {
+          const indexes = defaultRangeExtractor(range);
+          const pinned = Math.floor(focusedIndex / columns);
+          if (focusedIndex >= 0 && !indexes.includes(pinned)) {
+            indexes.push(pinned);
+            indexes.sort((a, b) => a - b);
+          }
+          return indexes;
+        }
+      });
+      $virtualizer.measure();
+      void tick().then(() => {
+        if (version !== measurementVersion) return;
+        viewport?.querySelectorAll<HTMLElement>('.virtual-row[data-index]').forEach((node) => {
+          $virtualizer.resizeItem(Number(node.dataset.index), node.offsetHeight);
+        });
+      });
+    });
+  });
+  let previousColumns = 0;
+  let pendingFocus:
+    { id: string; controlIndex: number; active: HTMLElement; endpoint?: boolean } | undefined;
+  function restoreFocus(node: HTMLElement) {
+    const pending = pendingFocus;
+    if (!pending || node.dataset.resultId !== pending.id) return;
+    if (document.activeElement !== document.body && document.activeElement !== pending.active) {
+      pendingFocus = undefined;
+      return;
+    }
+    const controls = node.querySelectorAll<HTMLElement>('button, summary, input, select, a[href]');
+    const control = pending.endpoint
+      ? Array.from(controls).find(
+          (element) => !element.matches(':disabled') && element.getClientRects().length > 0
+        )
+      : controls[pending.controlIndex];
+    pendingFocus = undefined;
+    control?.focus();
+  }
+  function restoreMountedResult(node: HTMLElement) {
+    if (pendingFocus?.id === node.dataset.resultId) {
+      void tick().then(() => {
+        if (node.isConnected) restoreFocus(node);
+      });
+    }
+  }
+  $effect.pre(() => {
+    const columns = columnCount;
+    const cards = isGrid;
+    if (cards && previousColumns && columns !== previousColumns) {
+      untrack(() => {
+        const active = document.activeElement;
+        let pending = pendingFocus;
+        if (active instanceof HTMLElement && viewport?.contains(active)) {
+          const result = active.closest<HTMLElement>('[data-result-id]');
+          const id = result?.dataset.resultId;
+          const controlIndex = result
+            ? Array.from(
+                result.querySelectorAll<HTMLElement>('button, summary, input, select, a[href]')
+              ).indexOf(active)
+            : -1;
+          pending = id && controlIndex >= 0 ? { id, controlIndex, active } : undefined;
+        } else if (active !== document.body) {
+          pending = undefined;
+        }
+        pendingFocus = pending = pending && { ...pending };
+        if (!pending) return;
+        void tick().then(() => {
+          if (pendingFocus !== pending) return;
+          if (
+            document.activeElement !== document.body &&
+            document.activeElement !== pending.active
+          ) {
+            pendingFocus = undefined;
+            return;
+          }
+          const target = Array.from(
+            viewport.querySelectorAll<HTMLElement>('[data-result-id]')
+          ).find((node) => node.dataset.resultId === pending.id);
+          if (target) {
+            restoreFocus(target);
+          } else {
+            const index = rows.findIndex((row) => row.id === pending.id);
+            if (index < 0) pendingFocus = undefined;
+            else $virtualizer.scrollToIndex(Math.floor(index / columns));
+          }
+        });
+      });
+    } else if (!cards) {
+      pendingFocus = undefined;
+    }
+    previousColumns = cards ? columns : 0;
+  });
+  function measureRow(node: HTMLElement) {
+    $virtualizer.measureElement(node);
+    return { destroy: () => $virtualizer.measureElement(null) };
+  }
+  function trackedRoot(row: ResultRow) {
+    return row.items.find((item) => item.entry.id === row.root.id);
+  }
+  function progress(item: LibraryEntry) {
+    const value = item.tracking.progress;
+    if ('minutes' in value) return `${value.minutes} min`;
+    if ('pages' in value) return `${value.pages} pages`;
+    return `${value.percentage}%`;
+  }
   function setQuery(value: string) {
     if (controller) controller.updateWorking({ search: value });
     else localQuery = value;
@@ -135,10 +309,18 @@
     if (controller) controller.updateWorking({ sort: value }, { immediate: true });
     else sort = value;
   }
-  function toggleLayout() {
+  function setLayout(cards: boolean) {
     if (controller)
-      controller.updateWorking({ layout: isGrid ? 'list' : 'grid' }, { immediate: true });
-    else grid = !grid;
+      controller.updateWorking({ layout: cards ? 'cards' : 'table' }, { immediate: true });
+    else grid = cards;
+  }
+  function resetDisplay() {
+    if (controller)
+      controller.updateWorking(
+        { layout: 'cards', cardSettings: {}, tableSettings: {} },
+        { immediate: true }
+      );
+    else grid = true;
   }
   function reset() {
     if (controller) controller.resetFilters();
@@ -314,10 +496,40 @@
   >
     {#each explorerSortValues as key (key)}<option value={key}>{key}</option>{/each}
   </select>
-  <button class="icon" aria-label={isGrid ? 'Show list' : 'Show grid'} onclick={toggleLayout}>
-    {#if isGrid}<List size={20} />{:else}<LayoutGrid size={19} />{/if}
+  <button
+    class={['secondary', { selected: display }]}
+    aria-expanded={display}
+    onclick={() => (display = !display)}
+  >
+    Display
   </button>
 </div>
+{#if display}
+  <div class="toolbar" role="region" aria-label="Display settings">
+    <fieldset class="layout-options">
+      <legend>Layout</legend>
+      <label>
+        <input
+          type="radio"
+          name="layout-{instanceId}"
+          checked={isGrid}
+          onchange={() => setLayout(true)}
+        /> Cards
+      </label>
+      <label>
+        <input
+          type="radio"
+          name="layout-{instanceId}"
+          checked={!isGrid}
+          onchange={() => setLayout(false)}
+        /> Table
+      </label>
+    </fieldset>
+    <button class="link" disabled={controller?.pendingAction === 'restore'} onclick={resetDisplay}>
+      Reset display
+    </button>
+  </div>
+{/if}
 {#if filters}
   <div class="toolbar">
     <select
@@ -371,77 +583,293 @@
       ? 'movie'
       : 'movies'}
 </p>
-<section class={{ cards: isGrid }}>
-  {#if !filtered.length}
+{#snippet cardResult(result: ResultRow)}
+  {@const { root, items, favourite, expanded, groupHeading } = result}
+  {#if favourite}
+    {@const item = items[0]}
+    {#if partContext(item.entry)}
+      <button class="card" onclick={() => openEditor(item)}>
+        {@render poster(item.entry)}
+        {@render itemLabel(item, item.entry.title, partContext(item.entry))}
+      </button>
+    {:else}
+      {@render itemCard(item)}
+    {/if}
+  {:else if expanded}
+    {@const item = items[0]}
+    {#if groupHeading}<h2 class="group-title">{root.title}</h2>{/if}
+    {#if isEditableEntry(item.entry)}
+      <button
+        class="card"
+        aria-label={item.entry.id === root.id
+          ? undefined
+          : `${item.entry.title} · ${partLabel(item.entry)} · ${displayStatus(item)}`}
+        onclick={() => openEditor(item)}
+      >
+        {@render poster(item.entry)}
+        {@render itemLabel(
+          item,
+          item.entry.title,
+          item.entry.id === root.id ? '' : `${root.title} · ${partLabel(item.entry)}`
+        )}
+      </button>
+    {:else}
+      <div class="card">
+        {@render poster(item.entry)}
+        {@render itemLabel(
+          item,
+          item.entry.title,
+          item.entry.id === root.id ? '' : `${root.title} · ${partLabel(item.entry)}`
+        )}
+      </div>
+    {/if}
+  {:else if root.format === 'series' && !seriesWithNonTvParts.has(root.id)}
+    <div class="min-w-0">
+      {@render itemCard(trackedRoot(result) ?? draftFor(root))}
+      {#if rollups.get(root.id)?.allWatched && rollups.get(root.id)?.status !== 'completed'}
+        <button
+          class="secondary mt-2 w-full"
+          disabled={pending}
+          aria-busy={pending}
+          onclick={() => completeSeries(root)}
+        >
+          Mark series completed
+        </button>
+      {/if}
+    </div>
+  {:else if items.length === 1 && items[0].entry.format === root.format && root.format !== 'series'}
+    {@render itemCard(items[0])}
+  {:else}
+    <details
+      class="group"
+      open={!!openGroups[root.id]}
+      ontoggle={(event) => (openGroups[root.id] = event.currentTarget.open)}
+    >
+      <summary>{root.title}</summary>
+      {#each items as item (item.entry.id)}
+        <div class="row">
+          {@render itemLabel(
+            item,
+            item.entry.format !== root.format
+              ? item.entry.title
+              : root.format === 'season'
+                ? 'Season'
+                : 'Series'
+          )}
+        </div>
+      {/each}
+    </details>
+  {/if}
+{/snippet}
+
+{#snippet tableTitle(result: ResultRow)}
+  {@const { root, items, favourite, expanded } = result}
+  {@const item = favourite || expanded ? items[0] : trackedRoot(result)}
+  {#if !favourite && !expanded && !(root.format === 'series' && !seriesWithNonTvParts.has(root.id)) && !(items.length === 1 && items[0].entry.format === root.format && root.format !== 'series')}
+    <details
+      class="group"
+      open={!!openGroups[root.id]}
+      ontoggle={(event) => (openGroups[root.id] = event.currentTarget.open)}
+    >
+      <summary>{root.title}</summary>
+      {#each items as child (child.entry.id)}
+        {#if isEditableEntry(child.entry)}
+          <button
+            class="row"
+            aria-label="Open {child.entry.title} · {root.title}{partLabel(child.entry)
+              ? ` · ${partLabel(child.entry)}`
+              : ''}"
+            onclick={() => openEditor(child)}
+          >
+            {@render itemLabel(
+              child,
+              child.entry.format !== root.format
+                ? child.entry.title
+                : root.format === 'season'
+                  ? 'Season'
+                  : 'Series'
+            )}
+            <span>{progress(child)}</span>
+          </button>
+        {:else}
+          <div class="row">
+            {@render itemLabel(
+              child,
+              child.entry.format !== root.format
+                ? child.entry.title
+                : root.format === 'season'
+                  ? 'Season'
+                  : 'Series'
+            )}
+            <span>{progress(child)}</span>
+          </div>
+        {/if}
+      {/each}
+    </details>
+  {:else}
+    {@const target = item ?? draftFor(root)}
+    {#if isEditableEntry(target.entry)}
+      <button
+        class="link"
+        aria-label="Open {target.entry.title}{expanded && target.entry.id !== root.id
+          ? ` · ${root.title} · ${partLabel(target.entry)}`
+          : favourite && partContext(target.entry)
+            ? ` · ${partContext(target.entry)}`
+            : ''}"
+        onclick={() => openEditor(target)}
+      >
+        {target.entry.title}
+      </button>
+    {:else}
+      {target.entry.title}
+    {/if}
+    {#if favourite && partContext(target.entry)}<div>{partContext(target.entry)}</div>{/if}
+    {#if expanded && target.entry.id !== root.id}<div>
+        {root.title} · {partLabel(target.entry)}
+      </div>{/if}
+    {#if !favourite && !expanded && root.format === 'series' && rollups.get(root.id)?.allWatched && rollups.get(root.id)?.status !== 'completed'}
+      <button
+        class="secondary"
+        disabled={pending}
+        aria-busy={pending}
+        onclick={() => completeSeries(root)}
+      >
+        Mark series completed
+      </button>
+    {/if}
+  {/if}
+{/snippet}
+
+<svelte:document
+  onfocusin={(event) => {
+    if (pendingFocus && event.target !== pendingFocus.active) pendingFocus = undefined;
+    focusedResult = (event.target as HTMLElement).closest<HTMLElement>('[data-result-id]')?.dataset
+      .resultId;
+  }}
+  onpointerdown={() => (pendingFocus = undefined)}
+/>
+
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
+<div
+  class="results"
+  role="region"
+  aria-label="Results"
+  tabindex="0"
+  bind:this={viewport}
+  bind:clientWidth={viewportWidth}
+  onkeydown={(event) => {
+    if (
+      event.target !== viewport ||
+      event.defaultPrevented ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey
+    )
+      return;
+    if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault();
+      const index = event.key === 'Home' ? 0 : rows.length - 1;
+      const row = rows[index];
+      pendingFocus = row
+        ? { id: row.id, controlIndex: 0, active: viewport, endpoint: true }
+        : undefined;
+      if (event.key === 'Home') $virtualizer.scrollToOffset(0);
+      else $virtualizer.scrollToEnd();
+      if (row) {
+        void tick().then(() => {
+          const target = Array.from(
+            viewport.querySelectorAll<HTMLElement>('[data-result-id]')
+          ).find((node) => node.dataset.resultId === row.id);
+          if (target) restoreFocus(target);
+        });
+      }
+    }
+  }}
+>
+  {#if !rows.length}
     <div>
       <p>{hasNonMovies ? 'No matching entries.' : 'No matching movies.'}</p>
       <button class="link" onclick={reset}>Clear search and filters</button>
     </div>
-  {:else if !favourites}
-    {#each groups as { root, items } (root.id)}
-      {#if expandsTvParts(root, items)}
-        <div class="group">
-          <h2 class="group-title">{root.title}</h2>
-          {#each items as item (item.entry.id)}
-            {#if isEditableEntry(item.entry)}
-              <button class="row" onclick={() => openEditor(item)}>
-                {@render itemLabel(item, item.entry.title, partLabel(item.entry))}
-              </button>
-            {:else}
-              <div class="row">
-                {@render itemLabel(item)}
-              </div>
-            {/if}
-          {/each}
-        </div>
-      {:else if root.format === 'series' && !seriesWithNonTvParts.has(root.id)}
-        {@const seriesItem = items.find((item) => item.entry.id === root.id)}
-        <div class="min-w-0">
-          {@render itemCard(seriesItem ?? draftFor(root))}
-          {#if rollups.get(root.id)?.allWatched && rollups.get(root.id)?.status !== 'completed'}
-            <button
-              class={['secondary mt-2', { 'w-full': isGrid }]}
-              disabled={pending}
-              aria-busy={pending}
-              onclick={() => completeSeries(root)}
-            >
-              Mark series completed
-            </button>
-          {/if}
-        </div>
-      {:else if items.length === 1 && items[0].entry.format === root.format && root.format !== 'series'}
-        {@render itemCard(items[0])}
-      {:else}
-        <details class="group">
-          <summary>{root.title}</summary>
-          {#each items as item (item.entry.id)}
-            <div class="row">
-              {@render itemLabel(
-                item,
-                item.entry.format !== root.format
-                  ? item.entry.title
-                  : root.format === 'season'
-                    ? 'Season'
-                    : 'Series'
-              )}
+  {:else if isGrid}
+    <section
+      class="virtual-space cards"
+      style:height="{$virtualizer.getTotalSize()}px"
+      aria-label="Cards"
+    >
+      {#each $virtualizer.getVirtualItems() as virtualRow (virtualRow.key)}
+        <div
+          class="virtual-row card-grid"
+          data-index={virtualRow.index}
+          use:measureRow
+          style:transform="translateY({virtualRow.start}px)"
+          style:--columns={columnCount}
+        >
+          {#each rows.slice(virtualRow.index * columnCount, (virtualRow.index + 1) * columnCount) as row (row.id)}
+            <div data-result-id={row.id} use:restoreMountedResult>
+              {@render cardResult(row.original)}
             </div>
           {/each}
-        </details>
-      {/if}
-    {/each}
+        </div>
+      {/each}
+    </section>
   {:else}
-    {#each filtered as item (item.entry.id)}
-      {#if partContext(item.entry)}
-        <button class={isGrid ? 'card' : 'row'} onclick={() => openEditor(item)}>
-          {@render poster(item.entry)}
-          {@render itemLabel(item, item.entry.title, partContext(item.entry))}
-        </button>
-      {:else}
-        {@render itemCard(item)}
-      {/if}
-    {/each}
+    <!-- svelte-ignore a11y_no_redundant_roles: Safari needs explicit roles when table display is changed. -->
+    <table role="table" aria-rowcount={rows.length + 1}>
+      <!-- svelte-ignore a11y_no_redundant_roles: Safari needs explicit roles when table display is changed. -->
+      <thead role="rowgroup">
+        <!-- svelte-ignore a11y_no_redundant_roles: Safari needs explicit roles when table display is changed. -->
+        <tr role="row" aria-rowindex="1">
+          <th role="columnheader" scope="col">Title</th><th role="columnheader" scope="col">
+            Status
+          </th><th role="columnheader" scope="col">Progress</th><th role="columnheader" scope="col">
+            Rating
+          </th>
+        </tr>
+      </thead>
+      <!-- svelte-ignore a11y_no_redundant_roles: Safari needs explicit roles when table display is changed. -->
+      <tbody role="rowgroup" class="virtual-space" style:height="{$virtualizer.getTotalSize()}px">
+        {#each $virtualizer.getVirtualItems() as virtualRow (virtualRow.key)}
+          {@const row = rows[virtualRow.index]}
+          {#if row}
+            {@const item =
+              row.original.favourite || row.original.expanded
+                ? row.original.items[0]
+                : trackedRoot(row.original)}
+            <!-- svelte-ignore a11y_no_redundant_roles: Safari needs explicit roles when table display is changed. -->
+            <tr
+              class="virtual-row table-row"
+              role="row"
+              aria-rowindex={virtualRow.index + 2}
+              data-result-id={row.id}
+              data-index={virtualRow.index}
+              use:measureRow
+              use:restoreMountedResult
+              style:transform="translateY({virtualRow.start}px)"
+            >
+              <td role="cell">{@render tableTitle(row.original)}</td>
+              <td role="cell">
+                {item
+                  ? displayStatus(item)
+                  : row.original.root.format === 'series' && rollups.has(row.original.root.id)
+                    ? displayStatus(draftFor(row.original.root))
+                    : '—'}
+              </td>
+              <td role="cell">
+                {#if (!row.original.expanded || item?.entry.id === row.original.root.id) && rollups.has(row.original.root.id) && row.original.root.format === 'series'}{@const rollup =
+                    rollups.get(row.original.root.id)!}{rollup.watched} / {rollup.total} episodes{:else}{item
+                    ? progress(item)
+                    : '—'}{/if}
+              </td>
+              <td role="cell">{item?.tracking.rating ?? '—'}</td>
+            </tr>
+          {/if}
+        {/each}
+      </tbody>
+    </table>
   {/if}
-</section>
+</div>
 
 <style>
   .explorer-head {
@@ -509,11 +937,65 @@
   .search input {
     padding-left: 42px;
   }
-  .cards {
+  .layout-options {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    border: 0;
+    padding: 0;
+  }
+  .layout-options legend {
+    float: left;
+    margin-right: 12px;
+  }
+  .results {
+    max-height: 70vh;
+    min-height: 120px;
+    overflow: auto;
+    scroll-behavior: auto;
+  }
+  .virtual-space {
+    display: block;
+    position: relative;
+    width: 100%;
+  }
+  .virtual-row {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+  }
+  .card-grid > div {
+    min-width: 0;
+  }
+  .card-grid {
     display: grid;
     align-items: start;
-    gap: 30px 20px;
-    grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
+    gap: 20px;
+    grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+    padding-bottom: 30px;
+  }
+  table {
+    display: block;
+    min-width: 600px;
+    width: 100%;
+    border-collapse: collapse;
+  }
+  thead {
+    display: block;
+  }
+  thead tr,
+  .table-row {
+    display: grid;
+    grid-template-columns: minmax(200px, 3fr) repeat(3, minmax(90px, 1fr));
+  }
+  th,
+  td {
+    min-width: 0;
+    text-align: left;
+    padding: 12px;
+    border-bottom: 1px solid var(--line);
+    overflow-wrap: anywhere;
   }
   .card {
     display: block;
@@ -618,9 +1100,9 @@
     .search {
       width: 100%;
     }
-    .cards {
-      grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-      gap: 22px 14px;
+    .card-grid {
+      gap: 14px;
+      padding-bottom: 22px;
     }
     .row {
       gap: 8px;

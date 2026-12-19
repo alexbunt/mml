@@ -2859,7 +2859,7 @@ test.skipIf(!integration)(
         priority: 'high' as const,
         tag: 'sci-fi',
         sort: 'Rating' as const,
-        layout: 'list' as const
+        layout: 'table' as const
       };
       const saveKey = crypto.randomUUID();
       const savePayload = {
@@ -2884,7 +2884,7 @@ test.skipIf(!integration)(
         ...savedConfig,
         search: 'dune',
         sort: 'Title' as const,
-        layout: 'grid' as const
+        layout: 'cards' as const
       };
       const afterWorking = await json<ExplorerInstance>(
         await putExplorer(alice, {
@@ -2964,7 +2964,7 @@ test.skipIf(!integration)(
           kind: 'working',
           id: initial.id,
           version: restored.version,
-          working: { ...savedConfig, layout: 'table' }
+          working: { ...savedConfig, layout: 'grid' }
         },
         { kind: 'restore', id: initial.id, version: restored.version, working: savedConfig },
         { kind: 'working', id: initial.id, version: 0, working: savedConfig }

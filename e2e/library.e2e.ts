@@ -86,7 +86,7 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     );
   });
 
-  test('supports search, filters, sorting, grid/list toggle, and Favourites tab', async ({
+  test('supports search, filters, sorting, cards/table display, and Favourites tab', async ({
     page
   }) => {
     const user = uniqueUser('lib-filters');
@@ -167,13 +167,19 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await sortSelect.selectOption('Recent');
     await expect.poll(cardTitles).toEqual(['Alpha Drift', 'Zeta Horizon', 'Middle Ground']);
 
-    // Grid / list toggle.
-    await page.getByRole('button', { name: 'Show list' }).click();
-    await expect(page.locator('main section button.row')).toHaveCount(3);
+    // Cards / table display.
+    await page.getByRole('button', { name: 'Display' }).click();
+    const display = page.getByRole('region', { name: 'Display settings' });
+    await display.getByRole('radio', { name: 'Table' }).check();
+    const table = page.getByRole('table');
+    await expect(table).toBeVisible();
+    await expect(table).toContainText('Alpha Drift');
+    await expect(table).toContainText('Zeta Horizon');
+    await expect(table).toContainText('Middle Ground');
     await expect(page.locator('section.cards')).toHaveCount(0);
 
-    await page.getByRole('button', { name: 'Show grid' }).click();
-    await expect(page.locator('section.cards button.card')).toHaveCount(3);
+    await display.getByRole('radio', { name: 'Cards' }).check();
+    await expect.poll(cardTitles).toEqual(['Alpha Drift', 'Zeta Horizon', 'Middle Ground']);
 
     // Favourites tab.
     await page

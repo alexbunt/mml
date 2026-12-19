@@ -8,7 +8,15 @@ import {
   uniqueUser
 } from './helpers';
 
-const titles = (page: Page) => page.locator('main section h3').allTextContents();
+const titles = async (page: Page) => {
+  const table = page.getByRole('table');
+  if (await table.isVisible()) {
+    return (await table.locator('tbody tr td:first-child').allTextContents()).map((title) =>
+      title.trim()
+    );
+  }
+  return page.locator('main section h3').allTextContents();
+};
 
 test.describe('Media Explorer persistence, Save and Restore', () => {
   test('Save -> edit -> reload -> fresh device -> Restore without undoing media edits', async ({
@@ -48,7 +56,7 @@ test.describe('Media Explorer persistence, Save and Restore', () => {
     await expect(restoreBtn).toBeDisabled();
     await expect(page.getByText('Modified', { exact: true })).toHaveCount(0);
 
-    // Customize search, filters, sort, and list layout -> shows Modified and enables Restore.
+    // Customize search, filters, sort, and table layout -> shows Modified and enables Restore.
     await page.getByRole('button', { name: 'Filters' }).click();
     const filterTagSave = page.waitForResponse(
       (res) => res.url().endsWith('/api/explorers') && res.request().method() === 'PUT'
@@ -65,7 +73,8 @@ test.describe('Media Explorer persistence, Save and Restore', () => {
     const layoutSave = page.waitForResponse(
       (res) => res.url().endsWith('/api/explorers') && res.request().method() === 'PUT'
     );
-    await page.getByRole('button', { name: 'Show list' }).click();
+    await page.getByRole('button', { name: 'Display', exact: true }).click();
+    await page.getByRole('radio', { name: 'Table' }).check();
     expect((await layoutSave).status()).toBe(200);
 
     await expect(page.getByText('Modified', { exact: true })).toBeVisible();
@@ -92,7 +101,7 @@ test.describe('Media Explorer persistence, Save and Restore', () => {
     const workingLayoutRes = page.waitForResponse(
       (res) => res.url().endsWith('/api/explorers') && res.request().method() === 'PUT'
     );
-    await page.getByRole('button', { name: 'Show grid' }).click();
+    await page.getByRole('radio', { name: 'Cards' }).check();
     expect((await workingLayoutRes).status()).toBe(200);
     await expect(page.getByText('Modified', { exact: true })).toBeVisible();
     await expect(restoreBtn).toBeEnabled();
@@ -136,7 +145,7 @@ test.describe('Media Explorer persistence, Save and Restore', () => {
       await expect(searchInput).toHaveValue('');
       await expect(page.getByLabel('Sort by')).toHaveValue('Title');
       await expect(page.locator('section.cards')).toHaveCount(0);
-      await expect(page.locator('main section button.row')).toHaveCount(2);
+      await expect(page.getByRole('table')).toBeVisible();
       await expect.poll(() => titles(page)).toEqual(['Arrival', 'Dune']);
       await expect(page.getByText('Modified', { exact: true })).toHaveCount(0);
       await expect(restoreBtn).toBeDisabled();
@@ -148,7 +157,7 @@ test.describe('Media Explorer persistence, Save and Restore', () => {
       await expect.poll(() => titles(page)).toEqual(['Arrival', 'Dune']);
       await expect(page.getByText('Modified', { exact: true })).toHaveCount(0);
 
-      await page.locator('main section button.row', { hasText: 'Dune' }).click();
+      await page.getByRole('button', { name: 'Open Dune' }).click();
       const restoredEditor = page.getByRole('dialog', { name: 'Edit movie' });
       await expect(restoredEditor.getByLabel('Status')).toHaveValue('completed');
       await closeEditor(restoredEditor);
