@@ -1,6 +1,14 @@
 import { expect, test } from 'bun:test';
 import type { CatalogEntry } from '../src/lib/catalog';
-import { prepareExplorer, queryExplorer } from '../src/lib/explorer';
+import {
+  defaultExplorerConfig,
+  explorerConfigSchema,
+  explorerConfigsEqual,
+  explorerInstanceSchema,
+  explorerMutationSchema,
+  prepareExplorer,
+  queryExplorer
+} from '../src/lib/explorer';
 import { trackEntry } from '../src/lib/tracking';
 
 function fields(id: number, title: string) {
@@ -144,4 +152,75 @@ test('caught-up status derives from supplied tracking without creating a parent 
   expect(
     queryExplorer({ catalog, items: [firstItem], filters: { status: 'caught-up' } }).items
   ).toEqual([]);
+});
+
+test('explorer config and mutation schemas strictly validate versioned payloads', () => {
+  const base = defaultExplorerConfig();
+  expect(explorerConfigSchema.parse(base)).toEqual(base);
+  expect(explorerConfigsEqual(base, { ...base })).toBe(true);
+  expect(explorerConfigsEqual(base, { ...base, search: 'dune' })).toBe(false);
+  expect(explorerConfigsEqual(base, { ...base, layout: 'list' })).toBe(false);
+
+  const customized = {
+    version: 1 as const,
+    search: 'dark',
+    format: 'tv' as const,
+    status: 'in-progress' as const,
+    priority: 'urgent' as const,
+    tag: 'sci-fi',
+    sort: 'Priority' as const,
+    layout: 'list' as const
+  };
+  expect(explorerConfigSchema.parse(customized)).toEqual(customized);
+
+  for (const badConfig of [
+    { ...base, version: 2 },
+    { ...base, extra: true },
+    { ...base, sort: 'Unknown' },
+    { ...base, layout: 'table' },
+    { ...base, format: 'book' },
+    { ...base, status: 'watching' },
+    { ...base, priority: 'critical' },
+    { ...base, search: 'x'.repeat(201) },
+    { ...base, tag: 't'.repeat(101) }
+  ]) {
+    expect(explorerConfigSchema.safeParse(badConfig).success).toBe(false);
+  }
+
+  const id = crypto.randomUUID();
+  expect(
+    explorerInstanceSchema.safeParse({
+      id,
+      name: 'Library',
+      position: 1024,
+      collapsed: false,
+      working: customized,
+      saved: base,
+      version: 2,
+      updatedAt: '2026-12-19T00:00:00.000Z'
+    }).success
+  ).toBe(true);
+
+  expect(
+    explorerMutationSchema.safeParse({ kind: 'working', id, version: 1, working: customized })
+      .success
+  ).toBe(true);
+  expect(
+    explorerMutationSchema.safeParse({ kind: 'save', id, version: 1, working: customized }).success
+  ).toBe(true);
+  expect(explorerMutationSchema.safeParse({ kind: 'restore', id, version: 1 }).success).toBe(true);
+  expect(
+    explorerMutationSchema.safeParse({ kind: 'restore', id, version: 1, working: base }).success
+  ).toBe(false);
+  expect(
+    explorerMutationSchema.safeParse({ kind: 'working', id, version: 0, working: base }).success
+  ).toBe(false);
+  expect(
+    explorerMutationSchema.safeParse({
+      kind: 'working',
+      id: 'not-a-uuid',
+      version: 1,
+      working: base
+    }).success
+  ).toBe(false);
 });

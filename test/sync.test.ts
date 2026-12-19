@@ -6,6 +6,7 @@ import {
   type PartEntry,
   type ProviderReference
 } from '../src/lib/catalog';
+import { defaultExplorerConfig, type ExplorerInstance } from '../src/lib/explorer';
 import {
   attachVerifiedReferenceInDb,
   findCatalogClaims,
@@ -18,8 +19,10 @@ import { db } from '../src/lib/server/db';
 import {
   catalog,
   catalogMutations,
+  explorerMutations,
   fetchJobs,
   fetchProviders,
+  mediaExplorers,
   privateNotes,
   tracking,
   trackingMutations
@@ -103,6 +106,26 @@ function getNotes(account: Account, entryId: string) {
 
 function putNotes(account: Account, body: Notes, key: string = crypto.randomUUID()) {
   return fetch(`${origin}/api/notes`, {
+    method: 'PUT',
+    headers: {
+      cookie: account.cookie,
+      origin,
+      'Content-Type': 'application/json',
+      'X-MML-User': account.id,
+      'Idempotency-Key': key
+    },
+    body: JSON.stringify(body)
+  });
+}
+
+function getExplorers(account: Account) {
+  return fetch(`${origin}/api/explorers`, {
+    headers: { cookie: account.cookie, 'X-MML-User': account.id }
+  });
+}
+
+function putExplorer(account: Account, body: unknown, key: string = crypto.randomUUID()) {
+  return fetch(`${origin}/api/explorers`, {
     method: 'PUT',
     headers: {
       cookie: account.cookie,
@@ -2798,6 +2821,211 @@ test.skipIf(!integration)(
       await db.delete(fetchJobs).where(eq(fetchJobs.provider, provider));
       await db.delete(user).where(eq(user.id, account.id));
     }
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  'media explorers initialize equally, isolate accounts, enforce versions, and handle replay-safe working/save/restore',
+  async () => {
+    const [alice, bob] = await Promise.all([registerUser(), registerUser()]);
+    try {
+      const [initA, initB] = await Promise.all([getExplorers(alice), getExplorers(alice)]);
+      const [firstList, secondList] = await Promise.all([
+        json<ExplorerInstance[]>(initA),
+        json<ExplorerInstance[]>(initB)
+      ]);
+      expect(firstList).toHaveLength(1);
+      expect(secondList).toEqual(firstList);
+      const initial = firstList[0];
+      expect(initial.name).toBe('Library');
+      expect(initial.version).toBe(1);
+      expect(initial.working).toEqual(defaultExplorerConfig());
+      expect(initial.saved).toEqual(defaultExplorerConfig());
+
+      const bobList = await json<ExplorerInstance[]>(await getExplorers(bob));
+      expect(bobList).toHaveLength(1);
+      expect(bobList[0].id).not.toBe(initial.id);
+
+      const { library: aliceMovie } = await save(alice, entry('Explorer test film', 2026), true);
+      expect(aliceMovie).not.toBeNull();
+
+      // Lost response on Save -> idempotent replay returns same confirmed state.
+      const savedConfig = {
+        ...defaultExplorerConfig(),
+        search: 'arrival',
+        format: 'movie' as const,
+        status: 'in-progress' as const,
+        priority: 'high' as const,
+        tag: 'sci-fi',
+        sort: 'Rating' as const,
+        layout: 'list' as const
+      };
+      const saveKey = crypto.randomUUID();
+      const savePayload = {
+        kind: 'save' as const,
+        id: initial.id,
+        version: initial.version,
+        working: savedConfig
+      };
+      const lost = await putExplorer(alice, savePayload, saveKey);
+      expect(lost.status).toBe(200);
+      await lost.body?.cancel();
+
+      const replayedSave = await json<ExplorerInstance>(
+        await putExplorer(alice, savePayload, saveKey)
+      );
+      expect(replayedSave.version).toBe(2);
+      expect(replayedSave.working).toEqual(savedConfig);
+      expect(replayedSave.saved).toEqual(savedConfig);
+
+      // Edit working view only -> saved snapshot stays at savedConfig.
+      const editedWorking = {
+        ...savedConfig,
+        search: 'dune',
+        sort: 'Title' as const,
+        layout: 'grid' as const
+      };
+      const afterWorking = await json<ExplorerInstance>(
+        await putExplorer(alice, {
+          kind: 'working',
+          id: initial.id,
+          version: replayedSave.version,
+          working: editedWorking
+        })
+      );
+      expect(afterWorking.version).toBe(3);
+      expect(afterWorking.working).toEqual(editedWorking);
+      expect(afterWorking.saved).toEqual(savedConfig);
+
+      // Replaying old Save receipt must NOT overwrite the newer working edit!
+      expect(await json<ExplorerInstance>(await putExplorer(alice, savePayload, saveKey))).toEqual(
+        afterWorking
+      );
+
+      // Reusing old Idempotency-Key with a different payload -> 409.
+      expect(
+        (
+          await putExplorer(
+            alice,
+            { ...savePayload, working: { ...savedConfig, search: 'tampered' } },
+            saveKey
+          )
+        ).status
+      ).toBe(409);
+
+      // Stale version with a new key -> 409 with current confirmed ExplorerInstance.
+      const staleConflict = await json<ExplorerInstance>(
+        await putExplorer(alice, {
+          kind: 'working',
+          id: initial.id,
+          version: 1,
+          working: { ...defaultExplorerConfig(), search: 'stale' }
+        }),
+        409
+      );
+      expect(staleConflict).toEqual(afterWorking);
+
+      // Edit movie tracking, then Restore explorer -> restores saved view without undoing tracking edit.
+      const updatedTracking = await json<LibraryEntry>(
+        await mutate('tracking', alice, {
+          ...aliceMovie!.tracking,
+          rating: 9.5,
+          status: 'completed'
+        })
+      );
+      const restored = await json<ExplorerInstance>(
+        await putExplorer(alice, {
+          kind: 'restore',
+          id: initial.id,
+          version: afterWorking.version
+        })
+      );
+      expect(restored.version).toBe(4);
+      expect(restored.working).toEqual(savedConfig);
+      expect(restored.saved).toEqual(savedConfig);
+      expect(await json<LibraryEntry[]>(await get('tracking', alice))).toEqual([updatedTracking]);
+
+      // Reject malformed configurations, unknown keys, wrong versions, and invalid keys.
+      for (const bad of [
+        {
+          kind: 'working',
+          id: initial.id,
+          version: restored.version,
+          working: { ...savedConfig, version: 2 }
+        },
+        {
+          kind: 'working',
+          id: initial.id,
+          version: restored.version,
+          working: { ...savedConfig, extra: 1 }
+        },
+        {
+          kind: 'working',
+          id: initial.id,
+          version: restored.version,
+          working: { ...savedConfig, layout: 'table' }
+        },
+        { kind: 'restore', id: initial.id, version: restored.version, working: savedConfig },
+        { kind: 'working', id: initial.id, version: 0, working: savedConfig }
+      ]) {
+        expect((await putExplorer(alice, bad)).status).toBe(400);
+      }
+      expect(
+        (
+          await putExplorer(
+            alice,
+            { kind: 'restore', id: initial.id, version: restored.version },
+            'not-a-uuid'
+          )
+        ).status
+      ).toBe(400);
+
+      // Two-account isolation & auth checks.
+      expect(
+        (
+          await putExplorer(bob, {
+            kind: 'working',
+            id: initial.id,
+            version: restored.version,
+            working: { ...defaultExplorerConfig(), search: 'bob-attack' }
+          })
+        ).status
+      ).toBe(404);
+      expect(await json<ExplorerInstance[]>(await getExplorers(alice))).toEqual([restored]);
+      expect(await json<ExplorerInstance[]>(await getExplorers(bob))).toEqual(bobList);
+
+      for (const account of [
+        { id: '', cookie: '' },
+        { id: alice.id, cookie: '' },
+        { id: '', cookie: alice.cookie },
+        { id: bob.id, cookie: alice.cookie }
+      ]) {
+        expect((await getExplorers(account)).status).toBe(401);
+        expect(
+          (
+            await putExplorer(account, {
+              kind: 'restore',
+              id: initial.id,
+              version: restored.version
+            })
+          ).status
+        ).toBe(401);
+      }
+
+      const sharedCatalog = await json<CatalogEntry[]>(await get('catalog', bob));
+      expect(JSON.stringify(sharedCatalog)).not.toContain('arrival');
+      expect(JSON.stringify(sharedCatalog)).not.toContain(initial.id);
+    } finally {
+      await db.delete(user).where(eq(user.id, alice.id));
+      await db.delete(user).where(eq(user.id, bob.id));
+    }
+    expect(
+      await db.select().from(mediaExplorers).where(eq(mediaExplorers.userId, alice.id))
+    ).toEqual([]);
+    expect(
+      await db.select().from(explorerMutations).where(eq(explorerMutations.userId, alice.id))
+    ).toEqual([]);
   },
   20000
 );

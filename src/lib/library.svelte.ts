@@ -6,6 +6,8 @@ import {
   sortReferences,
   type CatalogEntry
 } from './catalog';
+import { explorerInstanceSchema, type ExplorerInstance } from './explorer';
+import { ExplorerController } from './explorer-store.svelte';
 import {
   changeStatus,
   groupLibrary,
@@ -53,8 +55,10 @@ export class Library {
   private failedWriteKey?: string;
   private seasonLoads = new Map<string, Promise<EpisodeEntry[]>>();
   private catalogRefreshes = new Map<string, Promise<void>>();
+  private explorerMap = new Map<string, ExplorerController>();
   rows = $state.raw<Row[]>([]);
   catalog = $state.raw<CatalogEntry[]>([]);
+  explorers = $state.raw<ExplorerController[]>([]);
   ownedEditionIds: ReadonlySet<string> = $state.raw(new Set<string>());
   loading = $state(true);
   syncing = $state(false);
@@ -139,8 +143,39 @@ export class Library {
     return () => {
       this.active = false;
       ++this.generation;
+      this.clearExplorers();
       window.removeEventListener('focus', focus);
     };
+  }
+
+  private clearExplorers() {
+    for (const controller of this.explorerMap.values()) controller.destroy();
+    this.explorerMap.clear();
+    this.explorers = [];
+  }
+
+  private reconcileExplorers(items: ExplorerInstance[]) {
+    const next: ExplorerController[] = [];
+    const seen = new Set<string>();
+    for (const raw of items) {
+      const parsed = explorerInstanceSchema.parse(raw);
+      seen.add(parsed.id);
+      let controller = this.explorerMap.get(parsed.id);
+      if (controller) {
+        controller.applyRefresh(parsed);
+      } else {
+        controller = new ExplorerController(parsed, (path, init) => this.request(path, init));
+        this.explorerMap.set(parsed.id, controller);
+      }
+      next.push(controller);
+    }
+    for (const [id, controller] of this.explorerMap) {
+      if (!seen.has(id)) {
+        controller.destroy();
+        this.explorerMap.delete(id);
+      }
+    }
+    this.explorers = next;
   }
 
   async request(path: string, init?: RequestInit) {
@@ -153,6 +188,7 @@ export class Library {
       this.rows = [];
       this.catalog = [];
       this.ownedEditionIds = new Set();
+      this.clearExplorers();
       this.failedWrite = undefined;
       this.retryableWrite = false;
       location.reload();
@@ -173,15 +209,17 @@ export class Library {
     const generation = this.generation;
     this.syncing = true;
     try {
-      const [catalogRes, trackingRes, ownershipRes] = await Promise.all([
+      const [catalogRes, trackingRes, ownershipRes, explorersRes] = await Promise.all([
         this.request('catalog'),
         this.request('tracking'),
-        this.request('ownership')
+        this.request('ownership'),
+        this.request('explorers')
       ]);
-      const [catalog, tracking, owned] = await Promise.all([
+      const [catalog, tracking, owned, explorers] = await Promise.all([
         this.response<CatalogEntry[]>(catalogRes, 'Could not load catalog.'),
         this.response<LibraryEntry[]>(trackingRes, 'Could not load library.'),
-        this.response<string[]>(ownershipRes, 'Could not load ownership.')
+        this.response<string[]>(ownershipRes, 'Could not load ownership.'),
+        this.response<ExplorerInstance[]>(explorersRes, 'Could not load explorer views.')
       ]);
       if (!this.active || generation !== this.generation || read !== this.readGeneration) return;
       const entries = new Map(catalog.map((entry) => [entry.id, entry]));
@@ -189,6 +227,7 @@ export class Library {
       this.catalog = [...entries.values()];
       this.rows = tracking.map(({ entry, tracking }) => ({ entryId: entry.id, tracking }));
       this.ownedEditionIds = new Set(owned);
+      this.reconcileExplorers(explorers);
       this.stale = false;
       if (!this.retryableWrite) this.warning = '';
       if (revalidate) {
@@ -590,6 +629,7 @@ export class Library {
     this.rows = [];
     this.catalog = [];
     this.ownedEditionIds = new Set();
+    this.clearExplorers();
     this.failedWrite = undefined;
     this.retryableWrite = false;
   }

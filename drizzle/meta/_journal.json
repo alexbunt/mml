@@ -71,6 +71,13 @@
       "when": 1797706575885,
       "tag": "0009_blocked_notes",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797710305667,
+      "tag": "0010_media_explorers",
+      "breakpoints": true
     }
   ]
 }

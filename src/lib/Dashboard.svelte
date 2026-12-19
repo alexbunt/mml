@@ -34,7 +34,7 @@
   import AdminPanel from './AdminPanel.svelte';
   import Editor from './Editor.svelte';
   import MediaExplorer from './MediaExplorer.svelte';
-  import { prepareExplorer } from './explorer';
+  import { prepareExplorer, type ExplorerSort } from './explorer';
   import {
     changeStatus,
     priorities,
@@ -54,7 +54,7 @@
     ['History', History]
   ] as const;
   let tab = $state('Library');
-  let sort = $state('Recent');
+  let sort = $state<ExplorerSort>('Recent');
   let grid = $state(true);
   let editing = $state.raw<LibraryEntry | null | undefined>();
   let editingUntracked = $state.raw<SeriesEntry | null>(null);
@@ -510,6 +510,7 @@
     {#key tab}
       <MediaExplorer
         context={explorer}
+        controller={tab === 'Library' ? library.explorers[0] : undefined}
         favourites={tab === 'Favourites'}
         pending={library.pending}
         bind:sort

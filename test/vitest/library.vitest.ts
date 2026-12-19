@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CatalogEntry } from '../../src/lib/catalog';
+import { defaultExplorerConfig, type ExplorerInstance } from '../../src/lib/explorer';
+import { ExplorerController } from '../../src/lib/explorer-store.svelte';
 import { Library } from '../../src/lib/library.svelte';
 import { newTracking, trackEntry } from '../../src/lib/tracking';
 import { isMediaRefreshStale } from '../../src/lib/tv';
@@ -467,5 +469,164 @@ describe('Library confirmed state', () => {
     expect(firstHeaders.get('Idempotency-Key')).toBeTruthy();
     expect(retryHeaders.get('Idempotency-Key')).toBe(firstHeaders.get('Idempotency-Key'));
     expect(requests[1]?.body).toBe(requests[0]?.body);
+  });
+});
+
+describe('ExplorerController', () => {
+  function makeExplorer(overrides: Partial<ExplorerInstance> = {}): ExplorerInstance {
+    const config = defaultExplorerConfig();
+    return {
+      id: '33333333-3333-4333-8333-333333333333',
+      name: 'Library',
+      position: 1024,
+      collapsed: false,
+      working: { ...config },
+      saved: { ...config },
+      version: 1,
+      updatedAt: '2026-12-19T00:00:00.000Z',
+      ...overrides
+    };
+  }
+
+  it('coalesces overlapping working edits, ignores stale refreshes, and preserves drafts on focus refresh', async () => {
+    vi.useFakeTimers();
+    const firstGate = Promise.withResolvers<Response>();
+    const secondGate = Promise.withResolvers<Response>();
+    const calls: Array<{ key: string; body: Record<string, unknown> }> = [];
+    const base = makeExplorer();
+
+    const controller = new ExplorerController(
+      base,
+      async (_path, init) => {
+        const key = new Headers(init?.headers).get('Idempotency-Key') ?? '';
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        calls.push({ key, body });
+        return calls.length === 1 ? firstGate.promise : secondGate.promise;
+      },
+      200
+    );
+
+    expect(controller.modified).toBe(false);
+    controller.updateWorking({ search: 'du' });
+    expect(controller.modified).toBe(true);
+    expect(calls).toHaveLength(0);
+
+    // Focus refresh during debounce must NOT erase the local draft.
+    controller.applyRefresh({
+      ...base,
+      version: 1,
+      working: { ...base.working, search: '' }
+    });
+    expect(controller.working.search).toBe('du');
+
+    await vi.advanceTimersByTimeAsync(200);
+    expect(calls).toHaveLength(1);
+    expect(controller.pending).toBe(true);
+    expect(controller.pendingAction).toBe('working');
+
+    // Type further while first PUT is in flight -> no second concurrent PUT yet.
+    controller.updateWorking({ search: 'dune' });
+    expect(calls).toHaveLength(1);
+
+    // Resolve first PUT -> preserves 'dune' and immediately sends follow-up PUT with version 2.
+    firstGate.resolve(
+      Response.json({
+        ...base,
+        version: 2,
+        working: { ...base.working, search: 'du' }
+      })
+    );
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    expect(controller.working.search).toBe('dune');
+    expect(calls[1].body).toMatchObject({
+      kind: 'working',
+      version: 2,
+      working: { search: 'dune' }
+    });
+
+    secondGate.resolve(
+      Response.json({
+        ...base,
+        version: 3,
+        working: { ...base.working, search: 'dune' }
+      })
+    );
+    await vi.waitFor(() => expect(controller.pending).toBe(false));
+    expect(controller.version).toBe(3);
+    expect(controller.confirmedWorking.search).toBe('dune');
+
+    // Stale refresh response (older version) must be ignored.
+    controller.applyRefresh({
+      ...base,
+      version: 2,
+      working: { ...base.working, search: 'stale' }
+    });
+    expect(controller.version).toBe(3);
+    expect(controller.working.search).toBe('dune');
+    controller.destroy();
+  });
+
+  it('retries failed saves with the original Idempotency-Key and preserves drafts on 409 conflicts', async () => {
+    const base = makeExplorer();
+    const requests: Array<{ key: string; body: Record<string, unknown> }> = [];
+    let attempt = 0;
+
+    const controller = new ExplorerController(base, async (_path, init) => {
+      attempt += 1;
+      const key = new Headers(init?.headers).get('Idempotency-Key') ?? '';
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      requests.push({ key, body });
+      if (attempt === 1) throw new TypeError('Network lost');
+      if (attempt === 2) {
+        return Response.json({
+          ...base,
+          version: 2,
+          working: body.working,
+          saved: body.working
+        });
+      }
+      if (attempt === 3) {
+        return Response.json(
+          {
+            ...base,
+            version: 3,
+            working: { ...base.working, search: 'remote' },
+            saved: { ...base.saved, search: 'saved-view' }
+          },
+          { status: 409 }
+        );
+      }
+      return Response.json({
+        ...base,
+        version: 4,
+        working: body.working,
+        saved: { ...base.saved, search: 'saved-view' }
+      });
+    });
+
+    controller.updateWorking({ search: 'saved-view' }, { immediate: true });
+    await vi.waitFor(() => expect(controller.retryable).toBe(true));
+    expect(controller.error).toContain('Network lost');
+    expect(controller.working.search).toBe('saved-view');
+
+    // Explicit retry reuses the exact Idempotency-Key and payload.
+    await controller.retry();
+    expect(controller.retryable).toBe(false);
+    expect(controller.version).toBe(2);
+    expect(requests[1].key).toBe(requests[0].key);
+    expect(requests[1].body).toEqual(requests[0].body);
+
+    // 409 conflict preserves the user's draft and allows explicitly applying it.
+    controller.updateWorking({ search: 'local-conflict' }, { immediate: true });
+    await vi.waitFor(() => expect(controller.conflict).toBe(true));
+    expect(controller.working.search).toBe('local-conflict');
+    expect(controller.confirmedWorking.search).toBe('remote');
+    expect(controller.version).toBe(3);
+
+    await controller.applyDraft();
+    expect(controller.conflict).toBe(false);
+    expect(controller.version).toBe(4);
+    expect(controller.confirmedWorking.search).toBe('local-conflict');
+    controller.destroy();
   });
 });
