@@ -195,7 +195,8 @@ async function save(account: Account, entry: CatalogEntry, track = false) {
 test.skipIf(!integration)(
   'private Notes are independent of Tracking, isolated, replay-safe, retained and cascaded',
   async () => {
-    const [alice, bob] = await Promise.all([registerUser(), registerUser()]);
+    const alice = await registerUser();
+    const bob = await registerUser();
     const { entry: movie } = await save(alice, entry('Private notes', 2026));
     const empty = { entryId: movie.id, notes: '', version: 0 };
     const first = { ...empty, notes: 'Alice private notes' };
@@ -2859,7 +2860,7 @@ test.skipIf(!integration)(
         priority: 'high' as const,
         tag: 'sci-fi',
         sort: 'Rating' as const,
-        layout: 'list' as const
+        layout: 'table' as const
       };
       const saveKey = crypto.randomUUID();
       const savePayload = {
@@ -2884,7 +2885,7 @@ test.skipIf(!integration)(
         ...savedConfig,
         search: 'dune',
         sort: 'Title' as const,
-        layout: 'grid' as const
+        layout: 'cards' as const
       };
       const afterWorking = await json<ExplorerInstance>(
         await putExplorer(alice, {
@@ -2964,7 +2965,7 @@ test.skipIf(!integration)(
           kind: 'working',
           id: initial.id,
           version: restored.version,
-          working: { ...savedConfig, layout: 'table' }
+          working: { ...savedConfig, layout: 'grid' }
         },
         { kind: 'restore', id: initial.id, version: restored.version, working: savedConfig },
         { kind: 'working', id: initial.id, version: 0, working: savedConfig }

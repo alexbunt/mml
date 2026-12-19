@@ -1,0 +1,145 @@
+import { expect, test, type Locator } from '@playwright/test';
+import { addManualMovie, closeEditor, getSessionUserId, signUp, uniqueUser } from './helpers';
+
+test('empty and small results remain usable across display changes and reset', async ({ page }) => {
+  await signUp(page, uniqueUser('display-small'));
+  await addManualMovie(page, { title: 'Display Alpha', status: 'completed', rating: 8 });
+  await page.getByLabel('Search library').fill('No matching title');
+  await page.getByRole('button', { name: 'Display', exact: true }).click();
+  const display = page.getByRole('region', { name: 'Display settings' });
+  const cards = display.getByRole('radio', { name: 'Cards' });
+  const table = display.getByRole('radio', { name: 'Table' });
+  await expect(cards).toBeChecked();
+  await expect(page.getByText('No matching movies.')).toBeVisible();
+  await table.check();
+  await expect(page.getByText('No matching movies.')).toBeVisible();
+  await cards.check();
+  await page.getByLabel('Search library').clear();
+
+  await addManualMovie(page, { title: 'Display Beta', status: 'completed' });
+  await addManualMovie(page, { title: 'Other Movie' });
+  await page.getByLabel('Search library').fill('Display');
+  await page.getByRole('button', { name: 'Filters' }).click();
+  await page.getByLabel('Filter by status').selectOption('completed');
+  await page.getByLabel('Sort by').selectOption('Title');
+  await expect
+    .poll(() => page.locator('section.cards h3').allTextContents())
+    .toEqual(['Display Alpha', 'Display Beta']);
+
+  await table.check();
+  await expect(page.getByLabel('Search library')).toHaveValue('Display');
+  await expect(page.getByLabel('Filter by status')).toHaveValue('completed');
+  await expect(page.getByLabel('Sort by')).toHaveValue('Title');
+  await expect
+    .poll(async () =>
+      (await page.locator('table tbody tr td:first-child').allTextContents()).map((title) =>
+        title.trim()
+      )
+    )
+    .toEqual(['Display Alpha', 'Display Beta']);
+  await expect(page.getByRole('columnheader', { name: 'Title' })).toBeVisible();
+  await expect(page.getByRole('columnheader', { name: 'Status' })).toBeVisible();
+  await expect(page.getByRole('columnheader', { name: 'Progress' })).toBeVisible();
+  await expect(page.getByRole('columnheader', { name: 'Rating' })).toBeVisible();
+  await page.getByRole('button', { name: 'Open Display Alpha' }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit movie' });
+  await expect(editor.getByLabel('Status')).toHaveValue('completed');
+  await closeEditor(editor);
+
+  await cards.check();
+  await expect
+    .poll(() => page.locator('section.cards h3').allTextContents())
+    .toEqual(['Display Alpha', 'Display Beta']);
+  await table.check();
+  await display.getByRole('button', { name: 'Reset display' }).click();
+  await expect(cards).toBeChecked();
+  await expect(page.getByLabel('Search library')).toHaveValue('Display');
+  await expect(page.getByLabel('Filter by status')).toHaveValue('completed');
+  await expect(page.getByLabel('Sort by')).toHaveValue('Title');
+  await expect
+    .poll(() => page.locator('section.cards h3').allTextContents())
+    .toEqual(['Display Alpha', 'Display Beta']);
+});
+
+test('first and last results remain reachable by keyboard after resizing and switching layouts', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 900, height: 600 });
+  await signUp(page, uniqueUser('display-scroll'));
+  const headers = { 'X-MML-User': (await getSessionUserId(page))! };
+  for (let index = 0; index < 36; index++) {
+    const response = await page.request.post('/api/catalog', {
+      headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
+      data: {
+        entry: {
+          id: crypto.randomUUID(),
+          format: 'movie',
+          title: `Scroll Movie ${String(index).padStart(2, '0')}`,
+          year: null,
+          poster: null,
+          overview: '',
+          classifications: [],
+          references: [],
+          metadata: { runtime: null }
+        },
+        track: true
+      }
+    });
+    await expect(response).toBeOK();
+  }
+  await page.reload();
+  await page.getByLabel('Sort by').selectOption('Title');
+  const results = page.getByRole('region', { name: 'Results' });
+  const first = results.getByText('Scroll Movie 00', { exact: true }).first();
+  const last = results.getByText('Scroll Movie 35', { exact: true }).first();
+  const tabTo = async (target: Locator) => {
+    for (
+      let index = 0;
+      index < 36 &&
+      !(
+        (await target.count()) &&
+        (await target.evaluate((element) => element === document.activeElement))
+      );
+      index++
+    ) {
+      await page.keyboard.press('Tab');
+    }
+    await expect(target).toBeFocused();
+  };
+
+  await expect(first).toBeInViewport();
+  await results.focus();
+  await page.keyboard.press('End');
+  await expect(last).toBeInViewport();
+  const lastCard = results.getByRole('button').filter({ hasText: 'Scroll Movie 35' });
+  await tabTo(lastCard);
+  await page.setViewportSize({ width: 550, height: 600 });
+  await expect(lastCard).toBeFocused();
+  await results.focus();
+  await page.keyboard.press('Home');
+  await expect(first).toBeInViewport();
+  await results.focus();
+  await page.keyboard.press('End');
+  await expect(last).toBeInViewport();
+
+  await page.getByRole('button', { name: 'Display', exact: true }).click();
+  await page.getByRole('radio', { name: 'Table' }).check();
+  await results.focus();
+  await page.keyboard.press('Home');
+  await expect(first).toBeInViewport();
+  await results.focus();
+  await page.keyboard.press('End');
+  await expect(last).toBeInViewport();
+  await tabTo(results.getByRole('button', { name: 'Open Scroll Movie 35' }));
+  await page.keyboard.press('Enter');
+  const editor = page.getByRole('dialog', { name: 'Edit movie' });
+  await expect(editor).toBeVisible();
+  await closeEditor(editor);
+  await page.getByRole('radio', { name: 'Cards' }).check();
+  await results.focus();
+  await page.keyboard.press('End');
+  await expect(last).toBeInViewport();
+  await results.focus();
+  await page.keyboard.press('Home');
+  await expect(first).toBeInViewport();
+});

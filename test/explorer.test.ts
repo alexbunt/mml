@@ -159,7 +159,7 @@ test('explorer config and mutation schemas strictly validate versioned payloads'
   expect(explorerConfigSchema.parse(base)).toEqual(base);
   expect(explorerConfigsEqual(base, { ...base })).toBe(true);
   expect(explorerConfigsEqual(base, { ...base, search: 'dune' })).toBe(false);
-  expect(explorerConfigsEqual(base, { ...base, layout: 'list' })).toBe(false);
+  expect(explorerConfigsEqual(base, { ...base, layout: 'table' })).toBe(false);
 
   const customized = {
     version: 1 as const,
@@ -169,7 +169,9 @@ test('explorer config and mutation schemas strictly validate versioned payloads'
     priority: 'urgent' as const,
     tag: 'sci-fi',
     sort: 'Priority' as const,
-    layout: 'list' as const
+    layout: 'table' as const,
+    cardSettings: {},
+    tableSettings: {}
   };
   expect(explorerConfigSchema.parse(customized)).toEqual(customized);
 
@@ -177,7 +179,9 @@ test('explorer config and mutation schemas strictly validate versioned payloads'
     { ...base, version: 2 },
     { ...base, extra: true },
     { ...base, sort: 'Unknown' },
-    { ...base, layout: 'table' },
+    { ...base, layout: 'grid' },
+    { ...base, cardSettings: { extra: true } },
+    { ...base, tableSettings: { extra: true } },
     { ...base, format: 'book' },
     { ...base, status: 'watching' },
     { ...base, priority: 'critical' },
