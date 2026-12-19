@@ -33,6 +33,7 @@ export const catalog = pgTable(
       .default(sql`'{}'::text[]`),
     metadata: jsonb().$type<CatalogEntry['metadata']>().notNull(),
     revision: integer().notNull().default(1),
+    blocked: boolean().notNull().default(false),
     parentId: uuid('parent_id').generatedAlwaysAs(sql`(metadata ->> 'parentId')::uuid`),
     volumeId: uuid('volume_id').generatedAlwaysAs(sql`(metadata ->> 'volumeId')::uuid`)
   },
@@ -132,12 +133,26 @@ export const tracking = pgTable(
     priority: text().$type<Priority>().notNull(),
     rating: doublePrecision(),
     favourite: boolean().notNull(),
-    notes: text().notNull(),
     tags: text().array().notNull(),
     progress: jsonb().$type<Progress>().notNull(),
     queueOrder: doublePrecision('queue_order').notNull(),
     history: jsonb().$type<Tracking['history']>().notNull(),
     updatedAt: text('updated_at').notNull()
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.entryId] })]
+);
+
+export const privateNotes = pgTable(
+  'private_notes',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    entryId: uuid('entry_id')
+      .notNull()
+      .references(() => catalog.id, { onDelete: 'cascade' }),
+    notes: text().notNull(),
+    version: integer().notNull()
   },
   (table) => [primaryKey({ columns: [table.userId, table.entryId] })]
 );

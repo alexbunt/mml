@@ -28,6 +28,7 @@
   } from './catalog';
   import type { Library } from './library.svelte';
   import SeasonBrowser from './SeasonBrowser.svelte';
+  import PrivateNotes from './PrivateNotes.svelte';
   import {
     changeStatus,
     libraryEntrySchema,
@@ -189,6 +190,9 @@
       | 'saveEntryTracking'
       | 'canonicalIdOf'
       | 'readEntryItem'
+      | 'readNotes'
+      | 'saveNotes'
+      | 'retryNotes'
     >;
     initial: LibraryEntry | null;
     untracked?: SeriesEntry | null;
@@ -201,6 +205,7 @@
   let stashedSeries = $state.raw<StashedSeries | null>(null);
   const expandedSeasons = new SvelteSet<string>();
   let entry = $state<MediaEntry>();
+  let notesEntry = $state<EditableEntry>();
   let previewSeasonCount = $state<number | null>(null);
   let query = $state('');
   let searchFormat = $state<SearchFormat>('all');
@@ -331,10 +336,7 @@
     return true;
   }
 
-  function loadCatalogEntry(
-    target: SeriesEntry | SeasonEntry | EpisodeEntry,
-    existing?: LibraryEntry
-  ) {
+  function loadCatalogEntry(target: EditableEntry, existing?: LibraryEntry) {
     return loadEditable(existing ?? library.draftFor(target), !existing);
   }
 
@@ -363,7 +365,7 @@
         autoHistory,
         historyOpen
       };
-      loadCatalogEntry(part, existing);
+      await loadCatalogEntry(part, existing);
     } catch (error) {
       message = (error as Error).message;
     } finally {
@@ -396,10 +398,7 @@
         return;
       }
     } else if (untracked) {
-      if (!loadCatalogEntry(untracked, library.itemFor(untracked.id))) {
-        close();
-        return;
-      }
+      void loadCatalogEntry(untracked, library.itemFor(untracked.id));
     }
     dialog.showModal();
     if (refreshTarget && hasTmdbMediaReference(refreshTarget)) {
@@ -727,11 +726,11 @@
   function startNewEdit() {
     if (!item) return;
     const current = library.itemFor(library.canonicalIdOf(item.entry.id));
-    const target = current ?? library.draftFor(item.entry);
+    const target = item.entry;
     conflictDraft = '';
     saveError = '';
     retryAction = undefined;
-    loadEditable(target, !current);
+    void loadCatalogEntry(target, current);
   }
 
   async function requestClose() {
@@ -842,7 +841,7 @@
   <div class="between mb-6">
     <h2 id="editor-title">{item ? formatMeta[item.entry.format].heading : 'Add media'}</h2>
     <div class="header-actions">
-      {#if item && !confirmDelete}
+      {#if item && !confirmDelete && !notesEntry}
         <button
           type="button"
           class={['fav-badge', { loved: item.tracking.favourite }]}
@@ -860,7 +859,14 @@
       </button>
     </div>
   </div>
-  {#if !item && !entry}
+  {#if notesEntry}
+    <PrivateNotes
+      {library}
+      entry={notesEntry}
+      close={() => (notesEntry = undefined)}
+      onBusy={(value) => (pending = value ? 'notes' : undefined)}
+    />
+  {:else if !item && !entry}
     <div class="format-toggle mb-3" role="group" aria-label="Search format">
       {#each [['all', 'All'], ['movie', 'Movies'], ['tv', 'TV']] as [value, label] (value)}
         <button
@@ -915,6 +921,16 @@
             />{/if}
           <small>{inLibrary ? 'In library' : 'In catalog · Add to library'}</small>
         </button>
+        {#if !inLibrary}
+          <button
+            type="button"
+            class="link"
+            disabled={busy}
+            onclick={() => (notesEntry = candidate)}
+          >
+            Edit notes
+          </button>
+        {/if}
         {#if candidate.format === 'series' && !inLibrary}
           <button
             type="button"
@@ -922,7 +938,7 @@
             disabled={busy}
             aria-label={`Browse seasons for ${candidate.title}`}
             onclick={() => {
-              loadCatalogEntry(candidate);
+              void loadCatalogEntry(candidate);
               if (hasTmdbMediaReference(candidate)) {
                 void library.refreshMedia(candidate).catch(() => {});
               }
@@ -1377,13 +1393,26 @@
           <label>
             Tags<input bind:value={tags} placeholder="Separate tags with commas" readonly={busy} />
           </label>
-          <label>
-            Private notes<textarea
-              bind:value={item.tracking.notes}
-              maxlength="20000"
-              rows="2"
-              readonly={busy}></textarea>
-          </label>
+          {#if isUntracked}
+            <button
+              type="button"
+              class="link justify-self-start"
+              disabled={busy}
+              onclick={() => {
+                if (item) notesEntry = { ...item.entry, id: library.canonicalIdOf(item.entry.id) };
+              }}
+            >
+              Edit notes
+            </button>
+          {:else}
+            <label>
+              Private notes<textarea
+                bind:value={item.tracking.notes}
+                maxlength="20000"
+                rows="2"
+                readonly={busy}></textarea>
+            </label>
+          {/if}
           <div class="between actions">
             {#if !isUntracked}
               <button

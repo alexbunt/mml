@@ -1,3 +1,5 @@
+/// <reference types="bun" />
+
 import { expect, test, type Page } from '@playwright/test';
 import type { CatalogEntry } from '../src/lib/catalog';
 import type { LibraryEntry } from '../src/lib/tracking';
@@ -114,7 +116,7 @@ test('imports an untracked TV hierarchy, then records connected viewing and bulk
   expect(await (await page.request.get(`http://127.0.0.1:${controlPort}/${id}`)).json()).toEqual(
     beforeBrowse
   );
-  expect((await tracking(page, userId)).some(({ entry }) => entry.id === series.id)).toBe(false);
+  expect(await tracking(page, userId)).toEqual([]);
   await closeEditor(catalogEditor);
 
   await page.getByRole('button', { name: 'Add', exact: true }).click();
@@ -144,8 +146,18 @@ test('imports an untracked TV hierarchy, then records connected viewing and bulk
   await expect(editor.getByText('E1: Special Feature')).toBeVisible();
   await editor.getByRole('button', { name: /^Season 1/ }).click();
   const keys: string[] = [];
+  const firstSeason = seasons.find((season) => season.metadata.number === 1)!;
+  const thirdEpisode = parts.find((entry) => entry.title === 'First 3')!;
   await page.route('**/api/tracking', async (route) => {
-    if (route.request().method() !== 'PUT') return route.continue();
+    if (route.request().method() !== 'POST') return route.continue();
+    const operation = route.request().postDataJSON();
+    expect(operation).toMatchObject({
+      kind: 'season',
+      seasonId: firstSeason.id,
+      episodeId: thirdEpisode.id,
+      items: [{ entryId: thirdEpisode.id }],
+      seasonTracking: { entryId: firstSeason.id }
+    });
     keys.push(route.request().headers()['idempotency-key']);
     if (keys.length === 1) return route.abort('failed');
     return route.continue();
@@ -154,9 +166,18 @@ test('imports an untracked TV hierarchy, then records connected viewing and bulk
   await third.click();
   await expect(editor.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
   await expect(third).not.toBeChecked();
-  expect((await tracking(page, userId)).some(({ entry }) => entry.title === 'First 3')).toBe(false);
+  const failed = await tracking(page, userId);
+  expect(failed.some(({ entry }) => entry.id === thirdEpisode.id)).toBe(false);
+  expect(failed.some(({ entry }) => entry.id === firstSeason.id)).toBe(false);
   await editor.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect(third).toBeChecked();
+  const confirmed = await tracking(page, userId);
+  expect(confirmed.find(({ entry }) => entry.id === thirdEpisode.id)?.tracking.status).toBe(
+    'completed'
+  );
+  expect(confirmed.find(({ entry }) => entry.id === firstSeason.id)?.tracking.status).toBe(
+    'in-progress'
+  );
   expect(keys).toHaveLength(2);
   expect(keys[0]).toBeTruthy();
   expect(keys[1]).toBe(keys[0]);
@@ -181,6 +202,7 @@ test('imports an untracked TV hierarchy, then records connected viewing and bulk
   await expect(editor.getByRole('checkbox', { name: 'Mark First 1 watched' })).toBeChecked();
   await expect(editor.getByRole('checkbox', { name: 'Mark First 2 watched' })).toBeChecked();
   await editor.getByRole('button', { name: 'Mark Season 2 watched' }).click();
+  await editor.getByRole('button', { name: /^Season 2/ }).click();
   await expect(editor.getByRole('checkbox', { name: 'Mark Second 2 watched' })).toBeChecked();
   await expect(editor.getByRole('checkbox', { name: 'Mark Second 3 watched' })).not.toBeChecked();
   await closeEditor(editor);
@@ -351,12 +373,20 @@ test('TV edits retry after a lost connection and preserve stale drafts across fo
   await editor.getByRole('button', { name: /^Manual season/ }).click();
   await editor.getByRole('button', { name: /E1: Manual episode/ }).click();
   const episode = page.getByRole('dialog', { name: 'Edit episode' });
+  await episode.getByRole('button', { name: 'Edit notes' }).click();
+  await episode.getByLabel('Private notes').fill('Retry this episode edit');
+  await episode.getByRole('button', { name: 'Save notes' }).click();
+  await expect(episode.getByText('Notes saved')).toBeVisible();
+  expect(
+    (await tracking(page, userId)).find(({ entry }) => entry.title === 'Manual episode')
+  ).toBeUndefined();
+  await episode.getByRole('button', { name: 'Back', exact: true }).click();
 
   await page.route('**/api/tracking', async (route) => {
     if (route.request().method() === 'PUT') await route.abort('failed');
     else await route.continue();
   });
-  await episode.getByLabel('Private notes').fill('Retry this episode edit');
+  await episode.getByLabel('Tags').fill('retry');
   await expect(episode.getByRole('button', { name: 'Retry save' })).toBeVisible();
   expect(
     (await tracking(page, userId)).find(({ entry }) => entry.title === 'Manual episode')

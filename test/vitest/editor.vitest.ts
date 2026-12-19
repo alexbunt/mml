@@ -105,6 +105,13 @@ function makeLibrary(
     itemFor,
     canonicalIdOf: (id: string) => id,
     readEntryItem: async (id: string) => itemFor(id),
+    readNotes: vi.fn<Library['readNotes']>().mockImplementation(async (entryId) => ({
+      entryId,
+      notes: '',
+      version: 0
+    })),
+    saveNotes: vi.fn<Library['saveNotes']>(),
+    retryNotes: vi.fn<Library['retryNotes']>(),
     request,
     add,
     importTmdbSeries,
@@ -193,6 +200,28 @@ describe('Editor.svelte', () => {
     render(Editor, { library, initial: trackEntry(series, 1024), close: vi.fn() });
     expect(screen.queryByRole('button', { name: 'Refresh from TMDB' })).toBeNull();
     expect(library.refreshMedia).not.toHaveBeenCalled();
+  });
+
+  it('saves first tracking without reading private notes', async () => {
+    const series: Extract<CatalogEntry, { format: 'series' }> = {
+      id: crypto.randomUUID(),
+      format: 'series',
+      title: 'Untracked series',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { seriesStatus: 'ongoing' }
+    };
+    const { library, saveEntryTracking } = makeLibrary({ catalog: [series] });
+    library.readNotes.mockRejectedValue(new Error('Notes unavailable'));
+    render(Editor, { library, initial: null, untracked: series, close: vi.fn() });
+    await fireEvent.click(screen.getByRole('tab', { name: 'Details' }));
+    await fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'in-progress' } });
+    await screen.findByText('Changes saved');
+    expect(library.readNotes).not.toHaveBeenCalled();
+    expect(saveEntryTracking).toHaveBeenCalledOnce();
   });
 
   it('reversibly switches statuses without clobbering manual progress edits', async () => {
@@ -1237,6 +1266,88 @@ describe('Editor.svelte', () => {
     await vi.waitFor(() => expect(markSeasonWatched).toHaveBeenCalledWith(season2Id));
   });
 
+  it('edits untracked TV notes without creating tracking', async () => {
+    const seriesId = crypto.randomUUID();
+    const seasonId = await partId(seriesId, 'season', 1);
+    const episodeId = await partId(seasonId, 'episode', 1);
+    const series: Extract<CatalogEntry, { format: 'series' }> = {
+      id: seriesId,
+      format: 'series',
+      title: 'Severance',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { seriesStatus: 'ongoing' }
+    };
+    const season: CatalogEntry = {
+      id: seasonId,
+      format: 'season',
+      title: 'Season 1',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { parentId: seriesId, number: 1 }
+    };
+    const episode: CatalogEntry = {
+      id: episodeId,
+      format: 'episode',
+      title: 'Pilot',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      metadata: { parentId: seasonId, number: 1, runtime: 50 }
+    };
+    const { library, saveEntryTracking } = makeLibrary({ catalog: [series, season, episode] });
+    const values = new Map<string, { notes: string; version: number }>();
+    library.readNotes.mockImplementation(async (entryId) => ({
+      entryId,
+      ...(values.get(entryId) ?? { notes: '', version: 0 })
+    }));
+    library.saveNotes.mockImplementation(async (entryId, notes, version) => {
+      const result = { entryId, notes, version: version + 1 };
+      values.set(entryId, result);
+      return result;
+    });
+
+    render(Editor, { library, initial: null, untracked: series, close: vi.fn() });
+    expect(library.readNotes).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole('tab', { name: 'Details' }));
+
+    async function editNotes(value: string) {
+      await fireEvent.click(screen.getByRole('button', { name: 'Edit notes' }));
+      const field = await screen.findByLabelText<HTMLTextAreaElement>('Private notes');
+      await fireEvent.input(field, { target: { value } });
+      await fireEvent.click(screen.getByRole('button', { name: 'Save notes' }));
+      await screen.findByText('Notes saved');
+      expect(field.value).toBe(value);
+      await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    }
+
+    await editNotes('Series note');
+    await fireEvent.click(screen.getByRole('tab', { name: 'Seasons (1)' }));
+    await fireEvent.click(screen.getByRole('button', { name: /^Season 1/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /E1: Pilot/ }));
+    await editNotes('Episode note');
+    await fireEvent.click(screen.getByRole('button', { name: 'Back to Severance' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit Season 1' }));
+    await editNotes('Season note');
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit notes' }));
+    expect((await screen.findByLabelText<HTMLTextAreaElement>('Private notes')).value).toBe(
+      'Season note'
+    );
+    expect(library.saveNotes).toHaveBeenCalledTimes(3);
+    expect(saveEntryTracking).not.toHaveBeenCalled();
+    expect(library.isInLibrary(series)).toBe(false);
+    expect(library.isInLibrary(season)).toBe(false);
+    expect(library.isInLibrary(episode)).toBe(false);
+  });
+
   it('opens an episode and a season in the full editor with runtime validation, queue, notes, tags, and manual history edits', async () => {
     const seriesId = crypto.randomUUID();
     const season1Id = await partId(seriesId, 'season', 1);
@@ -1278,7 +1389,7 @@ describe('Editor.svelte', () => {
 
     const { library, saveEntryTracking } = makeLibrary({
       catalog: [series, season1, ep1],
-      items: [trackEntry(series, 1024)]
+      items: [trackEntry(series, 1024), trackEntry(season1, 1024), trackEntry(ep1, 1024)]
     });
 
     render(Editor, { library, initial: trackEntry(series, 1024), close: vi.fn() });

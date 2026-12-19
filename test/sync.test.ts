@@ -15,7 +15,15 @@ import {
 } from '../src/lib/server/catalog';
 import { user } from '../src/lib/server/auth-schema';
 import { db } from '../src/lib/server/db';
-import { fetchJobs, fetchProviders } from '../src/lib/server/movie-schema';
+import {
+  catalog,
+  catalogMutations,
+  fetchJobs,
+  fetchProviders,
+  privateNotes,
+  tracking,
+  trackingMutations
+} from '../src/lib/server/movie-schema';
 import { enqueueFetchJob, processNextFetchJob } from '../src/lib/server/fetch-queue';
 import {
   loadAndImportTmdbSeason,
@@ -42,6 +50,7 @@ type Account = { id: string; cookie: string };
 type CatalogResult = { entry: CatalogEntry; library: LibraryEntry | null };
 type Resource = 'catalog' | 'tracking' | 'ownership';
 type Ownership = { editionId: string; owned: boolean };
+type Notes = { entryId: string; notes: string; version: number };
 
 async function registerUser(): Promise<Account> {
   const signup = await fetch(origin + '/api/auth/sign-up/email', {
@@ -75,6 +84,26 @@ function get(path: Resource, account: Account, etag?: string) {
 function mutate(path: Resource, account: Account, body: unknown, key = crypto.randomUUID()) {
   return fetch(`${origin}/api/${path}`, {
     method: path === 'catalog' ? 'POST' : 'PUT',
+    headers: {
+      cookie: account.cookie,
+      origin,
+      'Content-Type': 'application/json',
+      'X-MML-User': account.id,
+      'Idempotency-Key': key
+    },
+    body: JSON.stringify(body)
+  });
+}
+
+function getNotes(account: Account, entryId: string) {
+  return fetch(`${origin}/api/notes?entryId=${encodeURIComponent(entryId)}`, {
+    headers: { cookie: account.cookie, 'X-MML-User': account.id }
+  });
+}
+
+function putNotes(account: Account, body: Notes, key: string = crypto.randomUUID()) {
+  return fetch(`${origin}/api/notes`, {
+    method: 'PUT',
     headers: {
       cookie: account.cookie,
       origin,
@@ -139,6 +168,181 @@ function part(format: PartEntry['format'], title: string, parentId: string, numb
 async function save(account: Account, entry: CatalogEntry, track = false) {
   return json<CatalogResult>(await mutate('catalog', account, { entry, track }));
 }
+
+test.skipIf(!integration)(
+  'private Notes are independent of Tracking, isolated, replay-safe, retained and cascaded',
+  async () => {
+    const [alice, bob] = await Promise.all([registerUser(), registerUser()]);
+    const { entry: movie } = await save(alice, entry('Private notes', 2026));
+    const empty = { entryId: movie.id, notes: '', version: 0 };
+    const first = { ...empty, notes: 'Alice private notes' };
+    const saved = { ...first, version: 1 };
+
+    expect(await json<Notes>(await getNotes(alice, movie.id))).toEqual(empty);
+    expect(await json<Notes>(await getNotes(bob, movie.id))).toEqual(empty);
+    const key = crypto.randomUUID();
+    const lost = await putNotes(alice, first, key);
+    expect(lost.status).toBe(200);
+    await lost.body?.cancel();
+    expect(await json<Notes>(await putNotes(alice, first, key))).toEqual(saved);
+    expect(await json<Notes>(await getNotes(alice, movie.id))).toEqual(saved);
+    expect(await json<LibraryEntry[]>(await get('tracking', alice))).toEqual([]);
+    expect(await json<Notes>(await getNotes(bob, movie.id))).toEqual(empty);
+
+    const bobNotes = { ...empty, notes: 'Bob private notes' };
+    expect(await json<Notes>(await putNotes(bob, bobNotes))).toEqual({ ...bobNotes, version: 1 });
+    const updated = { ...saved, notes: 'Alice newer notes' };
+    const current = { ...updated, version: 2 };
+    expect(await json<Notes>(await putNotes(alice, updated))).toEqual(current);
+    expect(await json<Notes>(await putNotes(alice, first, key))).toEqual(current);
+    expect((await putNotes(alice, first)).status).toBe(409);
+    expect((await putNotes(alice, { ...first, notes: 'reused key' }, key)).status).toBe(409);
+    expect((await putNotes(alice, first, 'invalid')).status).toBe(400);
+    expect(await json<Notes>(await getNotes(alice, movie.id))).toEqual(current);
+    expect(await json<Notes>(await getNotes(bob, movie.id))).toEqual({
+      ...bobNotes,
+      version: 1
+    });
+
+    const shared = await json<CatalogEntry[]>(await get('catalog', bob));
+    expect(shared.find((item) => item.id === movie.id)).toEqual(movie);
+    expect(JSON.stringify(shared)).not.toContain('Alice newer notes');
+    expect(JSON.stringify(shared)).not.toContain('Bob private notes');
+    const lookup = await save(bob, movie);
+    expect(lookup).toEqual({ entry: movie, library: null });
+
+    const tracked = await save(alice, movie, true);
+    expect(tracked.library!.tracking.notes).toBe('Alice newer notes');
+    const removed = await json<LibraryEntry>(
+      await mutate('tracking', alice, { ...tracked.library!.tracking, deleted: true })
+    );
+    expect(removed.tracking.notes).toBe('Alice newer notes');
+    expect(await json<Notes>(await getNotes(alice, movie.id))).toEqual(current);
+    const restored = await save(alice, movie, true);
+    expect(restored.library!.tracking).toMatchObject({
+      deleted: false,
+      notes: 'Alice newer notes'
+    });
+
+    const beforeNotesEdit = await get('tracking', alice);
+    const trackingTag = beforeNotesEdit.headers.get('etag') ?? '';
+    expect(trackingTag).not.toBe('');
+    const third = { ...current, notes: 'Edited while tracked' };
+    expect(await json<Notes>(await putNotes(alice, third))).toEqual({ ...third, version: 3 });
+    const refreshedTracking = await get('tracking', alice, trackingTag);
+    expect(refreshedTracking.status).toBe(200);
+    const [refreshed] = await json<LibraryEntry[]>(refreshedTracking);
+    expect(refreshed.tracking.notes).toBe('Edited while tracked');
+    const editorSave = await json<LibraryEntry>(
+      await mutate('tracking', alice, { ...refreshed.tracking, notes: 'Edited in Tracking' })
+    );
+    expect(editorSave.tracking.notes).toBe('Edited in Tracking');
+    expect(await json<Notes>(await getNotes(alice, movie.id))).toEqual({
+      entryId: movie.id,
+      notes: 'Edited in Tracking',
+      version: 4
+    });
+
+    const absentId = crypto.randomUUID();
+    expect((await getNotes(alice, absentId)).status).toBe(404);
+    expect(
+      (await putNotes(alice, { entryId: absentId, notes: 'missing', version: 0 })).status
+    ).toBe(404);
+    for (const account of [
+      { id: '', cookie: '' },
+      { id: alice.id, cookie: '' },
+      { id: bob.id, cookie: alice.cookie }
+    ]) {
+      expect((await getNotes(account, movie.id)).status).toBe(401);
+      expect((await putNotes(account, first)).status).toBe(401);
+    }
+
+    await db.delete(catalogMutations).where(eq(catalogMutations.entryId, movie.id));
+    await db.delete(tracking).where(eq(tracking.entryId, movie.id));
+    await db.delete(catalog).where(eq(catalog.id, movie.id));
+    expect(await db.select().from(privateNotes).where(eq(privateNotes.entryId, movie.id))).toEqual(
+      []
+    );
+    expect((await getNotes(alice, movie.id)).status).toBe(404);
+
+    const { entry: other } = await save(bob, entry('Notes owner cascade', 2026));
+    await json<Notes>(
+      await putNotes(bob, { entryId: other.id, notes: 'Owner cascade', version: 0 })
+    );
+    await db.delete(user).where(eq(user.id, bob.id));
+    expect(await db.select().from(privateNotes).where(eq(privateNotes.entryId, other.id))).toEqual(
+      []
+    );
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  'blocked catalog entries suppress private Notes and receipt replay until unblocked',
+  async () => {
+    const alice = await registerUser();
+    const { entry: movie } = await save(alice, entry('Blocked notes', 2026), true);
+    const notes = { entryId: movie.id, notes: 'Private blocked note', version: 0 };
+    const key = crypto.randomUUID();
+    const saved = { ...notes, version: 1 };
+    expect(await json<Notes>(await putNotes(alice, notes, key))).toEqual(saved);
+
+    const [beforeTrackingSave] = await json<LibraryEntry[]>(await get('tracking', alice));
+    const tracked = await json<LibraryEntry>(
+      await mutate('tracking', alice, { ...beforeTrackingSave.tracking, notes: notes.notes })
+    );
+    expect(tracked.tracking.notes).toBe(notes.notes);
+    expect(await json<Notes>(await getNotes(alice, movie.id))).toEqual(saved);
+    const editedNotes = 'Edited private blocked note';
+    const edited = await json<LibraryEntry>(
+      await mutate('tracking', alice, { ...tracked.tracking, notes: editedNotes })
+    );
+    expect(edited.tracking.notes).toBe(editedNotes);
+    const editedSaved = { ...saved, notes: editedNotes, version: 2 };
+    expect(await json<Notes>(await getNotes(alice, movie.id))).toEqual(editedSaved);
+    const receipts = await db
+      .select({ payload: trackingMutations.payload })
+      .from(trackingMutations)
+      .where(eq(trackingMutations.userId, alice.id));
+    expect(receipts.length).toBeGreaterThan(0);
+    expect(JSON.stringify(receipts)).not.toContain(notes.notes);
+    expect(JSON.stringify(receipts)).not.toContain(editedNotes);
+
+    const visibleTracking = await get('tracking', alice);
+    const visibleTag = visibleTracking.headers.get('etag') ?? '';
+    expect(visibleTag).not.toBe('');
+    expect((await get('tracking', alice, visibleTag)).status).toBe(304);
+
+    await db.update(catalog).set({ blocked: true }).where(eq(catalog.id, movie.id));
+    expect((await getNotes(alice, movie.id)).status).toBe(404);
+    expect((await putNotes(alice, { ...saved, notes: 'Blocked edit', version: 2 })).status).toBe(
+      404
+    );
+    expect((await putNotes(alice, notes, key)).status).toBe(404);
+    expect((await mutate('tracking', alice, edited.tracking)).status).toBe(404);
+    const blockedResponse = await get('tracking', alice, visibleTag);
+    expect(blockedResponse.status).toBe(200);
+    const blockedTag = blockedResponse.headers.get('etag') ?? '';
+    expect(blockedTag).not.toBe('');
+    expect(blockedTag).not.toBe(visibleTag);
+    const blockedTracking = await json<LibraryEntry[]>(blockedResponse);
+    expect(JSON.stringify(blockedTracking)).not.toContain(notes.notes);
+    expect(JSON.stringify(blockedTracking)).not.toContain(editedNotes);
+    expect((await get('tracking', alice, blockedTag)).status).toBe(304);
+
+    await db.update(catalog).set({ blocked: false }).where(eq(catalog.id, movie.id));
+    expect(await json<Notes>(await getNotes(alice, movie.id))).toEqual(editedSaved);
+    expect(await json<Notes>(await putNotes(alice, notes, key))).toEqual(editedSaved);
+    const unblockedResponse = await get('tracking', alice, blockedTag);
+    expect(unblockedResponse.status).toBe(200);
+    expect(unblockedResponse.headers.get('etag')).toBe(visibleTag);
+    const unblockedTracking = await json<LibraryEntry[]>(unblockedResponse);
+    expect(unblockedTracking.find((item) => item.entry.id === movie.id)?.tracking.notes).toBe(
+      editedNotes
+    );
+  },
+  20000
+);
 
 test.skipIf(!integration)(
   'first custom Tracking save is atomic, conflicts with competing creates, and stays private',

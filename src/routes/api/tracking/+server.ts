@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { RequestHandler } from '@sveltejs/kit';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -18,6 +19,7 @@ import {
 } from '#lib/server/catalog.ts';
 import { db } from '#lib/server/db.ts';
 import { catalog, tracking, trackingMutations } from '#lib/server/movie-schema.ts';
+import { lockNotesOwner, writeTrackingNotes } from '#lib/server/notes.ts';
 
 const uuid = z.uuid().toLowerCase();
 const batchSchema = z.discriminatedUnion('kind', [
@@ -45,7 +47,9 @@ async function currentRows(tx: Tx, userId: string, ids: string[]): Promise<Libra
     .select({ entry: catalogEntryColumns, tracking: trackingColumns })
     .from(tracking)
     .innerJoin(catalog, eq(catalog.id, tracking.entryId))
-    .where(and(eq(tracking.userId, userId), inArray(tracking.entryId, ids)));
+    .where(
+      and(eq(tracking.userId, userId), inArray(tracking.entryId, ids), eq(catalog.blocked, false))
+    );
   const byId = new Map(rows.map((row) => [row.tracking.entryId, row as LibraryEntry]));
   return ids.flatMap((id) => {
     const row = byId.get(id);
@@ -62,6 +66,7 @@ async function receipt(tx: Tx, userId: string, id: string, kind: string, payload
   if (previous.kind !== kind || previous.payload !== payload)
     return error('Mutation ID already used for a different operation.', 409);
   const rows = await currentRows(tx, userId, previous.entryIds);
+  if (kind === 'single' && !rows[0]) return error('Entry not found.', 404);
   return Response.json(kind === 'single' ? rows[0] : rows);
 }
 
@@ -76,16 +81,18 @@ async function saveReceipt(
   await tx.insert(trackingMutations).values({ userId, id, kind, payload, entryIds });
 }
 
-async function lockUser(tx: Tx, userId: string) {
-  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`tracking:${userId}`}, 0))`);
-}
-
 async function queueEnd(tx: Tx, userId: string) {
   const rows = await tx
     .select({ entryId: tracking.entryId, queueOrder: tracking.queueOrder })
     .from(tracking)
+    .innerJoin(catalog, eq(catalog.id, tracking.entryId))
     .where(
-      and(eq(tracking.userId, userId), eq(tracking.deleted, false), eq(tracking.status, 'queued'))
+      and(
+        eq(tracking.userId, userId),
+        eq(tracking.deleted, false),
+        eq(tracking.status, 'queued'),
+        eq(catalog.blocked, false)
+      )
     );
   rows.sort((a, b) => a.queueOrder - b.queueOrder || a.entryId.localeCompare(b.entryId));
   const max = rows.at(-1)?.queueOrder ?? 0;
@@ -109,15 +116,15 @@ export const GET: RequestHandler = async ({ locals, request }) => {
       })
       .from(tracking)
       .innerJoin(catalog, eq(catalog.id, tracking.entryId))
-      .where(eq(tracking.userId, userId));
-    const etag = meta?.etag ?? 'W/"tracking-0-0-0"';
+      .where(and(eq(tracking.userId, userId), eq(catalog.blocked, false)));
+    const etag = meta.etag;
     if (match === etag) return new Response(null, { status: 304, headers: { etag } });
   }
   const rows = await db
     .select({ entry: catalogEntryColumns, tracking: trackingColumns, revision: catalog.revision })
     .from(tracking)
     .innerJoin(catalog, eq(catalog.id, tracking.entryId))
-    .where(eq(tracking.userId, userId));
+    .where(and(eq(tracking.userId, userId), eq(catalog.blocked, false)));
   const etag = `W/"tracking-${rows.length}-${rows.reduce((sum, row) => sum + row.tracking.version, 0)}-${rows.reduce((sum, row) => sum + row.revision, 0)}"`;
   return Response.json(
     rows.map(({ entry, tracking: item }) => ({ entry, tracking: item }) as LibraryEntry),
@@ -132,16 +139,17 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
   const input = trackingSchema.safeParse(await request.json().catch(() => null));
   if (!input.success) return error(input.error.issues[0].message, 400);
   const next = input.data;
-  const payload = JSON.stringify(next);
+  const payload = createHash('sha256').update(JSON.stringify(next)).digest('hex');
   return db.transaction(async (tx) => {
     await lockCatalogClaims(tx, [next.entryId], []);
-    await lockUser(tx, userId);
+    await lockNotesOwner(tx, userId);
     const replay = await receipt(tx, userId, key.data, 'single', payload);
     if (replay) return replay;
     const [entry] = await tx
       .select(catalogEntryColumns)
       .from(catalog)
-      .where(eq(catalog.id, next.entryId));
+      .where(and(eq(catalog.id, next.entryId), eq(catalog.blocked, false)))
+      .for('share');
     if (!entry) return error('Entry not found.', 404);
     const [current] = await currentRows(tx, userId, [next.entryId]);
     if ((!current && next.version !== 0) || (current && current.tracking.version !== next.version))
@@ -162,11 +170,11 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
         .insert(tracking)
         .values({ ...values, userId, entryId: next.entryId, version, lastMutationId: key.data });
     }
+    if (!current || current.tracking.notes !== next.notes)
+      await writeTrackingNotes(tx, userId, next.entryId, next.notes, !current);
     await saveReceipt(tx, userId, key.data, 'single', payload, [next.entryId]);
-    return Response.json({
-      entry: entry as CatalogEntry,
-      tracking: { entryId: next.entryId, ...values, version }
-    } satisfies LibraryEntry);
+    const [saved] = await currentRows(tx, userId, [next.entryId]);
+    return Response.json(saved);
   });
 };
 
@@ -177,7 +185,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
   const input = batchSchema.safeParse(await request.json().catch(() => null));
   if (!input.success) return error(input.error.issues[0].message, 400);
   const operation = input.data;
-  const payload = JSON.stringify(operation);
+  const payload = createHash('sha256').update(JSON.stringify(operation)).digest('hex');
   return db.transaction(async (tx) => {
     if (operation.kind === 'season')
       await lockCatalogClaims(
@@ -185,7 +193,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         [operation.seasonId, ...operation.items.map((item) => item.entryId)],
         []
       );
-    await lockUser(tx, userId);
+    await lockNotesOwner(tx, userId);
     const replay = await receipt(tx, userId, key.data, operation.kind, payload);
     if (replay) return replay;
     if (operation.kind === 'queue') {
@@ -197,14 +205,24 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         operation.order.some((id) => !observedIds.includes(id))
       )
         return error('Queue order must contain each observed entry exactly once.', 400);
+      if (observedIds.length) {
+        const targets = await tx
+          .select({ blocked: catalog.blocked })
+          .from(catalog)
+          .where(inArray(catalog.id, observedIds))
+          .for('share');
+        if (targets.some((target) => target.blocked)) return error('Entry not found.', 404);
+      }
       const rows = await tx
         .select({ entryId: tracking.entryId, queueOrder: tracking.queueOrder })
         .from(tracking)
+        .innerJoin(catalog, eq(catalog.id, tracking.entryId))
         .where(
           and(
             eq(tracking.userId, userId),
             eq(tracking.deleted, false),
-            eq(tracking.status, 'queued')
+            eq(tracking.status, 'queued'),
+            eq(catalog.blocked, false)
           )
         );
       rows.sort((a, b) => a.queueOrder - b.queueOrder || a.entryId.localeCompare(b.entryId));
@@ -234,12 +252,17 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     const [season] = await tx
       .select(catalogEntryColumns)
       .from(catalog)
-      .where(eq(catalog.id, operation.seasonId));
+      .where(and(eq(catalog.id, operation.seasonId), eq(catalog.blocked, false)))
+      .for('share');
     if (!season || season.format !== 'season') return error('Season not found.', 404);
-    const episodes = await tx
-      .select(catalogEntryColumns)
+    const episodeRows = await tx
+      .select({ entry: catalogEntryColumns, blocked: catalog.blocked })
       .from(catalog)
-      .where(and(eq(catalog.parentId, operation.seasonId), eq(catalog.format, 'episode')));
+      .where(and(eq(catalog.parentId, operation.seasonId), eq(catalog.format, 'episode')))
+      .for('share');
+    if (episodeRows.some(({ entry, blocked }) => blocked && ids.includes(entry.id)))
+      return error('Entry not found.', 404);
+    const episodes = episodeRows.map(({ entry }) => entry);
     if (
       !operation.episodeId &&
       isTmdbSeason(season as SeasonEntry) &&
@@ -248,7 +271,10 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       return error('Season episode list is incomplete.', 400);
     const entries = new Map((episodes as EpisodeEntry[]).map((entry) => [entry.id, entry]));
     const current = new Map(
-      (await currentRows(tx, userId, [...entries.keys()])).map((row) => [row.entry.id, row])
+      (await currentRows(tx, userId, [...entries.keys(), season.id])).map((row) => [
+        row.entry.id,
+        row
+      ])
     );
     const released = releasedSeasonEpisodes(
       episodes as EpisodeEntry[],
@@ -286,7 +312,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     }
     if (operation.seasonTracking) {
       const item = operation.seasonTracking;
-      const [old] = await currentRows(tx, userId, [season.id]);
+      const old = current.get(season.id);
       const expected =
         operation.episodeId || operation.upToNumber !== undefined ? 'in-progress' : 'completed';
       if (item.entryId !== season.id || item.deleted || item.status !== expected)
@@ -301,10 +327,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       ...(operation.seasonTracking ? [operation.seasonTracking] : [])
     ]) {
       const values = trackingValues(item);
-      const old =
-        item.entryId === season.id
-          ? (await currentRows(tx, userId, [season.id]))[0]
-          : current.get(item.entryId);
+      const old = current.get(item.entryId);
       if (old?.tracking.deleted && !item.deleted && item.status === 'queued')
         values.queueOrder = await queueEnd(tx, userId);
       if (old)
@@ -320,6 +343,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
           version: 1,
           lastMutationId: key.data
         });
+      if (!old || old.tracking.notes !== item.notes)
+        await writeTrackingNotes(tx, userId, item.entryId, item.notes, !old);
     }
     if (operation.seasonTracking) ids.push(season.id);
     await saveReceipt(tx, userId, key.data, operation.kind, payload, ids);
