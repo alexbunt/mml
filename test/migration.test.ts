@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { expect, test } from 'bun:test';
 import { eq } from 'drizzle-orm';
@@ -21,6 +22,7 @@ import {
   fetchProviders,
   ownership,
   ownershipMutations,
+  privateNotes,
   tracking
 } from '../src/lib/server/movie-schema';
 import type { LibraryEntry } from '../src/lib/tracking';
@@ -83,6 +85,7 @@ test.skipIf(!integration)(
         expect(await db.select().from(catalog)).toEqual([]);
         expect(await db.select().from(catalogReferences)).toEqual([]);
         expect(await db.select().from(tracking)).toEqual([]);
+        expect(await db.select().from(privateNotes)).toEqual([]);
         expect(await db.select().from(catalogMutations)).toEqual([]);
         expect(await db.select().from(fetchJobs)).toEqual([]);
         expect(await db.select().from(fetchProviders)).toEqual([]);
@@ -163,6 +166,22 @@ test.skipIf(!integration)(
         await execMigrationFile(sql, 'drizzle/0004_cross_media_catalog_and_tracking.sql');
         await execMigrationFile(sql, 'drizzle/0005_parts_and_editions.sql');
         await execMigrationFile(sql, 'drizzle/0006_fetch_queue.sql');
+        await execMigrationFile(sql, 'drizzle/0007_tracking_mutations.sql');
+        await execMigrationFile(sql, 'drizzle/0008_private_notes.sql');
+        const legacyPayload = JSON.stringify({ notes: 'legacy private text' });
+        await sql`
+          INSERT INTO "tracking_mutations" ("user_id", "id", "kind", "payload", "entry_ids")
+          VALUES (${aliceId}, ${keyA}, 'tracking', ${legacyPayload}, ARRAY[${tmdbEntryId}::uuid])
+        `;
+        await execMigrationFile(sql, 'drizzle/0009_blocked_notes.sql');
+        const legacyReceipts = await sql`
+          SELECT "payload" FROM "tracking_mutations" WHERE "user_id" = ${aliceId} AND "id" = ${keyA}
+        `;
+        expect(legacyReceipts[0].payload).toBe(
+          createHash('sha256').update(legacyPayload).digest('hex')
+        );
+        const blockedRows = await sql`SELECT "blocked" FROM "catalog"`;
+        expect([...blockedRows]).toEqual([{ blocked: false }, { blocked: false }]);
 
         // Verify converted data through Drizzle against the new schema.
         const db = drizzle(sql, { schema: { ...authSchema, ...mediaSchema } });
@@ -194,6 +213,16 @@ test.skipIf(!integration)(
           editions: []
         });
 
+        expect(await db.select().from(privateNotes).orderBy(privateNotes.userId)).toEqual([
+          { userId: aliceId, entryId: tmdbEntryId, notes: 'edit A', version: 1 },
+          { userId: bobId, entryId: tmdbEntryId, notes: 'bob removed', version: 1 }
+        ]);
+        const notesColumn = await sql`
+          SELECT column_name FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'tracking' AND column_name = 'notes'
+        `;
+        expect(notesColumn).toHaveLength(0);
+
         const aliceRows = (await db
           .select({ entry: catalogEntryColumns, tracking: trackingColumns })
           .from(tracking)
@@ -221,6 +250,18 @@ test.skipIf(!integration)(
           status: 'queued',
           progress: { format: 'movie', minutes: 0 },
           queueOrder: 2048
+        });
+
+        const [bobRetained] = await db
+          .select({ entry: catalogEntryColumns, tracking: trackingColumns })
+          .from(tracking)
+          .innerJoin(catalog, eq(catalog.id, tracking.entryId))
+          .where(eq(tracking.userId, bobId));
+        expect(bobRetained.tracking).toMatchObject({
+          entryId: tmdbEntryId,
+          deleted: true,
+          notes: 'bob removed',
+          version: 2
         });
 
         // Preserved last_mutation_id for lost-ACK replay!
@@ -393,6 +434,9 @@ test.skipIf(!integration)(
         await db.delete(authSchema.user).where(eq(authSchema.user.id, bobId));
         expect(await db.select().from(ownership)).toEqual([{ userId: aliceId, editionId }]);
         expect(await db.select().from(ownershipMutations)).toEqual([{ userId: aliceId, id: keyA }]);
+        expect(await db.select().from(privateNotes)).toEqual([
+          { userId: aliceId, entryId: tmdbEntryId, notes: 'edit A', version: 1 }
+        ]);
       } finally {
         await sql.end();
       }

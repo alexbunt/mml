@@ -337,6 +337,80 @@ describe('TV import', () => {
 });
 
 describe('Library confirmed state', () => {
+  it.each([false, true])(
+    'refreshes retained tracking after notes save (retry: %s)',
+    async (retry) => {
+      let retained = { ...tracking, deleted: true, notes: 'Old' };
+      let first = true;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const path = String(input);
+          if (path === '/api/notes') {
+            if (first) {
+              first = false;
+              retained = { ...retained, version: retained.version + 1, notes: 'New' };
+              if (retry) throw new TypeError('Lost response');
+            }
+            return Response.json({ entryId: entry.id, notes: 'New', version: 1 });
+          }
+          if (path === '/api/catalog') return Response.json([entry]);
+          if (path === '/api/ownership') return Response.json([]);
+          if (path === '/api/tracking' && init?.method === 'PUT') {
+            const next = JSON.parse(String(init.body));
+            if (next.version !== retained.version)
+              return Response.json({ message: 'Tracking changed' }, { status: 409 });
+            retained = { ...next, version: next.version + 1 };
+            return Response.json({ entry, tracking: retained });
+          }
+          return Response.json([{ entry, tracking: retained }]);
+        })
+      );
+      const library = new Library('user-a');
+      await library.refresh(false);
+      if (retry) {
+        await expect(library.saveNotes(entry.id, 'New', 0)).rejects.toThrow('Lost response');
+        await library.retryNotes(entry.id, 'New', 0);
+      } else {
+        await library.saveNotes(entry.id, 'New', 0);
+      }
+      const draft = library.draftFor(entry);
+      expect(draft.tracking).toMatchObject({ version: 2, deleted: false, notes: 'New' });
+      await library.saveEntryTracking(entry, draft.tracking);
+      expect(library.itemFor(entry.id)?.tracking).toMatchObject({
+        version: 3,
+        notes: 'New',
+        deleted: false
+      });
+    }
+  );
+
+  it('keeps a concurrently saved note when creating tracking for the first time', async () => {
+    const response = Promise.withResolvers<Response>();
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.method).toBe('PUT');
+      expect(JSON.parse(String(init?.body)).notes).toBe('');
+      return response.promise;
+    });
+    vi.stubGlobal('fetch', fetcher);
+    const library = new Library('user-a');
+    library.catalog = [entry];
+    const draft = library.draftFor(entry);
+    const saving = library.saveEntryTracking(entry, draft.tracking, {
+      base: draft.tracking,
+      tracked: false
+    });
+    response.resolve(
+      Response.json({
+        entry,
+        tracking: { ...draft.tracking, version: 1, notes: 'Saved by another device' }
+      })
+    );
+    expect((await saving).notes).toBe('Saved by another device');
+    expect(library.itemFor(entry.id)?.tracking.notes).toBe('Saved by another device');
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
   it('retains confirmed data after a failed read until an explicit successful retry', async () => {
     let unavailable = false;
     vi.stubGlobal(

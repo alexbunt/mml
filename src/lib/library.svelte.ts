@@ -50,6 +50,7 @@ export class Library {
   private generation = 0;
   private readGeneration = 0;
   private failedWrite?: () => Promise<unknown>;
+  private failedWriteKey?: string;
   private seasonLoads = new Map<string, Promise<EpisodeEntry[]>>();
   private catalogRefreshes = new Map<string, Promise<void>>();
   rows = $state.raw<Row[]>([]);
@@ -86,6 +87,35 @@ export class Library {
 
   async readEntryItem(catalogId: string): Promise<LibraryEntry | undefined> {
     return this.itemFor(catalogId);
+  }
+
+  async readNotes(entryId: string): Promise<{ entryId: string; notes: string; version: number }> {
+    return this.response(
+      await this.request(`notes?entryId=${encodeURIComponent(entryId)}`),
+      'Could not load notes.'
+    );
+  }
+
+  async saveNotes(entryId: string, notes: string, version: number) {
+    const result = await this.write<
+      { entryId: string; notes: string; version: number },
+      { entryId: string; notes: string; version: number }
+    >('notes', 'PUT', { entryId, notes, version }, (result) => result);
+    await this.refresh(false);
+    return result;
+  }
+
+  async retryNotes(entryId: string, notes: string, version: number) {
+    const key = `notes:${JSON.stringify({ entryId, notes, version })}`;
+    if (!this.failedWrite || this.failedWriteKey !== key)
+      throw new Error('This notes save is no longer available to retry. Your draft is preserved.');
+    const result = (await this.failedWrite()) as {
+      entryId: string;
+      notes: string;
+      version: number;
+    };
+    await this.refresh(false);
+    return result;
   }
 
   group(items: readonly LibraryEntry[] = this.items) {
@@ -259,6 +289,7 @@ export class Library {
           if (status === 409 || reloadOnFailure) await this.refresh();
         } else if (this.active && generation === this.generation) {
           this.failedWrite = send;
+          this.failedWriteKey = `${path}:${payload}`;
           this.retryableWrite = true;
           this.stale = true;
         }

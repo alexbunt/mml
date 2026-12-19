@@ -1,7 +1,14 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import type { CatalogEntry } from '../src/lib/catalog';
 import type { LibraryEntry } from '../src/lib/tracking';
-import { addManualMovie, closeEditor, getSessionUserId, signUp, uniqueUser } from './helpers';
+import {
+  addManualMovie,
+  closeEditor,
+  getSessionUserId,
+  signIn,
+  signUp,
+  uniqueUser
+} from './helpers';
 
 test('separates shared Dune catalog entries from private library and tracking', async ({
   page: alice,
@@ -132,7 +139,132 @@ test('separates shared Dune catalog entries from private library and tracking', 
   }
 });
 
-test('groups tracked episodes and chapters once without tracking their parents', async ({
+test('keeps untracked catalog notes private through retry, tracking, and re-adding', async ({
+  page: alice,
+  browser
+}) => {
+  const user = uniqueUser('catalog-notes');
+  const title = `Notes ${crypto.randomUUID()}`;
+  const note = 'Private note saved before tracking';
+  const editedNote = 'Private note edited while tracking';
+
+  const search = async (page: Page) => {
+    await page.getByRole('button', { name: 'Add', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Add media' });
+    await dialog.getByLabel('Search movies and TV').fill(title);
+    await expect(dialog.getByRole('button', { name: /In catalog · Add to library/ })).toBeVisible();
+    return dialog;
+  };
+
+  await signUp(alice, user);
+  await addManualMovie(alice, { title, year: 2020 }, false);
+  const headers = { 'X-MML-User': (await getSessionUserId(alice))! };
+  const catalog = await alice.request.get('/api/catalog', { headers });
+  await expect(catalog).toBeOK();
+  const entry = ((await catalog.json()) as CatalogEntry[]).find((item) => item.title === title)!;
+  expect(entry).toBeDefined();
+
+  const dialog = await search(alice);
+  await dialog.getByRole('button', { name: 'Edit notes' }).click();
+  await expect(dialog.getByLabel('Private notes')).toHaveValue('');
+
+  const keys: string[] = [];
+  await alice.route('**/api/notes', async (route) => {
+    if (route.request().method() !== 'PUT') return route.continue();
+    keys.push(route.request().headers()['idempotency-key'] ?? '');
+    if (keys.length === 1) {
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      return route.abort('failed');
+    }
+    return route.continue();
+  });
+  await dialog.getByLabel('Private notes').fill(note);
+  await dialog.getByRole('button', { name: 'Save notes' }).click();
+  await expect(dialog.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
+  await expect(dialog.getByLabel('Private notes')).toHaveValue(note);
+  const retryResponse = alice.waitForResponse(
+    (response) => response.url().endsWith('/api/notes') && response.request().method() === 'PUT'
+  );
+  await dialog.getByRole('button', { name: 'Retry', exact: true }).click();
+  expect((await retryResponse).ok()).toBe(true);
+  await expect(dialog.getByText('Notes saved')).toBeVisible();
+  expect(keys).toHaveLength(2);
+  expect(keys[0]).toBeTruthy();
+  expect(keys[1]).toBe(keys[0]);
+
+  const notes = await alice.request.get(`/api/notes?entryId=${entry.id}`, { headers });
+  await expect(notes).toBeOK();
+  expect(await notes.json()).toEqual({ entryId: entry.id, notes: note, version: 1 });
+  const tracking = await alice.request.get('/api/tracking', { headers });
+  await expect(tracking).toBeOK();
+  expect(await tracking.json()).toEqual([]);
+
+  const freshContext = await browser.newContext();
+  const bobContext = await browser.newContext();
+  try {
+    const fresh = await freshContext.newPage();
+    const noteRequests: string[] = [];
+    fresh.on('request', (request) => {
+      if (new URL(request.url()).pathname === '/api/notes') noteRequests.push(request.url());
+    });
+    await signIn(fresh, user);
+    expect(noteRequests).toEqual([]);
+    await expect(fresh.getByRole('heading', { name: 'Start your library' })).toBeVisible();
+
+    const freshDialog = await search(fresh);
+    await freshDialog.getByRole('button', { name: 'Edit notes' }).click();
+    await expect(freshDialog.getByLabel('Private notes')).toHaveValue(note);
+    await freshDialog.getByRole('button', { name: 'Back', exact: true }).click();
+
+    const bob = await bobContext.newPage();
+    await signUp(bob, uniqueUser('catalog-notes-bob'));
+    const bobHeaders = { 'X-MML-User': (await getSessionUserId(bob))! };
+    const bobDialog = await search(bob);
+    await bobDialog.getByRole('button', { name: 'Edit notes' }).click();
+    await expect(bobDialog.getByLabel('Private notes')).toHaveValue('');
+    const bobNotes = await bob.request.get(`/api/notes?entryId=${entry.id}`, {
+      headers: bobHeaders
+    });
+    await expect(bobNotes).toBeOK();
+    expect(await bobNotes.json()).toEqual({ entryId: entry.id, notes: '', version: 0 });
+
+    await freshDialog.getByRole('button', { name: /In catalog · Add to library/ }).click();
+    await expect(freshDialog).toBeHidden();
+    await fresh.locator('section.cards button.card', { hasText: title }).click();
+    const editor = fresh.getByRole('dialog', { name: 'Edit movie' });
+    await expect(editor.getByLabel('Private notes')).toHaveValue(note);
+    await editor.getByLabel('Private notes').fill(editedNote);
+    await closeEditor(editor);
+
+    await fresh.locator('section.cards button.card', { hasText: title }).click();
+    await expect(editor.getByLabel('Private notes')).toHaveValue(editedNote);
+    await editor.getByRole('button', { name: 'Remove movie' }).click();
+    await editor.getByRole('button', { name: 'Remove movie' }).click();
+    await expect(editor).toBeHidden();
+    await expect(fresh.getByRole('heading', { name: 'Start your library' })).toBeVisible();
+
+    const reAddDialog = await search(fresh);
+    await reAddDialog.getByRole('button', { name: 'Edit notes' }).click();
+    await expect(reAddDialog.getByLabel('Private notes')).toHaveValue(editedNote);
+    await reAddDialog.getByRole('button', { name: 'Back', exact: true }).click();
+    await reAddDialog.getByRole('button', { name: /In catalog · Add to library/ }).click();
+    await expect(reAddDialog).toBeHidden();
+    await fresh.locator('section.cards button.card', { hasText: title }).click();
+    await expect(editor.getByLabel('Private notes')).toHaveValue(editedNote);
+    await expect(bobDialog.getByLabel('Private notes')).toHaveValue('');
+    const bobAfterEdit = await bob.request.get(`/api/notes?entryId=${entry.id}`, {
+      headers: bobHeaders
+    });
+    await expect(bobAfterEdit).toBeOK();
+    expect(await bobAfterEdit.json()).toEqual({ entryId: entry.id, notes: '', version: 0 });
+  } finally {
+    await freshContext.close();
+    await bobContext.close();
+  }
+});
+
+test('groups tracked episodes and chapters without tracking parents through browsing', async ({
   page
 }) => {
   await signUp(page, uniqueUser('catalog-parts'));
@@ -183,6 +315,12 @@ test('groups tracked episodes and chapters once without tracking their parents',
   await editor.getByRole('button', { name: new RegExp(`^${season.title}`) }).click();
   const watched = editor.getByRole('checkbox', { name: `Mark ${episode.title} watched` });
   await expect(watched).not.toBeChecked();
+  const beforeWatch = await page.request.get('/api/tracking', { headers });
+  await expect(beforeWatch).toBeOK();
+  const beforeItems: LibraryEntry[] = await beforeWatch.json();
+  expect(beforeItems.map(({ tracking }) => tracking.entryId).sort()).toEqual(
+    [episode.id, chapter.id].sort()
+  );
   await watched.click();
   await expect(watched).toBeChecked();
   await editor.getByRole('button', { name: `Watch ${episode.title} again` }).click();
@@ -199,7 +337,8 @@ test('groups tracked episodes and chapters once without tracking their parents',
   await expect(response).toBeOK();
   const items: LibraryEntry[] = await response.json();
   const trackedIds = items.map(({ tracking }) => tracking.entryId).sort();
-  expect(trackedIds).toEqual([episode.id, chapter.id].sort());
+  expect(trackedIds).toEqual([season.id, episode.id, chapter.id].sort());
+  expect(items.find(({ entry }) => entry.id === season.id)?.tracking.status).toBe('in-progress');
   expect(items.find(({ entry }) => entry.id === episode.id)?.tracking.history).toHaveLength(2);
 });
 

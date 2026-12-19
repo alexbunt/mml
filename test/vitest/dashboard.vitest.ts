@@ -99,6 +99,10 @@ describe('Dashboard.svelte', () => {
       }
       if (path === '/api/tracking') return loadTracking();
       if (path === '/api/catalog') return Response.json(catalog());
+      if (path.startsWith('/api/notes?') && (!init?.method || init.method === 'GET')) {
+        const entryId = new URL(path, 'http://localhost').searchParams.get('entryId');
+        return Response.json({ entryId, notes: '', version: 0 });
+      }
       return Response.json([]);
     });
     const rendered = render(Dashboard, { session, user: session.user! });
@@ -376,8 +380,8 @@ describe('Dashboard.svelte', () => {
     await fireEvent.click(
       screen.getByRole('button', { name: `Browse seasons for ${series.title}` })
     );
-    await fireEvent.click(screen.getByRole('button', { name: /^First season/ }));
-    expect(screen.getByText('E1: Pilot')).toBeTruthy();
+    await fireEvent.click(await screen.findByRole('button', { name: /^First season/ }));
+    expect(await screen.findByText('E1: Pilot')).toBeTruthy();
     expect(screen.getByText('E2: Next episode')).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(screen.getByRole('heading', { name: 'Start your library' })).toBeTruthy();
@@ -556,21 +560,30 @@ describe('Dashboard.svelte', () => {
     const { series, season, first, second } = await tvFixture();
     const watched = trackEntry(first, 1024);
     watched.tracking.status = 'completed';
-    const saved: Tracking[] = [];
+    const saved: {
+      kind: string;
+      seasonId: string;
+      episodeId: string;
+      items: Tracking[];
+      seasonTracking: Tracking;
+    }[] = [];
     const keys: string[] = [];
     let attempts = 0;
-    let confirmed: LibraryEntry | undefined;
+    let confirmed: LibraryEntry[] = [];
     renderDashboard(
       [watched],
-      () => Response.json(confirmed ? [watched, confirmed] : [watched]),
+      () => Response.json([watched, ...confirmed]),
       () => [series, season, first, second],
       (path, init) => {
-        if (path === '/api/tracking' && init?.method === 'PUT') {
-          const body = JSON.parse(String(init.body)) as Tracking;
+        if (path === '/api/tracking' && init?.method === 'POST') {
+          const body = JSON.parse(String(init.body)) as (typeof saved)[number];
           saved.push(body);
           keys.push(new Headers(init.headers).get('Idempotency-Key')!);
           if (++attempts === 1) return Response.json({ error: 'Unavailable' }, { status: 503 });
-          confirmed = { entry: second, tracking: { ...body, version: body.version + 1 } };
+          confirmed = [second, season].map((entry) => {
+            const tracking = entry.id === second.id ? body.items[0] : body.seasonTracking;
+            return { entry, tracking: { ...tracking, version: tracking.version + 1 } };
+          });
           return Response.json(confirmed);
         }
       }
@@ -585,9 +598,22 @@ describe('Dashboard.svelte', () => {
     );
     expect(saved).toHaveLength(2);
     expect(saved[0]).toEqual(saved[1]);
-    expect(saved[0].entryId).toBe(second.id);
-    expect(saved[0].status).toBe('completed');
+    expect(saved[0]).toMatchObject({
+      kind: 'season',
+      seasonId: season.id,
+      episodeId: second.id,
+      items: [{ entryId: second.id, status: 'completed' }],
+      seasonTracking: { entryId: season.id, status: 'in-progress' }
+    });
+    expect(saved[0].items).toHaveLength(1);
+    expect(keys[0]).toBeTruthy();
     expect(keys[0]).toBe(keys[1]);
+    expect(confirmed.map(({ entry }) => entry.id)).toEqual([second.id, season.id]);
+    expect(confirmed.some(({ entry }) => entry.id === series.id)).toBe(false);
+    expect(
+      (await screen.findAllByRole('button', { name: /Example Show.*Caught up/ })).length
+    ).toBeGreaterThan(0);
+    expect(fetchSpy.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
   });
 
   it('omits caught-up series with only unreleased episodes from Watching', async () => {
@@ -1059,7 +1085,7 @@ describe('Dashboard.svelte', () => {
       await fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
       expect(screen.queryByRole('button', { name: /Season 2/ })).toBeNull();
       await fireEvent.click(screen.getByRole('button', { name: /Severance.*TV/ }));
-      expect(screen.getByRole('dialog', { name: 'Edit TV series' })).toBeTruthy();
+      expect(await screen.findByRole('dialog', { name: 'Edit TV series' })).toBeTruthy();
     }
   );
 

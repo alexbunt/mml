@@ -25,7 +25,14 @@ import {
   type SeriesEntry
 } from '../tv';
 import { db } from './db';
-import { catalog, catalogReferences, editions, fetchJobs, tracking } from './movie-schema';
+import {
+  catalog,
+  catalogReferences,
+  editions,
+  fetchJobs,
+  privateNotes,
+  tracking
+} from './movie-schema';
 import { enqueueFetchJob, PRIORITY_IMPORT } from './fetch-queue';
 import type { TmdbEpisodeDetail, TmdbSeasonDetail, TmdbSeriesDetail } from './tmdb';
 
@@ -89,7 +96,11 @@ export const trackingColumns = {
   priority: tracking.priority,
   rating: tracking.rating,
   favourite: tracking.favourite,
-  notes: tracking.notes,
+  notes: sql<string>`coalesce((select ${privateNotes.notes} from ${privateNotes}
+    where ${privateNotes.userId} = ${tracking}."user_id"
+      and ${privateNotes.entryId} = ${tracking}."entry_id"
+      and exists (select 1 from ${catalog} where ${catalog.id} = ${tracking}."entry_id"
+        and not ${catalog.blocked})), '')`,
   tags: tracking.tags,
   progress: tracking.progress,
   queueOrder: tracking.queueOrder,
@@ -104,7 +115,6 @@ export function trackingValues(item: Tracking) {
     priority: item.priority,
     rating: item.rating,
     favourite: item.favourite,
-    notes: item.notes,
     tags: item.tags,
     progress: item.progress,
     queueOrder: item.queueOrder,
