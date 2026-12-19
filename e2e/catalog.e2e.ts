@@ -43,7 +43,9 @@ test('separates shared Dune catalog entries from private library and tracking', 
   const searchProvider = async () => {
     await alice.getByRole('button', { name: 'Add', exact: true }).click();
     await search.fill(title);
-    await aliceDialog.getByRole('button', { name: 'Search', exact: true }).click();
+    await aliceDialog
+      .getByRole('button', { name: 'Show more — search TMDB beyond catalog', exact: true })
+      .click();
   };
 
   await searchProvider();
@@ -411,7 +413,9 @@ test('converges concurrent exact-reference adds after a lost response and signal
       await userPage.getByRole('button', { name: 'Add', exact: true }).click();
       const dialog = userPage.getByRole('dialog', { name: 'Add media' });
       await dialog.getByLabel('Search movies and TV').fill(title);
-      await dialog.getByRole('button', { name: 'Search', exact: true }).click();
+      await dialog
+        .getByRole('button', { name: 'Show more — search TMDB beyond catalog', exact: true })
+        .click();
       await dialog.getByRole('button', { name: /1988/ }).click();
     }
 

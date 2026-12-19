@@ -99,6 +99,53 @@ describe('Movie refresh', () => {
   });
 });
 
+describe('Season watch status', () => {
+  it.each(['episode', 'up-to', 'season'] as const)(
+    'updates season status atomically for %s',
+    async (action) => {
+      const season: CatalogEntry = {
+        ...series,
+        id: crypto.randomUUID(),
+        format: 'season',
+        metadata: { parentId: series.id, number: 1 },
+        references: []
+      };
+      const episode: CatalogEntry = {
+        ...series,
+        id: crypto.randomUUID(),
+        format: 'episode',
+        metadata: { parentId: season.id, number: 1, runtime: 30 },
+        references: []
+      };
+      const library = new Library('user-a');
+      library.catalog = [series, season, episode];
+      const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body));
+        const entries = [season, episode];
+        return Response.json(
+          [...body.items, body.seasonTracking].map((tracking) => ({
+            entry: entries.find((entry) => entry.id === tracking.entryId),
+            tracking: { ...tracking, version: tracking.version + 1 }
+          }))
+        );
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      if (action === 'episode') await library.setEpisodeWatched(episode.id, true, '2026-01-01');
+      else
+        await library.markSeasonWatched(
+          season.id,
+          action === 'up-to' ? 1 : undefined,
+          '2026-01-01'
+        );
+      expect(library.itemFor(episode.id)?.tracking.status).toBe('completed');
+      expect(library.itemFor(season.id)?.tracking.status).toBe(
+        action === 'season' ? 'completed' : 'in-progress'
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    }
+  );
+});
+
 describe('TV refresh staleness', () => {
   it('uses status TTLs and treats missing timestamps as stale only for TMDB series', () => {
     const now = Date.parse('2026-12-18T00:00:00Z');

@@ -527,6 +527,31 @@ describe('Editor.svelte', () => {
     expect(add).toHaveBeenCalledExactlyOnceWith(series, true);
   });
 
+  it.each([true, false])(
+    'searches TMDB for a short query with local match: %s',
+    async (hasMatch) => {
+      const local = makeEntry({ title: 'Dune', references: [] });
+      const { library, request } = makeLibrary({ catalog: hasMatch ? [local] : [] });
+      request.mockResolvedValue(Response.json([arrival]));
+      render(Editor, { library, initial: null, close: vi.fn() });
+
+      const input = screen.getByLabelText('Search movies and TV');
+      await fireEvent.input(input, { target: { value: 'D' } });
+      expect(!!screen.queryByRole('button', { name: /Dune.*Add to library/ })).toBe(hasMatch);
+      const showMore = screen.getByRole<HTMLButtonElement>('button', {
+        name: 'Show more — search TMDB beyond catalog'
+      });
+      expect(showMore.disabled).toBe(false);
+      expect(request).not.toHaveBeenCalled();
+
+      if (hasMatch) await fireEvent.click(showMore);
+      else await fireEvent.submit(input.closest('form')!);
+
+      expect(request).toHaveBeenCalledExactlyOnceWith('search?q=D');
+      expect(await screen.findByRole('button', { name: 'Arrival 2016 Movie' })).toBeTruthy();
+    }
+  );
+
   it('adds matching catalog entries without duplicate membership', async () => {
     const tracked = makeEntry();
     const available = makeEntry({ title: 'The First Arrival', year: 1996, references: [] });
@@ -694,7 +719,9 @@ describe('Editor.svelte', () => {
       await fireEvent.input(screen.getByLabelText('Search movies and TV'), {
         target: { value: 'Alien' }
       });
-      await fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+      await fireEvent.click(
+        screen.getByRole('button', { name: 'Show more — search TMDB beyond catalog' })
+      );
 
       const newBtn = await screen.findByRole<HTMLButtonElement>('button', {
         name: 'Aliens 1986 Movie'
@@ -971,7 +998,9 @@ describe('Editor.svelte', () => {
     await fireEvent.input(screen.getByLabelText('Search movies and TV'), {
       target: { value: 'Severance' }
     });
-    await fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Show more — search TMDB beyond catalog' })
+    );
 
     const resultBtn = await screen.findByRole('button', { name: 'Severance 2022 TV' });
     await fireEvent.click(resultBtn);

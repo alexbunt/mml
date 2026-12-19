@@ -457,6 +457,52 @@ describe('Dashboard.svelte', () => {
     expect(fetchSpy.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
   });
 
+  it('counts grouped titles in Library and expanded or flat items when parts are shown', async () => {
+    const { series, season, first, second } = await tvFixture();
+    const movie = makeLibraryEntry({ title: 'Solo movie' });
+    const seasonItem = trackEntry(season, 1024);
+    seasonItem.tracking.status = 'completed';
+    seasonItem.tracking.favourite = true;
+    const firstItem = trackEntry(first, 2048);
+    firstItem.tracking.status = 'completed';
+    firstItem.tracking.favourite = true;
+    firstItem.tracking.tags = ['finale-week'];
+    const secondItem = trackEntry(second, 3072);
+    secondItem.tracking.status = 'completed';
+    secondItem.tracking.tags = ['finale-week'];
+
+    renderDashboard([movie, seasonItem, firstItem, secondItem], undefined, () => [
+      movie.entry,
+      series,
+      season,
+      first,
+      second
+    ]);
+
+    // 4 tracked rows (movie + season + 2 episodes), displayed as 2 cards (movie + series).
+    await screen.findByRole('button', { name: /Example Show.*Caught up/ });
+    expect(screen.getByText('2 entries')).toBeTruthy();
+
+    // Format and caught-up filters still render grouped series cards.
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    await fireEvent.change(screen.getByLabelText('Filter by format'), { target: { value: 'tv' } });
+    expect(screen.getByText('1 entry')).toBeTruthy();
+    await fireEvent.change(screen.getByLabelText('Filter by status'), {
+      target: { value: 'caught-up' }
+    });
+    expect(screen.getByText('1 entry')).toBeTruthy();
+
+    // Tag filter expands matching episodes individually.
+    await fireEvent.change(screen.getByLabelText('Filter by tag'), {
+      target: { value: 'finale-week' }
+    });
+    expect(screen.getByText('2 entries')).toBeTruthy();
+
+    // Favourites renders flat items without grouping.
+    await fireEvent.click(screen.getByRole('button', { name: 'Favourites' }));
+    expect(screen.getByText('2 entries')).toBeTruthy();
+  });
+
   it('preserves an explicit parent status when filtering caught-up children', async () => {
     const { series, season, first, second } = await tvFixture();
     const parent = trackEntry(series, 1024);

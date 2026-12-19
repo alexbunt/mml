@@ -7,6 +7,7 @@ import {
   type CatalogEntry
 } from './catalog';
 import {
+  changeStatus,
   groupLibrary,
   markEpisodeUnwatched,
   markEpisodeWatched,
@@ -386,9 +387,29 @@ export class Library {
     const current = this.rows.find((row) => row.entryId === entry.id)?.tracking;
     if (current && !current.deleted && (current.status === 'completed') === watched) return;
     const item = this.draftFor(entry);
-    if (watched) markEpisodeWatched(item, currentDay);
-    else markEpisodeUnwatched(item);
-    await this.saveTracking(item.tracking);
+    if (!watched) {
+      markEpisodeUnwatched(item);
+      await this.saveTracking(item.tracking);
+      return;
+    }
+    markEpisodeWatched(item, currentDay);
+    const season = this.catalogById.get(entry.metadata.parentId);
+    if (!season || season.format !== 'season') throw new Error('Season not found.');
+    const seasonItem = this.draftFor(season);
+    changeStatus(seasonItem, 'in-progress', currentDay);
+    await this.write<LibraryEntry[], void>(
+      'tracking',
+      'POST',
+      {
+        kind: 'season',
+        seasonId: season.id,
+        episodeId: entry.id,
+        items: [item.tracking],
+        seasonTracking: seasonItem.tracking
+      },
+      (result) => this.applyItems(result),
+      true
+    );
   }
 
   async watchEpisodeAgain(episodeId: string, currentDay = today()): Promise<void> {
@@ -440,7 +461,8 @@ export class Library {
       markEpisodeWatched(item, currentDay);
       items.push(item.tracking);
     }
-    if (!items.length) return 0;
+    const seasonItem = this.draftFor(season);
+    changeStatus(seasonItem, upToNumber === undefined ? 'completed' : 'in-progress', currentDay);
     return this.write<LibraryEntry[], number>(
       'tracking',
       'POST',
@@ -448,6 +470,7 @@ export class Library {
         kind: 'season',
         seasonId: season.id,
         items,
+        seasonTracking: seasonItem.tracking,
         ...(upToNumber === undefined ? {} : { upToNumber })
       },
       (result) => {

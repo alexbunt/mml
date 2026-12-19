@@ -20,6 +20,7 @@
     Film,
     Tv,
     Play,
+    Check,
     Settings,
     Shield,
     SlidersHorizontal
@@ -90,7 +91,7 @@
         rollup?.status === 'in-progress' &&
         rollup.next &&
         identifiableNext(root, rollup.next)
-        ? [{ root, next: rollup.next }]
+        ? [{ root, next: rollup.next, rollup }]
         : [];
     })
   );
@@ -162,6 +163,24 @@
     return rows;
   });
   const groups = $derived(library.group(filtered));
+  function expandsTvParts(root: CatalogEntry, items: readonly LibraryEntry[]): boolean {
+    return (
+      filtering &&
+      (status !== 'caught-up' || Boolean(term || priority || tag)) &&
+      items.some(
+        ({ entry }) =>
+          entry.format !== root.format && (entry.format === 'season' || entry.format === 'episode')
+      )
+    );
+  }
+  const visibleCount = $derived(
+    tab === 'Library'
+      ? groups.reduce(
+          (count, { root, items }) => count + (expandsTvParts(root, items) ? items.length : 1),
+          0
+        )
+      : filtered.length
+  );
   const seriesWithNonTvParts = $derived.by(() => {
     const ids = new Set<string>();
     for (const entry of library.catalog) {
@@ -527,9 +546,11 @@
   {:else if tab === 'Library' && !library.items.length}
     <section class="empty">
       <h2>Start your library</h2>
-      <p>Save movies for later, pick what to watch next and keep a record of every viewing.</p>
+      <p>
+        Save movies and TV for later, pick what to watch next and keep a record of every viewing.
+      </p>
       <button class="primary" onclick={() => openEditor(null)}>
-        <Plus size={18} />Add your first movie
+        <Plus size={18} />Add your first entry
       </button>
     </section>
   {:else if tab === 'History'}
@@ -594,33 +615,36 @@
           {#if item.entry.format === 'movie' && item.tracking.progress.format === 'movie'}
             {@const runtime = item.entry.metadata.runtime}
             {@const minutes = item.tracking.progress.minutes}
-            <button onclick={() => openEditor(item)}>
+            <button class="watching-card watching-movie" onclick={() => openEditor(item)}>
               {@render poster(item.entry)}
               <div class="min-w-0 grow">
                 <h3 class="truncate">{item.entry.title}</h3>
                 <p>{minutes}{runtime ? ' / ' + runtime : ''} min</p>
                 {#if runtime}<progress value={minutes} max={runtime}></progress>{/if}
               </div>
-              <Play size={19} />
+              <Play size={19} class="shrink-0 text-[var(--muted)]" />
             </button>
           {/if}
         {/each}
-        {#each watchingSeries as { root, next } (root.id)}
-          <div class="row">
-            <button class="grow min-w-0" onclick={() => openSeriesGroup(root)}>
+        {#each watchingSeries as { root, next, rollup } (root.id)}
+          {@const nextText = `Next: ${partLabel(next)} · ${next.title}`}
+          <div class="watching-card watching-series">
+            <button class="watching-main" onclick={() => openSeriesGroup(root)}>
               {@render poster(root)}
               <div class="min-w-0 grow">
-                <h3>{root.title}</h3>
-                <p>Next: {partLabel(next)} · {next.title}</p>
+                <h3 class="truncate">{root.title}</h3>
+                <p class="truncate" title={nextText}>{nextText}</p>
+                {#if rollup.total}<progress value={rollup.watched} max={rollup.total}
+                  ></progress>{/if}
               </div>
             </button>
             <button
-              class="secondary"
+              class="watching-action"
               disabled={library.pending}
               aria-busy={library.pending}
               onclick={() => act(library.setEpisodeWatched(next.id, true))}
             >
-              Mark watched
+              <Check size={15} />Mark watched
             </button>
           </div>
         {/each}
@@ -683,12 +707,12 @@
       </div>
     {/if}
     <p class="mb-4">
-      {filtered.length}
+      {visibleCount}
       {hasNonMovies
-        ? filtered.length === 1
+        ? visibleCount === 1
           ? 'entry'
           : 'entries'
-        : filtered.length === 1
+        : visibleCount === 1
           ? 'movie'
           : 'movies'}
     </p>
@@ -697,7 +721,7 @@
         <p>{hasNonMovies ? 'No matching entries.' : 'No matching movies.'}</p>
       {:else if tab === 'Library'}
         {#each groups as { root, items } (root.id)}
-          {#if filtering && (status !== 'caught-up' || term || priority || tag) && items.some(({ entry }) => entry.format !== root.format && (entry.format === 'season' || entry.format === 'episode'))}
+          {#if expandsTvParts(root, items)}
             <div class="group">
               <h2 class="group-title">{root.title}</h2>
               {#each items as item (item.entry.id)}
@@ -716,11 +740,11 @@
             {@const seriesItem = items.find(
               (item) => library.canonicalIdOf(item.entry.id) === root.id
             )}
-            <div>
+            <div class="min-w-0">
               {@render itemCard(seriesItem ?? library.draftFor(root))}
               {#if rollups.get(root.id)?.allWatched && rollups.get(root.id)?.status !== 'completed'}
                 <button
-                  class="secondary"
+                  class={['secondary mt-2', { 'w-full': grid }]}
                   disabled={library.pending}
                   aria-busy={library.pending}
                   onclick={() => completeSeries(root)}
@@ -944,11 +968,13 @@
   }
   .cards {
     display: grid;
+    align-items: start;
     gap: 30px 20px;
     grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
   }
   .card {
     display: block;
+    width: 100%;
     text-align: left;
     min-width: 0;
     position: relative;
@@ -1020,8 +1046,7 @@
     padding: 4px 7px;
     font-size: 12px;
   }
-  .row,
-  .watching button {
+  .row {
     display: flex;
     align-items: center;
     gap: 16px;
@@ -1048,18 +1073,63 @@
   }
   .watching {
     display: flex;
-    overflow: auto;
-    gap: 16px;
+    align-items: stretch;
+    overflow-x: auto;
+    gap: 14px;
     margin-bottom: 36px;
+    padding-bottom: 4px;
   }
-  .watching button {
-    flex: 0 0 min(340px, 92%);
+  .watching-card {
+    flex: 0 0 min(340px, 88%);
     min-width: 0;
-    padding: 16px;
     background: var(--base);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    overflow: hidden;
   }
-  .watching p {
-    margin-top: 5px;
+  .watching-card:hover {
+    border-color: #45475a;
+  }
+  .watching-movie,
+  .watching-main {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 14px;
+    padding: 14px;
+    text-align: left;
+  }
+  .watching-series {
+    display: flex;
+    flex-direction: column;
+  }
+  .watching-main {
+    width: 100%;
+    flex: 1;
+    border-radius: 0;
+  }
+  .watching-action {
+    width: 100%;
+    padding: 9px 14px;
+    border-radius: 0;
+    border-top: 1px solid var(--line);
+    background: #ffffff05;
+    color: var(--text);
+    font-size: 13px;
+    gap: 6px;
+  }
+  .watching-card p {
+    margin-top: 4px;
+    font-weight: 400;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .watching-movie:focus-visible,
+  .watching-card > button:focus-visible {
+    outline-offset: -2px;
+  }
+  .watching-card > button:enabled:active {
+    translate: none;
   }
   progress {
     appearance: none;
@@ -1082,8 +1152,13 @@
     background: var(--accent);
   }
   button.row:hover,
-  .watching button:hover {
+  .watching-movie:hover,
+  .watching-main:hover {
     background: var(--surface);
+  }
+  .watching-action:hover:not(:disabled) {
+    background: var(--surface);
+    color: var(--accent);
   }
   @media (max-width: 820px) {
     nav {

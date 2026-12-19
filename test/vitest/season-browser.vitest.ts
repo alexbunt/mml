@@ -68,6 +68,15 @@ function setup() {
 
 afterEach(cleanup);
 
+it('keeps the season fold closed after marking the season watched', async () => {
+  setup();
+  const toggle = screen.getByRole('button', { name: /^Season 2/ });
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  await fireEvent.click(screen.getByRole('button', { name: 'Mark Season 2 watched' }));
+  await vi.waitFor(() => expect(toggle.getAttribute('aria-expanded')).toBe('false'));
+  expect(screen.queryByRole('checkbox', { name: 'Mark Episode 1 watched' })).toBeNull();
+});
+
 it.each(['12', ''])('keeps manual number drafts (%j) during catalog updates', async (value) => {
   const { season, addSeason, addEpisode, seasonNumber, episodeNumber, episodeSeason } = setup();
   await fireEvent.input(seasonNumber, { target: { value } });

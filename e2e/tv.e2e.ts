@@ -42,7 +42,9 @@ async function importSeries(page: Page, id: number, track = false) {
   await page.getByRole('button', { name: 'Add', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Add media' });
   await dialog.getByLabel('Search movies and TV').fill(title);
-  await dialog.getByRole('button', { name: 'Search', exact: true }).click();
+  await dialog
+    .getByRole('button', { name: 'Show more — search TMDB beyond catalog', exact: true })
+    .click();
   await expect(
     dialog.getByRole('button', { name: new RegExp(`${title} Movie.*Movie`) })
   ).toBeVisible();
@@ -118,7 +120,9 @@ test('imports an untracked TV hierarchy, then records connected viewing and bulk
   await page.getByRole('button', { name: 'Add', exact: true }).click();
   const movieSearch = page.getByRole('dialog', { name: 'Add media' });
   await movieSearch.getByLabel('Search movies and TV').fill(title);
-  await movieSearch.getByRole('button', { name: 'Search', exact: true }).click();
+  await movieSearch
+    .getByRole('button', { name: 'Show more — search TMDB beyond catalog', exact: true })
+    .click();
   await movieSearch.getByRole('button', { name: new RegExp(`${title} Movie.*Movie`) }).click();
   await movieSearch.getByRole('button', { name: 'Add to library' }).click();
   await expect(movieSearch).toBeHidden();

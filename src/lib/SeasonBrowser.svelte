@@ -160,7 +160,6 @@
     void runAction(`season-watch:${season.id}`, async () => {
       await library.markSeasonWatched(season.id);
       seasonErrors.delete(season.id);
-      expanded.add(season.id);
     });
   }
 

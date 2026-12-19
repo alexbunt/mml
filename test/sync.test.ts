@@ -312,6 +312,45 @@ test.skipIf(!integration)(
 );
 
 test.skipIf(!integration)(
+  'episode and season watch actions update season tracking atomically',
+  async () => {
+    const account = await registerUser();
+    const root = (await save(account, series('Season status'))).entry;
+    const season = (await save(account, part('season', 'Season one', root.id))).entry;
+    const episode = (await save(account, part('episode', 'Episode one', season.id))).entry;
+    const watched = trackEntry(episode, 1);
+    markEpisodeWatched(watched, '2026-01-01');
+    const seasonDraft = trackEntry(season, 1);
+    seasonDraft.tracking.status = 'in-progress';
+    const single = {
+      kind: 'season',
+      seasonId: season.id,
+      episodeId: episode.id,
+      items: [watched.tracking],
+      seasonTracking: seasonDraft.tracking
+    };
+    const saved = await json<LibraryEntry[]>(await trackingBatch(account, single));
+    expect(saved.find((item) => item.entry.id === season.id)?.tracking.status).toBe('in-progress');
+    expect(saved.find((item) => item.entry.id === episode.id)?.tracking.status).toBe('completed');
+
+    const currentSeason = saved.find((item) => item.entry.id === season.id)!.tracking;
+    const batch = {
+      kind: 'season',
+      seasonId: season.id,
+      items: [],
+      seasonTracking: { ...currentSeason, status: 'completed' }
+    };
+    expect(
+      (await trackingBatch(account, { ...batch, seasonTracking: seasonDraft.tracking })).status
+    ).toBe(400);
+    const completed = await json<LibraryEntry[]>(await trackingBatch(account, batch));
+    expect(completed[0].tracking.status).toBe('completed');
+    expect((await trackingBatch(account, batch)).status).toBe(409);
+  },
+  20000
+);
+
+test.skipIf(!integration)(
   'episode first watch and season batch commit together or not at all',
   async () => {
     const [account, other] = await Promise.all([registerUser(), registerUser()]);

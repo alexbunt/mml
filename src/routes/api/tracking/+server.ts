@@ -30,6 +30,8 @@ const batchSchema = z.discriminatedUnion('kind', [
     kind: z.literal('season'),
     seasonId: uuid,
     upToNumber: z.int().nonnegative().optional(),
+    episodeId: uuid.optional(),
+    seasonTracking: trackingSchema.optional(),
     items: z.array(trackingSchema)
   })
 ]);
@@ -239,6 +241,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       .from(catalog)
       .where(and(eq(catalog.parentId, operation.seasonId), eq(catalog.format, 'episode')));
     if (
+      !operation.episodeId &&
       isTmdbSeason(season as SeasonEntry) &&
       !seasonEpisodesLoaded(season as SeasonEntry, episodes as EpisodeEntry[])
     )
@@ -255,14 +258,19 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     const releasedIds = new Set(released.map((entry) => entry.id));
     const suppliedIds = new Set(ids);
     if (
-      ids.some((id) => !releasedIds.has(id)) ||
-      released.some((entry) => {
-        const old = current.get(entry.id);
-        return (
-          (!old || old.tracking.deleted || old.tracking.status !== 'completed') &&
-          !suppliedIds.has(entry.id)
-        );
-      })
+      operation.episodeId
+        ? operation.upToNumber !== undefined ||
+          ids.length !== 1 ||
+          ids[0] !== operation.episodeId ||
+          !entries.has(operation.episodeId)
+        : ids.some((id) => !releasedIds.has(id)) ||
+          released.some((entry) => {
+            const old = current.get(entry.id);
+            return (
+              (!old || old.tracking.deleted || old.tracking.status !== 'completed') &&
+              !suppliedIds.has(entry.id)
+            );
+          })
     )
       return error('Season action does not include all affected episodes.', 400);
     for (const item of operation.items) {
@@ -276,9 +284,27 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       const progressError = validateProgress(item.progress, entry);
       if (progressError) return error(progressError, 400);
     }
-    for (const item of operation.items) {
+    if (operation.seasonTracking) {
+      const item = operation.seasonTracking;
+      const [old] = await currentRows(tx, userId, [season.id]);
+      const expected =
+        operation.episodeId || operation.upToNumber !== undefined ? 'in-progress' : 'completed';
+      if (item.entryId !== season.id || item.deleted || item.status !== expected)
+        return error('Invalid season tracking.', 400);
+      if ((!old && item.version !== 0) || (old && old.tracking.version !== item.version))
+        return error('Tracking changed. Reload and retry.', 409);
+      const progressError = validateProgress(item.progress, season as CatalogEntry);
+      if (progressError) return error(progressError, 400);
+    }
+    for (const item of [
+      ...operation.items,
+      ...(operation.seasonTracking ? [operation.seasonTracking] : [])
+    ]) {
       const values = trackingValues(item);
-      const old = current.get(item.entryId);
+      const old =
+        item.entryId === season.id
+          ? (await currentRows(tx, userId, [season.id]))[0]
+          : current.get(item.entryId);
       if (old?.tracking.deleted && !item.deleted && item.status === 'queued')
         values.queueOrder = await queueEnd(tx, userId);
       if (old)
@@ -295,6 +321,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
           lastMutationId: key.data
         });
     }
+    if (operation.seasonTracking) ids.push(season.id);
     await saveReceipt(tx, userId, key.data, operation.kind, payload, ids);
     return Response.json(await currentRows(tx, userId, ids));
   });

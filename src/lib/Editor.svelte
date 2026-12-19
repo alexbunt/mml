@@ -4,7 +4,7 @@
   import {
     ArrowLeft,
     Heart,
-    Search,
+    ChevronDown,
     Star,
     X,
     Plus,
@@ -875,6 +875,7 @@
       {/each}
     </div>
     <form
+      id="catalog-search"
       class="line"
       onsubmit={(e) => {
         e.preventDefault();
@@ -892,13 +893,6 @@
         oninput={() => (message = '')}
         required
       />
-      <button class="primary" disabled={busy} aria-busy={pending === 'search'}>
-        {#if pending === 'search'}
-          <LoaderCircle size={18} class="motion-safe:animate-spin" />Searching…
-        {:else}
-          <Search size={18} />Search
-        {/if}
-      </button>
     </form>
     <button class="link my-4" disabled={busy} onclick={() => startManual()}>
       <Plus size={17} />Add manually
@@ -939,6 +933,19 @@
         {/if}
       {/each}
     {/if}
+    <button
+      class="link my-4"
+      type="submit"
+      form="catalog-search"
+      disabled={busy || !query.trim()}
+      aria-busy={pending === 'search'}
+    >
+      {#if pending === 'search'}
+        <LoaderCircle size={18} class="motion-safe:animate-spin" />Searching TMDB…
+      {:else}
+        <ChevronDown size={18} />Show more — search TMDB beyond catalog
+      {/if}
+    </button>
     {#if matches.remote.length}
       <h3 class="my-2">TMDB</h3>
       {#each matches.remote as result (providerReferenceKey(result.references[0]))}
