@@ -143,7 +143,9 @@ export function seriesRollup(
     parentStatus === 'on-hold' || parentStatus === 'dropped' || parentStatus === 'completed'
       ? parentStatus
       : active
-        ? (seriesStatus === 'ongoing' || seriesStatus === 'unknown' || seriesStatus === undefined) &&
+        ? (seriesStatus === 'ongoing' ||
+            seriesStatus === 'unknown' ||
+            seriesStatus === undefined) &&
           finished
           ? 'caught-up'
           : 'in-progress'

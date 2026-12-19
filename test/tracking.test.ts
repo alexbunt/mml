@@ -318,13 +318,23 @@ test('incomplete released seasons block uncertain next episodes in canonical ord
   expect(seriesRollup(show, [show, incomplete, third], [], '2026-01-01').next).toBeNull();
 
   const completeFirst = { ...incomplete, metadata: { ...incomplete.metadata, episodeCount: 1 } };
-  const incompleteLater = { ...laterSeason, metadata: { ...laterSeason.metadata, episodeCount: 2 } };
+  const incompleteLater = {
+    ...laterSeason,
+    metadata: { ...laterSeason.metadata, episodeCount: 2 }
+  };
   expect(
-    seriesRollup(show, [show, incompleteLater, laterEpisode, completeFirst, episode], [], '2026-01-01')
-      .next
+    seriesRollup(
+      show,
+      [show, incompleteLater, laterEpisode, completeFirst, episode],
+      [],
+      '2026-01-01'
+    ).next
   ).toEqual(episode);
 
-  const futureFirst = { ...incomplete, metadata: { ...incomplete.metadata, airDate: '2026-02-01' } };
+  const futureFirst = {
+    ...incomplete,
+    metadata: { ...incomplete.metadata, airDate: '2026-02-01' }
+  };
   expect(
     seriesRollup(show, [show, futureFirst, laterSeason, laterEpisode], [], '2026-01-01').next
   ).toEqual(laterEpisode);
