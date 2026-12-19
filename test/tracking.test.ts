@@ -284,6 +284,52 @@ test('series roll-up handles partial imports, future seasons, and in-progress tr
   });
 });
 
+test('unknown series status is caught up when all released episodes are watched', () => {
+  const s = { ...season, metadata: { ...season.metadata, episodeCount: 1 } };
+  const watched = trackEntry(episode, 1);
+  watched.tracking.status = 'completed';
+  for (const metadata of [{ seriesStatus: 'unknown' as const }, {}]) {
+    const show = { ...anime, metadata };
+    expect(seriesRollup(show, [show, s, episode], [watched], '2026-01-01').status).toBe(
+      'caught-up'
+    );
+  }
+});
+
+test('incomplete released seasons block uncertain next episodes in canonical order', () => {
+  const show = { ...anime, metadata: { seriesStatus: 'ongoing' as const } };
+  const incomplete = { ...season, metadata: { ...season.metadata, episodeCount: 2 } };
+  const laterSeason = {
+    ...season,
+    id: catalogFields(30, '').id,
+    metadata: { parentId: show.id, number: 2, episodeCount: 1 }
+  };
+  const laterEpisode = {
+    ...episode,
+    id: catalogFields(31, '').id,
+    metadata: { ...episode.metadata, parentId: laterSeason.id }
+  };
+  const catalog = [show, laterSeason, laterEpisode, incomplete, episode];
+  const watched = trackEntry(episode, 1);
+  watched.tracking.status = 'completed';
+  expect(seriesRollup(show, catalog, [watched], '2026-01-01').next).toBeNull();
+  expect(seriesRollup(show, catalog, [], '2026-01-01').next).toEqual(episode);
+  const third = { ...episode, metadata: { ...episode.metadata, number: 3 } };
+  expect(seriesRollup(show, [show, incomplete, third], [], '2026-01-01').next).toBeNull();
+
+  const completeFirst = { ...incomplete, metadata: { ...incomplete.metadata, episodeCount: 1 } };
+  const incompleteLater = { ...laterSeason, metadata: { ...laterSeason.metadata, episodeCount: 2 } };
+  expect(
+    seriesRollup(show, [show, incompleteLater, laterEpisode, completeFirst, episode], [], '2026-01-01')
+      .next
+  ).toEqual(episode);
+
+  const futureFirst = { ...incomplete, metadata: { ...incomplete.metadata, airDate: '2026-02-01' } };
+  expect(
+    seriesRollup(show, [show, futureFirst, laterSeason, laterEpisode], [], '2026-01-01').next
+  ).toEqual(laterEpisode);
+});
+
 test('resuming preserves progress, rewatching preserves completed history', () => {
   const movie = create();
   movie.progress = 22;

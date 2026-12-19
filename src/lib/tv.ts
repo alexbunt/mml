@@ -84,6 +84,8 @@ export function seriesRollup(
   let hasUpcoming = false;
   let next: EpisodeEntry | null = null;
   let nextSeason = Infinity;
+  let incompleteSeason = Infinity;
+  let missingEpisode = Infinity;
 
   for (const season of seasons) {
     const seasonReleased = isReleased(season.metadata.airDate, currentDay);
@@ -96,7 +98,15 @@ export function seriesRollup(
         : !isTmdbSeason(season) && season.metadata.episodeCount !== undefined) &&
       (season.metadata.episodeCount === undefined ||
         episodes.length >= season.metadata.episodeCount);
-    if (seasonReleased && !seasonComplete) complete = false;
+    if (seasonReleased && !seasonComplete) {
+      complete = false;
+      if (season.metadata.number < incompleteSeason) {
+        incompleteSeason = season.metadata.number;
+        const numbers = new Set(episodes.map((entry) => entry.metadata.number));
+        missingEpisode = 1;
+        while (numbers.has(missingEpisode)) missingEpisode++;
+      }
+    }
     let released = 0;
     for (const episode of episodes) {
       if (!isReleased(episode.metadata.airDate, currentDay)) {
@@ -133,7 +143,8 @@ export function seriesRollup(
     parentStatus === 'on-hold' || parentStatus === 'dropped' || parentStatus === 'completed'
       ? parentStatus
       : active
-        ? seriesStatus === 'ongoing' && finished
+        ? (seriesStatus === 'ongoing' || seriesStatus === 'unknown' || seriesStatus === undefined) &&
+          finished
           ? 'caught-up'
           : 'in-progress'
         : parentStatus;
@@ -141,7 +152,11 @@ export function seriesRollup(
   return {
     watched,
     total,
-    next,
+    next:
+      nextSeason < incompleteSeason ||
+      (nextSeason === incompleteSeason && next !== null && next.metadata.number < missingEpisode)
+        ? next
+        : null,
     status,
     allWatched:
       (seriesStatus === 'ended' || seriesStatus === 'canceled') && finished && !hasUpcoming,
