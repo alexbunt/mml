@@ -57,19 +57,22 @@ A user’s private remarks about a **Catalog entry**, never shared through their
 ### Explorers
 
 **Explorer**:
-A named view of media in a user’s dashboard. Its name is independent of any **Explorer preset** it uses.
+A named view of media in a user’s dashboard. Its name is independent of any **Filter preset** or **Display preset** it uses.
 
-**Explorer preset**:
-A private, named configuration for which media an **Explorer** shows and how it displays them, independent of its name and position.
+**Filter preset**:
+A private, named query configuration for which media an **Explorer** shows and how it orders them (`search`, exact Catalog entry selection, `filter` rules, and `sorts`), independent of its name, position, and display appearance.
+
+**Display preset**:
+A private, named presentation configuration for how an **Explorer** displays its results (`layout`, card settings, table settings, and shared appearance settings), independent of its name, position, and query settings.
 
 **Applied preset**:
-The **Explorer preset** that stays selected while the user edits an **Explorer**, until another preset is applied. Reset restores its latest saved settings, or All if no presets remain.
+The **Filter preset** or **Display preset** that stays selected while the user edits an **Explorer**’s query or display settings, until another preset of that kind is applied. Reset restores the applied preset’s latest saved settings for that panel alone, or built-in defaults if no presets of that kind remain.
 
-**Default Explorer preset**:
-The **Explorer preset** used to configure a newly created **Explorer**. It starts as Tracked and can be changed by the user.
+**Default Explorer presets**:
+The **Filter preset** and **Display preset** used to configure a newly created **Explorer**. They start as Tracked (Filter) and Cards (Display) and can each be changed independently by the user.
 
 **Starter presets**:
-Tracked, All, and Untracked: the **Explorer presets** every user starts with. They can be renamed or deleted like any other preset.
+Tracked, All, and Untracked (**Filter presets**) plus Cards and Table (**Display presets**): the presets every user starts with. They can be modified, renamed, or deleted like any other preset.
 
 ### Collections & Visibility
 

@@ -1,7 +1,16 @@
-import { resolveExplorerSelection, type ExplorerConfig, type ExplorerContext } from './explorer';
+import {
+  resolveExplorerSelection,
+  type ExplorerContext,
+  type ExplorerDisplayConfig,
+  type ExplorerPresetConfig,
+  type ExplorerPresetKind,
+  type ExplorerQueryConfig
+} from './explorer';
+
+export type PresetSettingRow = { key: string; label: string; value: string };
 
 function describeFilter(
-  node: ExplorerConfig['filter'] | ExplorerConfig['filter']['children'][number],
+  node: ExplorerQueryConfig['filter'] | ExplorerQueryConfig['filter']['children'][number],
   fields: ExplorerContext['fields']
 ): string {
   if (node.kind === 'predicate') {
@@ -13,10 +22,10 @@ function describeFilter(
   return `${node.op.toUpperCase()} (${node.children.map((child) => describeFilter(child, fields)).join(', ')})`;
 }
 
-export function presetSettings(
-  config: ExplorerConfig,
+export function filterPresetSettings(
+  config: ExplorerQueryConfig,
   context: ExplorerContext
-): { key: Exclude<keyof ExplorerConfig, 'version'>; label: string; value: string }[] {
+): { key: keyof ExplorerQueryConfig; label: string; value: string }[] {
   let entries = 'All entries';
   if (config.selectedIds !== null) {
     const selection = resolveExplorerSelection(
@@ -49,9 +58,26 @@ export function presetSettings(
               `${context.fields.find((field) => field.id === sort.fieldId)?.label ?? sort.fieldId} ${sort.direction} (missing ${sort.missing})`
           )
           .join(', ') || 'None'
-    },
+    }
+  ];
+}
+
+export function displayPresetSettings(
+  config: ExplorerDisplayConfig
+): { key: keyof ExplorerDisplayConfig; label: string; value: string }[] {
+  return [
     { key: 'layout', label: 'Layout', value: config.layout === 'cards' ? 'Cards' : 'Table' },
     { key: 'cardSettings', label: 'Card settings', value: 'Default' },
     { key: 'tableSettings', label: 'Table settings', value: 'Default' }
   ];
+}
+
+export function presetSettings<K extends ExplorerPresetKind>(
+  kind: K,
+  config: ExplorerPresetConfig<K>,
+  context: ExplorerContext
+): PresetSettingRow[] {
+  return kind === 'filter'
+    ? filterPresetSettings(config as ExplorerQueryConfig, context)
+    : displayPresetSettings(config as ExplorerDisplayConfig);
 }

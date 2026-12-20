@@ -15,7 +15,12 @@ import {
   uuid
 } from 'drizzle-orm/pg-core';
 import type { CatalogEntry } from '../catalog';
-import type { ExplorerConfig, ExplorerWorking } from '../explorer';
+import type {
+  ExplorerDisplayConfig,
+  ExplorerPresetKind,
+  ExplorerQueryConfig,
+  ExplorerWorking
+} from '../explorer';
 import type { Priority, Progress, Tracking, TrackingStatus } from '../tracking';
 import { user } from './auth-schema';
 
@@ -246,13 +251,18 @@ export const explorerPresetPreferences = pgTable(
   'explorer_preset_preferences',
   {
     userId: text('user_id')
-      .primaryKey()
+      .notNull()
       .references(() => user.id, { onDelete: 'cascade' }),
+    kind: text().$type<ExplorerPresetKind>().notNull().default('filter'),
     revision: integer().notNull().default(1),
-    originalTrackedId: uuid('original_tracked_id'),
+    originalDefaultId: uuid('original_default_id'),
     defaultId: uuid('default_id')
   },
-  (table) => [check('explorer_preset_preferences_revision_check', sql`${table.revision} >= 1`)]
+  (table) => [
+    primaryKey({ columns: [table.userId, table.kind] }),
+    check('explorer_preset_preferences_kind_check', sql`${table.kind} in ('filter', 'display')`),
+    check('explorer_preset_preferences_revision_check', sql`${table.revision} >= 1`)
+  ]
 );
 
 export const explorerPresets = pgTable(
@@ -262,12 +272,14 @@ export const explorerPresets = pgTable(
     userId: text('user_id')
       .notNull()
       .references(() => user.id, { onDelete: 'cascade' }),
+    kind: text().$type<ExplorerPresetKind>().notNull().default('filter'),
     title: text().notNull(),
     titleKey: text('title_key').notNull(),
-    config: jsonb().$type<ExplorerConfig>().notNull()
+    config: jsonb().$type<ExplorerQueryConfig | ExplorerDisplayConfig>().notNull()
   },
   (table) => [
-    uniqueIndex('explorer_presets_user_title_idx').on(table.userId, table.titleKey),
+    uniqueIndex('explorer_presets_user_title_idx').on(table.userId, table.kind, table.titleKey),
+    check('explorer_presets_kind_check', sql`${table.kind} in ('filter', 'display')`),
     check('explorer_presets_title_check', sql`length(btrim(${table.title})) > 0`)
   ]
 );

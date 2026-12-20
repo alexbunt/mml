@@ -77,7 +77,8 @@ export class Library {
   catalog = $state.raw<CatalogEntry[]>([]);
   explorers = $state.raw<ExplorerController[]>([]);
   explorerScope = $state.raw<NonNullable<ExplorerStack['scope']>>({ hiddenIds: [], aliases: {} });
-  explorerPresets = new ExplorerPresets((path, init) => this.request(path, init));
+  filterPresets = new ExplorerPresets((path, init) => this.request(path, init), 'filter');
+  displayPresets = new ExplorerPresets((path, init) => this.request(path, init), 'display');
   fieldPreferences: ExplorerFieldPreferences;
   ownedEditionIds: ReadonlySet<string> = $state.raw(new Set<string>());
   loading = $state(true);
@@ -198,7 +199,8 @@ export class Library {
     this.layoutRetryable = false;
     this.layoutError = '';
     this.explorerScope = { hiddenIds: [], aliases: {} };
-    this.explorerPresets.clear();
+    this.filterPresets.clear();
+    this.displayPresets.clear();
   }
 
   private applyLayout(layout: ExplorerStack) {
@@ -278,7 +280,8 @@ export class Library {
         controller = new ExplorerController(
           parsed,
           (path, init) => this.request(path, init),
-          this.explorerPresets
+          this.filterPresets,
+          this.displayPresets
         );
         this.explorerMap.set(parsed.id, controller);
       }
@@ -320,7 +323,10 @@ export class Library {
   }
 
   async refresh(revalidate = true): Promise<void> {
-    if (revalidate) void this.explorerPresets.refresh();
+    if (revalidate) {
+      void this.filterPresets.refresh();
+      void this.displayPresets.refresh();
+    }
     const read = ++this.readGeneration;
     const generation = this.generation;
     this.syncing = true;

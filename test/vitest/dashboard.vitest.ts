@@ -17,7 +17,12 @@ vi.mock('../../src/lib/auth-client', () => ({
 }));
 
 import Dashboard from '../../src/lib/Dashboard.svelte';
-import { defaultExplorerConfig, type ExplorerInstance } from '../../src/lib/explorer';
+import {
+  defaultExplorerConfig,
+  defaultExplorerDisplayConfig,
+  defaultExplorerQueryConfig,
+  type ExplorerInstance
+} from '../../src/lib/explorer';
 import Page from '../../src/routes/+page.svelte';
 
 function makeLibraryEntry(
@@ -89,12 +94,18 @@ describe('Dashboard.svelte', () => {
     const userId = `dash-${crypto.randomUUID()}`;
     const session = makeSession(userId);
     const byId = new Map(items.map((item) => [item.entry.id, item]));
-    const presetId = crypto.randomUUID();
+    const filterPresetId = crypto.randomUUID();
+    const displayPresetId = crypto.randomUUID();
+    const tablePresetId = crypto.randomUUID();
     let explorer: ExplorerInstance = {
       id: crypto.randomUUID(),
       name: 'Library',
       position: 1024,
-      working: { ...defaultExplorerConfig(), appliedPresetId: presetId },
+      working: {
+        ...defaultExplorerConfig(),
+        appliedPresetId: filterPresetId,
+        appliedDisplayPresetId: displayPresetId
+      },
       version: 1,
       updatedAt: '2026-12-19T00:00:00.000Z'
     };
@@ -102,11 +113,22 @@ describe('Dashboard.svelte', () => {
       const path = String(input);
       const custom = extra?.(path, init);
       if (custom) return custom;
-      if (path === '/api/explorers/presets')
+      if (path === '/api/explorers/presets?kind=filter')
         return Response.json({
+          kind: 'filter',
           revision: 1,
-          defaultId: presetId,
-          presets: [{ id: presetId, title: 'Tracked', config: defaultExplorerConfig() }]
+          defaultId: filterPresetId,
+          presets: [{ id: filterPresetId, title: 'Tracked', config: defaultExplorerQueryConfig() }]
+        });
+      if (path === '/api/explorers/presets?kind=display')
+        return Response.json({
+          kind: 'display',
+          revision: 1,
+          defaultId: displayPresetId,
+          presets: [
+            { id: displayPresetId, title: 'Cards', config: defaultExplorerDisplayConfig('cards') },
+            { id: tablePresetId, title: 'Table', config: defaultExplorerDisplayConfig('table') }
+          ]
         });
       if (path === '/api/explorers/layout')
         return Response.json({ revision: 1, explorers: [explorer] });
@@ -272,7 +294,7 @@ describe('Dashboard.svelte', () => {
 
     // Display layout switch preserves results and ordering.
     expect(getCardTitles(container)).toEqual(['Alien', 'Blade Runner', 'Zodiac']);
-    await fireEvent.click(screen.getByRole('button', { name: 'Switch to list view' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Switch to table view' }));
     const table = screen.getByRole('table');
     expect(
       within(table)
@@ -343,7 +365,7 @@ describe('Dashboard.svelte', () => {
       expect(screen.queryByText(volume.title)).toBeNull();
       expect(within(gridGroup).queryByRole('button')).toBeNull();
 
-      await fireEvent.click(screen.getByRole('button', { name: 'Switch to list view' }));
+      await fireEvent.click(screen.getByRole('button', { name: 'Switch to table view' }));
       await fireEvent.input(screen.getByRole('searchbox', { name: 'Search library' }), {
         target: { value: first.title }
       });
@@ -363,7 +385,7 @@ describe('Dashboard.svelte', () => {
         expect(screen.queryByText(first.title)).toBeNull();
       }
 
-      for (const tab of ['Queue', 'History', 'Favourites']) {
+      for (const tab of ['Queue', 'History']) {
         await fireEvent.click(screen.getByRole('button', { name: tab }));
         const title = screen.getByText(first.title);
         expect(title.closest('button')).toBeNull();
@@ -476,7 +498,7 @@ describe('Dashboard.svelte', () => {
     ];
     renderDashboard(items);
     await screen.findByText('3 movies');
-    await fireEvent.click(screen.getByRole('button', { name: 'Switch to list view' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Switch to table view' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
     await fireEvent.change(screen.getByLabelText('Filter by tag'), {
       target: { value: 'selected' }
@@ -546,7 +568,7 @@ describe('Dashboard.svelte', () => {
 
     const results = await screen.findByRole('region', { name: 'Results' });
     await within(results).findByRole('heading', { name: series.title });
-    await fireEvent.click(screen.getByRole('button', { name: 'Switch to list view' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Switch to table view' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Fields' }));
     await fireEvent.click(screen.getByRole('checkbox', { name: 'Progress minutes' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Fields' }));
@@ -640,7 +662,7 @@ describe('Dashboard.svelte', () => {
     ).toBe(false);
   });
 
-  it('counts grouped titles in Library and expanded or flat items when parts are shown', async () => {
+  it('counts grouped titles in Library and expanded items when parts are shown', async () => {
     const { series, season, first, second } = await tvFixture();
     const movie = makeLibraryEntry({ title: 'Solo movie' });
     const seasonItem = trackEntry(season, 1024);
@@ -681,8 +703,11 @@ describe('Dashboard.svelte', () => {
     });
     expect(screen.getByText('2 entries')).toBeTruthy();
 
-    // Favourites renders flat items without grouping.
-    await fireEvent.click(screen.getByRole('button', { name: 'Favourites' }));
+    // Favourite filter expands matching favourite parts individually.
+    await fireEvent.change(screen.getByLabelText('Filter by tag'), { target: { value: '' } });
+    await fireEvent.change(screen.getByLabelText('Filter by favourite'), {
+      target: { value: 'true' }
+    });
     expect(screen.getByText('2 entries')).toBeTruthy();
   });
 
@@ -860,7 +885,7 @@ describe('Dashboard.svelte', () => {
     ).toBeNull();
 
     // Table view also displays Untracked status cleanly instead of a dash.
-    await fireEvent.click(screen.getByRole('button', { name: 'Switch to list view' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Switch to table view' }));
     const table = screen.getByRole('table');
     expect(within(table).getAllByText('Untracked')).toHaveLength(2);
 
@@ -1048,11 +1073,6 @@ describe('Dashboard.svelte', () => {
     expect(
       screen.getByRole('button', { name: /First season.*Example Show.*Season 1/ })
     ).toBeTruthy();
-    await fireEvent.click(screen.getByRole('button', { name: 'Favourites' }));
-    expect(screen.getByRole('button', { name: /Pilot.*Example Show.*S1E1/ })).toBeTruthy();
-    expect(
-      screen.getByRole('button', { name: /First season.*Example Show.*Season 1/ })
-    ).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'History' }));
     const history = screen.getAllByRole('button', { name: /Pilot.*Example Show.*S1E1/ });
     expect(history).toHaveLength(2);
@@ -1110,7 +1130,7 @@ describe('Dashboard.svelte', () => {
     });
   });
 
-  it('shows Favourites tab and orders History timeline chronologically', async () => {
+  it('filters favourites in Library and orders History timeline chronologically', async () => {
     const items = [
       makeLibraryEntry(
         { title: 'Arrival' },
@@ -1139,9 +1159,16 @@ describe('Dashboard.svelte', () => {
     const { container } = renderDashboard(items);
     await vi.waitFor(() => expect(screen.getByText('2 movies')).toBeTruthy());
 
-    // Favourites tab shows only favourite movies.
-    await fireEvent.click(screen.getByRole('button', { name: 'Favourites' }));
-    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Favourites');
+    // Favourites nav tab is removed; filtering by Favourite in Library shows only favourite movies.
+    expect(
+      within(screen.getByRole('navigation', { name: 'Library views' })).queryByRole('button', {
+        name: 'Favourites'
+      })
+    ).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    await fireEvent.change(screen.getByLabelText('Filter by favourite'), {
+      target: { value: 'true' }
+    });
     expect(screen.getByText('1 movie')).toBeTruthy();
     expect(getCardTitles(container)).toEqual(['Arrival']);
 
@@ -1338,7 +1365,7 @@ describe('Dashboard.svelte', () => {
       expect(episodeEditor.getByRole('heading', { name: episode.title })).toBeTruthy();
       await fireEvent.click(episodeEditor.getByRole('button', { name: 'Close' }));
 
-      await fireEvent.click(screen.getByRole('button', { name: 'Switch to list view' }));
+      await fireEvent.click(screen.getByRole('button', { name: 'Switch to table view' }));
       await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
       await fireEvent.input(screen.getByRole('searchbox', { name: 'Search library' }), {
         target: { value: '' }
@@ -1355,7 +1382,8 @@ describe('Dashboard.svelte', () => {
       await fireEvent.click(seasonEditor.getByRole('button', { name: 'Close' }));
 
       await fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
-      const restored = await screen.findByRole('button', { name: /Severance.*TV/ });
+      const restored = await screen.findByRole('button', { name: 'Open Severance' });
+      expect(screen.getByRole('table')).toBeTruthy();
       expect(screen.queryByRole('button', { name: /Season 2/ })).toBeNull();
       await fireEvent.click(restored);
       expect(await screen.findByRole('dialog', { name: 'Edit TV series' })).toBeTruthy();
@@ -1834,7 +1862,7 @@ describe('Dashboard.svelte', () => {
     expect(screen.getByRole('heading', { name: 'Manage users' })).toBeTruthy();
   });
 
-  it('autosaves explorer changes and retries failures without affecting Favourites', async () => {
+  it('autosaves explorer changes and retries failures', async () => {
     const items = [
       makeLibraryEntry({ title: 'Arrival', year: 2016 }, { favourite: true }),
       makeLibraryEntry({ title: 'Dune', year: 2021 }, { favourite: false })
@@ -1873,8 +1901,8 @@ describe('Dashboard.svelte', () => {
     });
 
     await screen.findByText('2 movies');
-    await fireEvent.click(screen.getByRole('button', { name: 'Switch to list view' }));
-    await vi.waitFor(() => expect(serverExplorer.working.layout).toBe('table'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Switch to table view' }));
+    await vi.waitFor(() => expect(serverExplorer.working.display.layout).toBe('table'));
 
     // Failed sort save preserves draft and offers Retry save.
     await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
@@ -1885,18 +1913,10 @@ describe('Dashboard.svelte', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Retry save' }));
     await vi.waitFor(() =>
-      expect(serverExplorer.working.sorts).toEqual([
+      expect(serverExplorer.working.query.sorts).toEqual([
         { fieldId: 'title', direction: 'asc', missing: 'last' }
       ])
     );
-
-    // Favourites remains independent of the Library Explorer configuration.
-    await fireEvent.click(
-      within(screen.getByRole('navigation', { name: 'Library views' })).getByRole('button', {
-        name: 'Favourites'
-      })
-    );
-    expect(screen.getByText('1 movie')).toBeTruthy();
   });
 
   it('hosts Preset switcher, contextual save actions, and Entries picker inside the Filters panel', async () => {
@@ -1905,11 +1925,12 @@ describe('Dashboard.svelte', () => {
     const trackedPresetId = crypto.randomUUID();
     const allPresetId = crypto.randomUUID();
     let presetState = {
+      kind: 'filter' as const,
       revision: 1,
       defaultId: trackedPresetId as string | null,
       presets: [
-        { id: trackedPresetId, title: 'Tracked', config: defaultExplorerConfig() },
-        { id: allPresetId, title: 'All', config: defaultExplorerConfig(null) }
+        { id: trackedPresetId, title: 'Tracked', config: defaultExplorerQueryConfig() },
+        { id: allPresetId, title: 'All', config: defaultExplorerQueryConfig(null) }
       ]
     };
     let serverExplorer: ExplorerInstance = {
@@ -1938,7 +1959,10 @@ describe('Dashboard.svelte', () => {
           };
           return Response.json(serverExplorer);
         }
-        if (path === '/api/explorers/presets' && (!init?.method || init.method === 'GET')) {
+        if (
+          path === '/api/explorers/presets?kind=filter' &&
+          (!init?.method || init.method === 'GET')
+        ) {
           return Response.json(presetState);
         }
         if (path === '/api/explorers/presets' && init?.method === 'PUT') {
@@ -1996,7 +2020,7 @@ describe('Dashboard.svelte', () => {
 
     // Opening Filters exposes Preset and Entries rows cleanly at rest.
     await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
-    const presetSelect = screen.getByLabelText('Preset') as HTMLSelectElement;
+    const presetSelect = screen.getByLabelText('Filter preset') as HTMLSelectElement;
     expect(presetSelect.value).toBe(trackedPresetId);
     expect(screen.queryByRole('button', { name: 'Update' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Save as…' })).toBeNull();
@@ -2020,25 +2044,25 @@ describe('Dashboard.svelte', () => {
     expect(screen.getByRole('button', { name: 'Reset' })).toBeTruthy();
     expect(presetSelect.selectedOptions[0].textContent).toBe('All (modified)');
 
-    // Inline Save as… opens standalone Save preset dialog.
+    // Inline Save as… opens standalone Save filter preset dialog.
     await fireEvent.click(screen.getByRole('button', { name: 'Save as…' }));
-    const saveDialog = within(screen.getByRole('dialog', { name: 'Save preset' }));
+    const saveDialog = within(screen.getByRole('dialog', { name: 'Save filter preset' }));
     await fireEvent.input(saveDialog.getByLabelText('Preset title'), {
       target: { value: 'Only untracked' }
     });
     await fireEvent.click(saveDialog.getByRole('button', { name: 'Save' }));
     await vi.waitFor(() =>
-      expect(screen.queryByRole('dialog', { name: 'Save preset' })).toBeNull()
+      expect(screen.queryByRole('dialog', { name: 'Save filter preset' })).toBeNull()
     );
     expect(Array.from(presetSelect.options).map((o) => o.textContent)).toContain('Only untracked');
 
-    // Inline Update opens standalone Update preset diff dialog and clears modified state on confirm.
+    // Inline Update opens standalone Update filter preset diff dialog and clears modified state on confirm.
     await fireEvent.click(screen.getByRole('button', { name: 'Update' }));
-    const updateDialog = within(screen.getByRole('dialog', { name: 'Update preset' }));
+    const updateDialog = within(screen.getByRole('dialog', { name: 'Update filter preset' }));
     expect(updateDialog.getByRole('heading', { name: 'Overwrite All?' })).toBeTruthy();
     await fireEvent.click(updateDialog.getByRole('button', { name: 'Overwrite' }));
     await vi.waitFor(() =>
-      expect(screen.queryByRole('dialog', { name: 'Update preset' })).toBeNull()
+      expect(screen.queryByRole('dialog', { name: 'Update filter preset' })).toBeNull()
     );
     expect(screen.queryByRole('button', { name: 'Update' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Save as…' })).toBeNull();
@@ -2047,9 +2071,9 @@ describe('Dashboard.svelte', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
     expect(screen.getByText('All permitted entries')).toBeTruthy();
 
-    // Manage… opens slimmed-down Manage presets dialog with per-row ⋯ menu.
+    // Manage… opens slimmed-down Manage filter presets dialog with per-row ⋯ menu.
     await fireEvent.click(screen.getByRole('button', { name: 'Manage…' }));
-    const manageDialog = within(screen.getByRole('dialog', { name: 'Manage presets' }));
+    const manageDialog = within(screen.getByRole('dialog', { name: 'Manage filter presets' }));
     expect(manageDialog.queryByRole('button', { name: /^Apply / })).toBeNull();
     const onlyUntrackedActions = manageDialog.getByRole('button', {
       name: 'Actions for Only untracked'
@@ -2071,6 +2095,287 @@ describe('Dashboard.svelte', () => {
       expect(manageDialog.queryByRole('button', { name: 'Actions for Only untracked' })).toBeNull()
     );
     await fireEvent.click(manageDialog.getByRole('button', { name: 'Close' }));
+  });
+
+  it('supports Display panel, segmented layout toggle, and Display preset management', async () => {
+    const items = [
+      makeLibraryEntry({ title: 'Arrival', year: 2016 }),
+      makeLibraryEntry({ title: 'Dune', year: 2021 })
+    ];
+    const cardsPresetId = crypto.randomUUID();
+    const tablePresetId = crypto.randomUUID();
+    const filterPresetId = crypto.randomUUID();
+    let displayPresetState = {
+      kind: 'display' as const,
+      revision: 1,
+      defaultId: cardsPresetId as string | null,
+      presets: [
+        { id: cardsPresetId, title: 'Cards', config: defaultExplorerDisplayConfig('cards') },
+        { id: tablePresetId, title: 'Table', config: defaultExplorerDisplayConfig('table') }
+      ]
+    };
+    let serverExplorer: ExplorerInstance = {
+      id: crypto.randomUUID(),
+      name: 'Library',
+      position: 1024,
+      working: {
+        ...defaultExplorerConfig(),
+        appliedPresetId: filterPresetId,
+        appliedDisplayPresetId: cardsPresetId
+      },
+      version: 1,
+      updatedAt: '2026-12-19T00:00:00.000Z'
+    };
+    const presetMutations: Array<Record<string, unknown>> = [];
+
+    renderDashboard(items, undefined, undefined, (path, init) => {
+      if (path === '/api/explorers/layout') {
+        return Response.json({ revision: 1, explorers: [serverExplorer] });
+      }
+      if (path === '/api/explorers' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as { working: ExplorerInstance['working'] };
+        serverExplorer = {
+          ...serverExplorer,
+          working: body.working,
+          version: serverExplorer.version + 1
+        };
+        return Response.json(serverExplorer);
+      }
+      if (
+        path === '/api/explorers/presets?kind=filter' &&
+        (!init?.method || init.method === 'GET')
+      ) {
+        return Response.json({
+          kind: 'filter',
+          revision: 1,
+          defaultId: filterPresetId,
+          presets: [{ id: filterPresetId, title: 'Tracked', config: defaultExplorerQueryConfig() }]
+        });
+      }
+      if (
+        path === '/api/explorers/presets?kind=display' &&
+        (!init?.method || init.method === 'GET')
+      ) {
+        return Response.json(displayPresetState);
+      }
+      if (path === '/api/explorers/presets' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body));
+        presetMutations.push(body);
+        if (body.kind === 'create') {
+          displayPresetState = {
+            ...displayPresetState,
+            revision: displayPresetState.revision + 1,
+            presets: [
+              ...displayPresetState.presets,
+              { id: body.id, title: body.title, config: body.config }
+            ]
+          };
+        } else if (body.kind === 'overwrite') {
+          displayPresetState = {
+            ...displayPresetState,
+            revision: displayPresetState.revision + 1,
+            presets: displayPresetState.presets.map((p) =>
+              p.id === body.id ? { ...p, config: body.config } : p
+            )
+          };
+        } else if (body.kind === 'rename') {
+          displayPresetState = {
+            ...displayPresetState,
+            revision: displayPresetState.revision + 1,
+            presets: displayPresetState.presets.map((p) =>
+              p.id === body.id ? { ...p, title: body.title } : p
+            )
+          };
+        } else if (body.kind === 'default') {
+          displayPresetState = {
+            ...displayPresetState,
+            revision: displayPresetState.revision + 1,
+            defaultId: body.id
+          };
+        } else if (body.kind === 'remove') {
+          displayPresetState = {
+            ...displayPresetState,
+            revision: displayPresetState.revision + 1,
+            presets: displayPresetState.presets.filter((p) => p.id !== body.id)
+          };
+        }
+        return Response.json(displayPresetState);
+      }
+      return undefined;
+    });
+
+    await screen.findByText('2 movies');
+    const filtersButton = screen.getByRole('button', { name: 'Filters' });
+    const displayButton = screen.getByRole('button', { name: 'Display' });
+    expect(filtersButton.getAttribute('aria-expanded')).toBe('false');
+    expect(displayButton.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('region', { name: 'Display settings' })).toBeNull();
+
+    // Filters and Display panels are mutually exclusive.
+    await fireEvent.click(filtersButton);
+    expect(filtersButton.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByLabelText('Filter preset')).toBeTruthy();
+
+    await fireEvent.click(displayButton);
+    expect(filtersButton.getAttribute('aria-expanded')).toBe('false');
+    expect(displayButton.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.queryByLabelText('Filter preset')).toBeNull();
+
+    const displayPanel = within(screen.getByRole('region', { name: 'Display settings' }));
+    const displaySelect = displayPanel.getByLabelText('Display preset') as HTMLSelectElement;
+    await vi.waitFor(() => expect(displaySelect.value).toBe(cardsPresetId));
+    expect(displayPanel.queryByRole('button', { name: 'Update' })).toBeNull();
+    expect(displayPanel.queryByRole('button', { name: 'Save as…' })).toBeNull();
+    expect(displayPanel.queryByRole('button', { name: 'Reset' })).toBeNull();
+    expect(displayPanel.getByRole('button', { name: 'Manage…' })).toBeTruthy();
+
+    // Segmented Cards | Table layout buttons toggle layout and reveal preset actions.
+    const layoutGroup = within(displayPanel.getByRole('group', { name: 'Layout' }));
+    const cardsLayout = layoutGroup.getByRole('button', { name: 'Cards' });
+    const tableLayout = layoutGroup.getByRole('button', { name: 'Table' });
+    expect(cardsLayout.getAttribute('aria-pressed')).toBe('true');
+    expect(tableLayout.getAttribute('aria-pressed')).toBe('false');
+
+    await fireEvent.click(tableLayout);
+    expect(cardsLayout.getAttribute('aria-pressed')).toBe('false');
+    expect(tableLayout.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('table')).toBeTruthy();
+    expect(displaySelect.selectedOptions[0].textContent).toBe('Cards (modified)');
+    expect(displayPanel.getByRole('button', { name: 'Update' })).toBeTruthy();
+    expect(displayPanel.getByRole('button', { name: 'Save as…' })).toBeTruthy();
+    expect(displayPanel.getByRole('button', { name: 'Reset' })).toBeTruthy();
+
+    // Save as… opens Save display preset dialog and creates a display preset.
+    await fireEvent.click(displayPanel.getByRole('button', { name: 'Save as…' }));
+    const saveDialog = within(screen.getByRole('dialog', { name: 'Save display preset' }));
+    await fireEvent.input(saveDialog.getByLabelText('Preset title'), {
+      target: { value: 'Compact table' }
+    });
+    await fireEvent.click(saveDialog.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Save display preset' })).toBeNull()
+    );
+    expect(presetMutations[0]).toMatchObject({
+      presetKind: 'display',
+      kind: 'create',
+      title: 'Compact table',
+      config: { layout: 'table' }
+    });
+    expect(Array.from(displaySelect.options).map((o) => o.textContent)).toContain('Compact table');
+
+    // Update opens Update display preset diff dialog and overwrites the active preset.
+    await fireEvent.click(displayPanel.getByRole('button', { name: 'Update' }));
+    const updateDialog = within(screen.getByRole('dialog', { name: 'Update display preset' }));
+    expect(await updateDialog.findByRole('heading', { name: 'Overwrite Cards?' })).toBeTruthy();
+    const diffTable = updateDialog.getByRole('table', { name: 'Changed settings' });
+    expect(within(diffTable).getByRole('rowheader', { name: 'Layout' })).toBeTruthy();
+    await fireEvent.click(updateDialog.getByRole('button', { name: 'Overwrite' }));
+    await vi.waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Update display preset' })).toBeNull()
+    );
+    expect(displayPanel.queryByRole('button', { name: 'Update' })).toBeNull();
+    expect(displayPanel.queryByRole('button', { name: 'Save as…' })).toBeNull();
+
+    // Switching preset to Table, changing to Cards, and Reset restores Table and closes panel.
+    await fireEvent.change(displaySelect, { target: { value: tablePresetId } });
+    await fireEvent.click(cardsLayout);
+    expect(screen.queryByRole('table')).toBeNull();
+    expect(displaySelect.selectedOptions[0].textContent).toBe('Table (modified)');
+    await fireEvent.click(displayPanel.getByRole('button', { name: 'Reset' }));
+    await vi.waitFor(() =>
+      expect(screen.queryByRole('region', { name: 'Display settings' })).toBeNull()
+    );
+    expect(screen.getByRole('table')).toBeTruthy();
+
+    // Manage… opens Manage display presets dialog with View settings and Delete.
+    await fireEvent.click(displayButton);
+    await fireEvent.click(
+      within(screen.getByRole('region', { name: 'Display settings' })).getByRole('button', {
+        name: 'Manage…'
+      })
+    );
+    const manageDialog = within(screen.getByRole('dialog', { name: 'Manage display presets' }));
+    await fireEvent.click(manageDialog.getByRole('button', { name: 'Actions for Compact table' }));
+    await fireEvent.click(
+      within(manageDialog.getByRole('menu', { name: 'Compact table actions' })).getByRole(
+        'menuitem',
+        { name: 'View settings' }
+      )
+    );
+    expect(manageDialog.getByRole('heading', { name: 'Settings for Compact table' })).toBeTruthy();
+    await fireEvent.click(manageDialog.getByRole('button', { name: 'Back to display presets' }));
+    await fireEvent.click(manageDialog.getByRole('button', { name: 'Actions for Compact table' }));
+    await fireEvent.click(
+      within(manageDialog.getByRole('menu', { name: 'Compact table actions' })).getByRole(
+        'menuitem',
+        { name: 'Delete' }
+      )
+    );
+    await vi.waitFor(() =>
+      expect(manageDialog.queryByRole('button', { name: 'Actions for Compact table' })).toBeNull()
+    );
+    await fireEvent.click(manageDialog.getByRole('button', { name: 'Close' }));
+  });
+
+  it('keeps Filter and Display modified indicators and resets independent', async () => {
+    const items = [
+      makeLibraryEntry({ title: 'Arrival', year: 2016 }),
+      makeLibraryEntry({ title: 'Dune', year: 2021 })
+    ];
+
+    renderDashboard(items);
+    await screen.findByText('2 movies');
+
+    const filtersButton = screen.getByRole('button', { name: 'Filters' });
+    const displayButton = screen.getByRole('button', { name: 'Display' });
+    expect(filtersButton.querySelector('.filter-dot')).toBeNull();
+    expect(displayButton.querySelector('.filter-dot')).toBeNull();
+
+    // Modifying a filter shows only the Filters dot.
+    await fireEvent.click(filtersButton);
+    await vi.waitFor(() =>
+      expect((screen.getByLabelText('Filter preset') as HTMLSelectElement).disabled).toBe(false)
+    );
+    await fireEvent.change(screen.getByLabelText('Sort field'), { target: { value: 'title' } });
+    await vi.waitFor(() => expect(filtersButton.querySelector('.filter-dot')).not.toBeNull());
+    expect(displayButton.querySelector('.filter-dot')).toBeNull();
+
+    // Modifying display layout shows the Display dot too while keeping Filters dot.
+    await fireEvent.click(displayButton);
+    await vi.waitFor(() =>
+      expect((screen.getByLabelText('Display preset') as HTMLSelectElement).disabled).toBe(false)
+    );
+    await fireEvent.click(
+      within(screen.getByRole('group', { name: 'Layout' })).getByRole('button', { name: 'Table' })
+    );
+    await vi.waitFor(() => expect(displayButton.querySelector('.filter-dot')).not.toBeNull());
+    expect(filtersButton.querySelector('.filter-dot')).not.toBeNull();
+    expect(screen.getByRole('table')).toBeTruthy();
+
+    // Resetting Filters clears only the Filters dot and preserves Table layout.
+    await fireEvent.click(filtersButton);
+    await fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+    await vi.waitFor(() => expect(filtersButton.querySelector('.filter-dot')).toBeNull());
+    expect(displayButton.querySelector('.filter-dot')).not.toBeNull();
+    expect(screen.getByRole('table')).toBeTruthy();
+
+    // Modifying search and resetting Display clears only the Display dot and preserves search.
+    await fireEvent.input(screen.getByLabelText('Search library'), {
+      target: { value: 'Arrival' }
+    });
+    expect(screen.getByText('1 movie')).toBeTruthy();
+    await vi.waitFor(() => expect(filtersButton.querySelector('.filter-dot')).not.toBeNull());
+
+    await fireEvent.click(displayButton);
+    await fireEvent.click(
+      within(screen.getByRole('region', { name: 'Display settings' })).getByRole('button', {
+        name: 'Reset'
+      })
+    );
+    await vi.waitFor(() => expect(displayButton.querySelector('.filter-dot')).toBeNull());
+    expect(filtersButton.querySelector('.filter-dot')).not.toBeNull();
+    expect(screen.queryByRole('table')).toBeNull();
+    expect(screen.getByText('1 movie')).toBeTruthy();
   });
 });
 

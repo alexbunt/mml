@@ -3,7 +3,6 @@
   import {
     LibraryBig,
     ListOrdered,
-    Heart,
     History,
     Plus,
     X,
@@ -36,7 +35,7 @@
   import Editor from './Editor.svelte';
   import MediaExplorer from './MediaExplorer.svelte';
   import ExplorerPresets, { type PresetDialogMode } from './ExplorerPresets.svelte';
-  import { defaultExplorerConfig, prepareExplorer } from './explorer';
+  import { prepareExplorer, type ExplorerPresetKind } from './explorer';
   import type { ExplorerController } from './explorer-store.svelte';
   import {
     changeStatus,
@@ -53,12 +52,9 @@
   const tabs = [
     ['Library', LibraryBig],
     ['Queue', ListOrdered],
-    ['Favourites', Heart],
     ['History', History]
   ] as const;
   let tab = $state('Library');
-  let sorts = $state.raw(defaultExplorerConfig().sorts);
-  let grid = $state(true);
   let editing = $state.raw<LibraryEntry | null | undefined>();
   let editingUntracked = $state.raw<Extract<
     CatalogEntry,
@@ -71,6 +67,7 @@
   let explorerMenu = $state.raw<{ id: string; trigger: HTMLButtonElement }>();
   let presetDialog = $state.raw<{
     controller: ExplorerController;
+    presetKind: ExplorerPresetKind;
     mode: PresetDialogMode;
     trigger: HTMLButtonElement;
     fallback?: HTMLElement;
@@ -571,21 +568,17 @@
         {/each}
       </div>
     {/if}
-    {#snippet explorerView(controller?: ExplorerController)}
+    {#snippet explorerView(controller: ExplorerController)}
       <MediaExplorer
-        context={controller ? libraryExplorer : explorer}
+        context={libraryExplorer}
         {controller}
         fieldPreferences={library.fieldPreferences}
-        presets={controller ? library.explorerPresets : undefined}
-        openPresets={controller
-          ? (mode, trigger, fallback) => {
-              presetDialog = { controller, mode, trigger, fallback };
-            }
-          : undefined}
-        favourites={tab === 'Favourites'}
+        filterPresets={library.filterPresets}
+        displayPresets={library.displayPresets}
+        openPresets={(presetKind, mode, trigger, fallback) => {
+          presetDialog = { controller, presetKind, mode, trigger, fallback };
+        }}
         pending={library.pending}
-        bind:sorts
-        bind:grid
         {seriesWithNonTvParts}
         {displayStatus}
         {partLabel}
@@ -660,7 +653,6 @@
               </button>
               {#if expanded}
                 <div class="dropdown">
-                  {@render explorerAction('Reset display', () => controller.resetDisplay(), false)}
                   {@render explorerAction(
                     'Rename',
                     () => {
@@ -724,10 +716,6 @@
       >
         <Plus size={16} />Add Explorer
       </button>
-    {:else}
-      {#key tab}
-        {@render explorerView()}
-      {/key}
     {/if}
   {/if}
 </main>
@@ -736,6 +724,7 @@
     {library}
     context={libraryExplorer}
     controller={presetDialog.controller}
+    presetKind={presetDialog.presetKind}
     initial={presetDialog.mode}
     close={() => {
       const target = presetDialog?.trigger.isConnected

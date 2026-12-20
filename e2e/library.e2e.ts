@@ -86,7 +86,7 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     );
   });
 
-  test('supports search, filters, sorting, cards/table display, and Favourites tab', async ({
+  test('supports search, filters, sorting, and cards/table display without a Favourites tab', async ({
     page
   }) => {
     const user = uniqueUser('lib-filters');
@@ -174,7 +174,7 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await expect.poll(cardTitles).toEqual(['Alpha Drift', 'Zeta Horizon', 'Middle Ground']);
 
     // Cards / table display.
-    await page.getByRole('button', { name: 'Switch to list view' }).click();
+    await page.getByRole('button', { name: 'Switch to table view' }).click();
     const table = page.getByRole('table');
     await expect(table).toBeVisible();
     await expect(table).toContainText('Alpha Drift');
@@ -185,11 +185,13 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await page.getByRole('button', { name: 'Switch to card view' }).click();
     await expect.poll(cardTitles).toEqual(['Alpha Drift', 'Zeta Horizon', 'Middle Ground']);
 
-    // Favourites tab.
-    await page
-      .getByRole('navigation', { name: 'Library views' })
-      .getByRole('button', { name: 'Favourites' })
-      .click();
+    // Favourites nav tab is removed; the favourite Tracking field filters directly in the Explorer.
+    await expect(
+      page
+        .getByRole('navigation', { name: 'Library views' })
+        .getByRole('button', { name: 'Favourites' })
+    ).toHaveCount(0);
+    await page.getByLabel('Filter by favourite').selectOption('true');
     await expect(page.getByText('1 movie')).toBeVisible();
     await expect.poll(cardTitles).toEqual(['Alpha Drift']);
   });

@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CatalogEntry } from '../../src/lib/catalog';
-import { defaultExplorerConfig, type ExplorerInstance } from '../../src/lib/explorer';
+import {
+  defaultExplorerConfig,
+  defaultExplorerDisplayConfig,
+  defaultExplorerQueryConfig,
+  type ExplorerInstance
+} from '../../src/lib/explorer';
+import { ExplorerPresets } from '../../src/lib/explorer-presets.svelte';
 import { ExplorerController } from '../../src/lib/explorer-store.svelte';
 import { Library } from '../../src/lib/library.svelte';
 import { newTracking, trackEntry, type Tracking } from '../../src/lib/tracking';
@@ -614,18 +620,22 @@ describe('Explorer layout', () => {
     const library = new Library('user-a');
     await library.refresh(false);
     const original = library.explorers[0];
-    original.updateWorking({ search: 'draft' });
+    original.updateQuery({ search: 'draft' });
     await library.changeExplorerLayout({ kind: 'rename', id: source.id, name: 'Renamed' });
     expect(library.layoutRetryable).toBe(true);
     expect(requests[0].body).toMatchObject({ kind: 'rename', id: source.id, name: 'Renamed' });
     await library.retryExplorerLayout();
     expect(requests[1]).toEqual(requests[0]);
-    expect(library.explorers[0].working.search).toBe('draft');
+    expect(library.explorers[0].working.query.search).toBe('draft');
 
     await vi.advanceTimersByTimeAsync(250);
     original.applyRefresh({ ...source, name: 'Renamed', position: 2048 });
     configResponse.resolve(
-      Response.json({ ...source, version: 2, working: { ...config, search: 'draft' } })
+      Response.json({
+        ...source,
+        version: 2,
+        working: { ...config, query: { ...config.query, search: 'draft' } }
+      })
     );
     await vi.waitFor(() => expect(original.pending).toBe(false));
     expect(original.name).toBe('Renamed');
@@ -658,18 +668,23 @@ describe('ExplorerController', () => {
       ]
     };
     const sorts = [{ fieldId: 'title', direction: 'asc' as const, missing: 'last' as const }];
-    controller.updateWorking({ filter, sorts });
+    controller.updateQuery({ filter, sorts });
     filter.children[0].value = 'Arrival';
     sorts[0].fieldId = 'rating';
-    expect(controller.working.filter.children[0]).toMatchObject({ value: 'Dune' });
-    expect(controller.working.sorts[0].fieldId).toBe('title');
+    expect(controller.working.query.filter.children[0]).toMatchObject({ value: 'Dune' });
+    expect(controller.working.query.sorts[0].fieldId).toBe('title');
     controller.destroy();
   });
 
   it('keeps edits when a preset reset fails or a newer edit overtakes the response', async () => {
     const id = crypto.randomUUID();
+    const baseConfig = defaultExplorerConfig();
     const initial = makeExplorer({
-      working: { ...defaultExplorerConfig(), appliedPresetId: id, search: 'draft' }
+      working: {
+        ...baseConfig,
+        appliedPresetId: id,
+        query: { ...baseConfig.query, search: 'draft' }
+      }
     });
     const pending = Promise.withResolvers<Response>();
     const request = vi
@@ -679,19 +694,138 @@ describe('ExplorerController', () => {
     const controller = new ExplorerController(initial, request);
     expect(await controller.resetFilters()).toBe(false);
     expect(controller.resetError).toContain('Could not load presets');
-    expect(controller.working.search).toBe('draft');
+    expect(controller.working.query.search).toBe('draft');
     const reset = controller.resetFilters();
-    controller.updateWorking({ search: 'newer edit' });
+    controller.updateQuery({ search: 'newer edit' });
     pending.resolve(
       Response.json({
+        kind: 'filter',
         revision: 2,
         defaultId: id,
-        presets: [{ id, title: 'My preset', config: defaultExplorerConfig() }]
+        presets: [{ id, title: 'My preset', config: defaultExplorerQueryConfig() }]
       })
     );
     expect(await reset).toBe(false);
-    expect(controller.working.search).toBe('newer edit');
+    expect(controller.working.query.search).toBe('newer edit');
     expect(controller.working.appliedPresetId).toBe(id);
+    controller.destroy();
+  });
+
+  it('tracks changedFromFilterPreset and changedFromDisplayPreset independently and preserves the other half on reset', async () => {
+    const filterPresetId = crypto.randomUUID();
+    const displayPresetId = crypto.randomUUID();
+    const baseConfig = defaultExplorerConfig();
+    const initial = makeExplorer({
+      working: {
+        ...baseConfig,
+        appliedPresetId: filterPresetId,
+        appliedDisplayPresetId: displayPresetId
+      }
+    });
+    let version = 1;
+    const requester = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === 'explorers/presets?kind=filter') {
+        return Response.json({
+          kind: 'filter',
+          revision: 1,
+          defaultId: filterPresetId,
+          presets: [{ id: filterPresetId, title: 'Tracked', config: defaultExplorerQueryConfig() }]
+        });
+      }
+      if (path === 'explorers/presets?kind=display') {
+        return Response.json({
+          kind: 'display',
+          revision: 1,
+          defaultId: displayPresetId,
+          presets: [
+            { id: displayPresetId, title: 'Cards', config: defaultExplorerDisplayConfig('cards') }
+          ]
+        });
+      }
+      if (path === 'explorers' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as { working: ExplorerInstance['working'] };
+        version += 1;
+        return Response.json({ ...initial, version, working: body.working });
+      }
+      return Response.json({});
+    });
+    const filterPresets = new ExplorerPresets(requester, 'filter');
+    const displayPresets = new ExplorerPresets(requester, 'display');
+    await Promise.all([filterPresets.refresh(), displayPresets.refresh()]);
+    const controller = new ExplorerController(initial, requester, filterPresets, displayPresets);
+
+    expect(controller.changedFromFilterPreset).toBe(false);
+    expect(controller.changedFromDisplayPreset).toBe(false);
+
+    // Query edit flips only changedFromFilterPreset.
+    controller.updateQuery({ search: 'dune' });
+    expect(controller.changedFromFilterPreset).toBe(true);
+    expect(controller.changedFromDisplayPreset).toBe(false);
+    expect(controller.working.display.layout).toBe('cards');
+
+    // Display edit flips changedFromDisplayPreset without affecting query.
+    controller.updateDisplay({ layout: 'table' });
+    expect(controller.changedFromFilterPreset).toBe(true);
+    expect(controller.changedFromDisplayPreset).toBe(true);
+    expect(controller.working.query.search).toBe('dune');
+
+    // resetFilters restores query while preserving display edits.
+    expect(await controller.resetFilters()).toBe(true);
+    await vi.waitFor(() => expect(controller.pending).toBe(false));
+    expect(controller.working.query.search).toBe('');
+    expect(controller.changedFromFilterPreset).toBe(false);
+    expect(controller.working.display.layout).toBe('table');
+    expect(controller.changedFromDisplayPreset).toBe(true);
+
+    // resetDisplay restores display while preserving query edits.
+    controller.updateQuery({ search: 'arrival' });
+    expect(controller.changedFromFilterPreset).toBe(true);
+    expect(await controller.resetDisplay()).toBe(true);
+    await vi.waitFor(() => expect(controller.pending).toBe(false));
+    expect(controller.working.display.layout).toBe('cards');
+    expect(controller.changedFromDisplayPreset).toBe(false);
+    expect(controller.working.query.search).toBe('arrival');
+    expect(controller.changedFromFilterPreset).toBe(true);
+
+    controller.destroy();
+  });
+
+  it('keeps display edits when resetDisplay fails or a newer display edit overtakes the response', async () => {
+    const id = crypto.randomUUID();
+    const baseConfig = defaultExplorerConfig(true, 'table');
+    const initial = makeExplorer({
+      working: {
+        ...baseConfig,
+        appliedDisplayPresetId: id,
+        query: { ...baseConfig.query, search: 'keep-me' }
+      }
+    });
+    const pending = Promise.withResolvers<Response>();
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockReturnValueOnce(pending.promise);
+    const controller = new ExplorerController(initial, request);
+
+    expect(await controller.resetDisplay()).toBe(false);
+    expect(controller.resetDisplayError).toContain('Could not load presets');
+    expect(controller.working.display.layout).toBe('table');
+    expect(controller.working.query.search).toBe('keep-me');
+
+    const reset = controller.resetDisplay();
+    controller.updateDisplay({ layout: 'cards' });
+    pending.resolve(
+      Response.json({
+        kind: 'display',
+        revision: 2,
+        defaultId: id,
+        presets: [{ id, title: 'Table', config: defaultExplorerDisplayConfig('table') }]
+      })
+    );
+    expect(await reset).toBe(false);
+    expect(controller.working.display.layout).toBe('cards');
+    expect(controller.working.appliedDisplayPresetId).toBe(id);
+    expect(controller.working.query.search).toBe('keep-me');
     controller.destroy();
   });
 
@@ -709,16 +843,16 @@ describe('ExplorerController', () => {
       return calls.length === 1 ? firstGate.promise : secondGate.promise;
     });
 
-    controller.updateWorking({ search: 'du' });
+    controller.updateQuery({ search: 'du' });
     expect(calls).toHaveLength(0);
 
     // Focus refresh during debounce must NOT erase the local draft.
     controller.applyRefresh({
       ...base,
       version: 1,
-      working: { ...base.working, search: '' }
+      working: { ...base.working, query: { ...base.working.query, search: '' } }
     });
-    expect(controller.working.search).toBe('du');
+    expect(controller.working.query.search).toBe('du');
 
     await vi.runOnlyPendingTimersAsync();
     expect(calls).toHaveLength(1);
@@ -726,7 +860,7 @@ describe('ExplorerController', () => {
     expect(controller.pendingAction).toBe('working');
 
     // Type further while first PUT is in flight -> no second concurrent PUT yet.
-    controller.updateWorking({ search: 'dune' });
+    controller.updateQuery({ search: 'dune' });
     expect(calls).toHaveLength(1);
 
     // Resolve first PUT -> preserves 'dune' and immediately sends follow-up PUT with version 2.
@@ -734,36 +868,36 @@ describe('ExplorerController', () => {
       Response.json({
         ...base,
         version: 2,
-        working: { ...base.working, search: 'du' }
+        working: { ...base.working, query: { ...base.working.query, search: 'du' } }
       })
     );
     await vi.waitFor(() => expect(calls).toHaveLength(2));
-    expect(controller.working.search).toBe('dune');
+    expect(controller.working.query.search).toBe('dune');
     expect(calls[1].body).toMatchObject({
       kind: 'working',
       version: 2,
-      working: { search: 'dune' }
+      working: { query: { search: 'dune' } }
     });
 
     secondGate.resolve(
       Response.json({
         ...base,
         version: 3,
-        working: { ...base.working, search: 'dune' }
+        working: { ...base.working, query: { ...base.working.query, search: 'dune' } }
       })
     );
     await vi.waitFor(() => expect(controller.pending).toBe(false));
     expect(controller.version).toBe(3);
-    expect(controller.confirmedWorking.search).toBe('dune');
+    expect(controller.confirmedWorking.query.search).toBe('dune');
 
     // Stale refresh response (older version) must be ignored.
     controller.applyRefresh({
       ...base,
       version: 2,
-      working: { ...base.working, search: 'stale' }
+      working: { ...base.working, query: { ...base.working.query, search: 'stale' } }
     });
     expect(controller.version).toBe(3);
-    expect(controller.working.search).toBe('dune');
+    expect(controller.working.query.search).toBe('dune');
     controller.destroy();
   });
 
@@ -790,7 +924,7 @@ describe('ExplorerController', () => {
           {
             ...base,
             version: 3,
-            working: { ...base.working, search: 'remote' }
+            working: { ...base.working, query: { ...base.working.query, search: 'remote' } }
           },
           { status: 409 }
         );
@@ -802,10 +936,10 @@ describe('ExplorerController', () => {
       });
     });
 
-    controller.updateWorking({ search: 'saved-view' }, { immediate: true });
+    controller.updateQuery({ search: 'saved-view' }, { immediate: true });
     await vi.waitFor(() => expect(controller.retryable).toBe(true));
     expect(controller.error).toContain('Network lost');
-    expect(controller.working.search).toBe('saved-view');
+    expect(controller.working.query.search).toBe('saved-view');
 
     // Explicit retry reuses the exact Idempotency-Key and payload.
     await controller.retry();
@@ -815,16 +949,98 @@ describe('ExplorerController', () => {
     expect(requests[1].body).toEqual(requests[0].body);
 
     // 409 conflict preserves the user's draft and allows explicitly applying it.
-    controller.updateWorking({ search: 'local-conflict' }, { immediate: true });
+    controller.updateQuery({ search: 'local-conflict' }, { immediate: true });
     await vi.waitFor(() => expect(controller.conflict).toBe(true));
-    expect(controller.working.search).toBe('local-conflict');
-    expect(controller.confirmedWorking.search).toBe('remote');
+    expect(controller.working.query.search).toBe('local-conflict');
+    expect(controller.confirmedWorking.query.search).toBe('remote');
     expect(controller.version).toBe(3);
 
     await controller.applyDraft();
     expect(controller.conflict).toBe(false);
     expect(controller.version).toBe(4);
-    expect(controller.confirmedWorking.search).toBe('local-conflict');
+    expect(controller.confirmedWorking.query.search).toBe('local-conflict');
     controller.destroy();
   });
+});
+
+describe('ExplorerPresets', () => {
+  it.each(['filter', 'display'] as const)(
+    'refreshes, mutates with presetKind, and retries failed writes for %s presets',
+    async (kind) => {
+      const initialId = crypto.randomUUID();
+      const createdId = crypto.randomUUID();
+      const initialConfig =
+        kind === 'filter' ? defaultExplorerQueryConfig() : defaultExplorerDisplayConfig('cards');
+      const createdConfig =
+        kind === 'filter'
+          ? defaultExplorerQueryConfig(null)
+          : defaultExplorerDisplayConfig('table');
+      const puts: Array<{ key: string | null; body: Record<string, unknown> }> = [];
+      let failFirstPut = true;
+
+      const requester = vi.fn(async (path: string, init?: RequestInit) => {
+        if (path === `explorers/presets?kind=${kind}` && (!init?.method || init.method === 'GET')) {
+          return Response.json({
+            kind,
+            revision: 1,
+            defaultId: initialId,
+            presets: [{ id: initialId, title: 'Default', config: initialConfig }]
+          });
+        }
+        if (path === 'explorers/presets' && init?.method === 'PUT') {
+          const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+          puts.push({ key: new Headers(init.headers).get('Idempotency-Key'), body });
+          if (failFirstPut) {
+            failFirstPut = false;
+            return Response.json({ message: 'Unavailable' }, { status: 503 });
+          }
+          return Response.json({
+            kind,
+            revision: 2,
+            defaultId: initialId,
+            presets: [
+              { id: initialId, title: 'Default', config: initialConfig },
+              { id: createdId, title: 'Custom', config: createdConfig }
+            ]
+          });
+        }
+        return Response.json({}, { status: 404 });
+      });
+
+      const store = new ExplorerPresets(requester, kind);
+      const loaded = await store.refresh();
+      expect(loaded?.kind).toBe(kind);
+      expect(store.state?.presets).toHaveLength(1);
+
+      const firstAttempt =
+        kind === 'filter'
+          ? await (store as ExplorerPresets<'filter'>).mutate({
+              kind: 'create',
+              id: createdId,
+              title: 'Custom',
+              config: createdConfig as ReturnType<typeof defaultExplorerQueryConfig>
+            })
+          : await (store as ExplorerPresets<'display'>).mutate({
+              kind: 'create',
+              id: createdId,
+              title: 'Custom',
+              config: createdConfig as ReturnType<typeof defaultExplorerDisplayConfig>
+            });
+      expect(firstAttempt).toBe(false);
+      expect(store.retryable).toBe(true);
+      expect(puts[0].body).toMatchObject({
+        presetKind: kind,
+        kind: 'create',
+        id: createdId,
+        title: 'Custom',
+        revision: 1
+      });
+
+      expect(await store.retry()).toBe(true);
+      expect(store.retryable).toBe(false);
+      expect(puts[1]).toEqual(puts[0]);
+      expect(store.state?.revision).toBe(2);
+      expect(store.state?.presets.map((p) => p.title)).toEqual(['Default', 'Custom']);
+    }
+  );
 });

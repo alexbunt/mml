@@ -12,7 +12,10 @@ import {
 } from './tracking';
 import { seriesRollup } from './tv';
 
-export const EXPLORER_CONFIG_VERSION = 4 as const;
+export const EXPLORER_CONFIG_VERSION = 5 as const;
+
+export const explorerPresetKinds = ['filter', 'display'] as const;
+export type ExplorerPresetKind = (typeof explorerPresetKinds)[number];
 
 // Version 2 stored fixed controls instead of field IDs.
 const explorerSortValues = ['Recent', 'Rating', 'Priority', 'Title'] as const;
@@ -309,8 +312,25 @@ export const explorerConfigV2Schema = z.strictObject({
   tableSettings: z.strictObject({})
 });
 
+export const explorerQueryConfigSchema = z.strictObject({
+  selectedIds: z.array(uuid).nullable(),
+  search: z.string().max(200),
+  filter: boundedFilterSchema,
+  sorts: z.array(sortRuleSchema).max(20)
+});
+export type ExplorerQueryConfig = z.infer<typeof explorerQueryConfigSchema>;
+
+// Future display tickets extend cardSettings (#97, #98), tableSettings (#99),
+// and shared top-level keys renderers (#98), actions (#102), hierarchy (#105), formatting (#108).
+export const explorerDisplayConfigSchema = z.strictObject({
+  layout: z.enum(explorerLayoutValues),
+  cardSettings: z.strictObject({}),
+  tableSettings: z.strictObject({})
+});
+export type ExplorerDisplayConfig = z.infer<typeof explorerDisplayConfigSchema>;
+
 const explorerConfigV4Schema = z.strictObject({
-  version: z.literal(EXPLORER_CONFIG_VERSION),
+  version: z.literal(4),
   selectedIds: z.array(uuid).nullable(),
   search: z.string().max(200),
   filter: boundedFilterSchema,
@@ -319,8 +339,6 @@ const explorerConfigV4Schema = z.strictObject({
   cardSettings: z.strictObject({}),
   tableSettings: z.strictObject({})
 });
-
-export type ExplorerConfig = z.infer<typeof explorerConfigV4Schema>;
 
 const explorerConfigV3Schema = explorerConfigV4Schema.extend({
   version: z.literal(3),
@@ -378,7 +396,7 @@ function withTracking(filter: ExplorerFilterGroup, tracked: boolean | null): Exp
   };
 }
 
-const legacyConfig = z.union([
+const legacyV2V3Config = z.union([
   explorerConfigV3Schema,
   explorerConfigV2Schema.transform(({ format, status, priority, tag, sort, ...config }) => ({
     ...config,
@@ -387,22 +405,65 @@ const legacyConfig = z.union([
   }))
 ]);
 
-const migratedConfig = legacyConfig.transform(
-  ({ membership, filter, ...config }): ExplorerConfig => ({
+const legacyV4Config = z.union([
+  explorerConfigV4Schema,
+  legacyV2V3Config.transform(({ membership, filter, ...config }) => ({
     ...config,
-    version: EXPLORER_CONFIG_VERSION,
+    version: 4 as const,
     filter: withTracking(filter, membership === 'all' ? null : membership === 'tracked')
-  })
-);
-
-export const explorerConfigSchema = z.union([explorerConfigV4Schema, migratedConfig]);
-
-// Only working views carry the reset target. A saved preset never references another preset.
-const explorerWorkingSchema = z.union([
-  explorerConfigV4Schema.extend({ appliedPresetId: uuid.optional() }),
-  migratedConfig
+  }))
 ]);
-export type ExplorerWorking = ExplorerConfig & { appliedPresetId?: string };
+
+export const explorerFilterPresetConfigSchema = z.union([
+  explorerQueryConfigSchema,
+  legacyV4Config.transform(({ selectedIds, search, filter, sorts }): ExplorerQueryConfig => ({
+    selectedIds,
+    search,
+    filter,
+    sorts
+  }))
+]);
+
+// Only working views carry reset targets. A saved preset never references another preset.
+const explorerWorkingV5Schema = z.strictObject({
+  version: z.literal(EXPLORER_CONFIG_VERSION),
+  query: explorerQueryConfigSchema,
+  display: explorerDisplayConfigSchema,
+  appliedPresetId: uuid.optional(),
+  appliedDisplayPresetId: uuid.optional()
+});
+export type ExplorerWorking = z.infer<typeof explorerWorkingV5Schema>;
+
+const legacyWorkingSchema = z.union([
+  explorerConfigV4Schema.extend({ appliedPresetId: uuid.optional() }),
+  legacyV2V3Config.transform(({ membership, filter, ...config }) => ({
+    ...config,
+    version: 4 as const,
+    filter: withTracking(filter, membership === 'all' ? null : membership === 'tracked'),
+    appliedPresetId: undefined as string | undefined
+  }))
+]);
+
+export const explorerWorkingSchema = z.union([
+  explorerWorkingV5Schema,
+  legacyWorkingSchema.transform(
+    ({
+      selectedIds,
+      search,
+      filter,
+      sorts,
+      layout,
+      cardSettings,
+      tableSettings,
+      appliedPresetId
+    }): ExplorerWorking => ({
+      version: EXPLORER_CONFIG_VERSION,
+      query: { selectedIds, search, filter, sorts },
+      display: { layout, cardSettings, tableSettings },
+      ...(appliedPresetId ? { appliedPresetId } : {})
+    })
+  )
+]);
 
 export const explorerInstanceSchema = z.strictObject({
   id: uuid,
@@ -455,48 +516,141 @@ export const explorerLayoutMutationSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('reorder'), revision: layoutRevision, ids: z.array(uuid) })
 ]);
 
-export const explorerPresetStateSchema = z.strictObject({
+export const filterPresetStateSchema = z.strictObject({
+  kind: z.literal('filter'),
   revision: z.int32().positive(),
   defaultId: uuid.nullable(),
-  presets: z.array(z.strictObject({ id: uuid, title: explorerName, config: explorerConfigSchema }))
+  presets: z.array(
+    z.strictObject({ id: uuid, title: explorerName, config: explorerFilterPresetConfigSchema })
+  )
 });
-export type ExplorerPresetState = z.infer<typeof explorerPresetStateSchema>;
+export const displayPresetStateSchema = z.strictObject({
+  kind: z.literal('display'),
+  revision: z.int32().positive(),
+  defaultId: uuid.nullable(),
+  presets: z.array(
+    z.strictObject({ id: uuid, title: explorerName, config: explorerDisplayConfigSchema })
+  )
+});
+export const explorerPresetStateSchema = z.discriminatedUnion('kind', [
+  filterPresetStateSchema,
+  displayPresetStateSchema
+]);
+export type FilterPresetState = z.infer<typeof filterPresetStateSchema>;
+export type DisplayPresetState = z.infer<typeof displayPresetStateSchema>;
+export type ExplorerPresetState<K extends ExplorerPresetKind = ExplorerPresetKind> =
+  K extends 'filter' ? FilterPresetState : K extends 'display' ? DisplayPresetState : never;
+export type ExplorerPresetConfig<K extends ExplorerPresetKind = ExplorerPresetKind> =
+  K extends 'filter' ? ExplorerQueryConfig : K extends 'display' ? ExplorerDisplayConfig : never;
 
-export const explorerPresetMutationSchema = z.discriminatedUnion('kind', [
+export const filterPresetMutationSchema = z.discriminatedUnion('kind', [
   z.strictObject({
+    presetKind: z.literal('filter'),
     kind: z.literal('create'),
     id: uuid,
     title: explorerName,
-    config: explorerConfigSchema,
+    config: explorerFilterPresetConfigSchema,
     revision: layoutRevision
   }),
   z.strictObject({
+    presetKind: z.literal('filter'),
     kind: z.literal('overwrite'),
     id: uuid,
-    config: explorerConfigSchema,
+    config: explorerFilterPresetConfigSchema,
     revision: layoutRevision
   }),
   z.strictObject({
+    presetKind: z.literal('filter'),
     kind: z.literal('rename'),
     id: uuid,
     title: explorerName,
     revision: layoutRevision
   }),
-  z.strictObject({ kind: z.literal('remove'), id: uuid, revision: layoutRevision }),
-  z.strictObject({ kind: z.literal('default'), id: uuid, revision: layoutRevision })
+  z.strictObject({
+    presetKind: z.literal('filter'),
+    kind: z.literal('remove'),
+    id: uuid,
+    revision: layoutRevision
+  }),
+  z.strictObject({
+    presetKind: z.literal('filter'),
+    kind: z.literal('default'),
+    id: uuid,
+    revision: layoutRevision
+  })
 ]);
-export type ExplorerPresetMutation = z.infer<typeof explorerPresetMutationSchema>;
+export const displayPresetMutationSchema = z.discriminatedUnion('kind', [
+  z.strictObject({
+    presetKind: z.literal('display'),
+    kind: z.literal('create'),
+    id: uuid,
+    title: explorerName,
+    config: explorerDisplayConfigSchema,
+    revision: layoutRevision
+  }),
+  z.strictObject({
+    presetKind: z.literal('display'),
+    kind: z.literal('overwrite'),
+    id: uuid,
+    config: explorerDisplayConfigSchema,
+    revision: layoutRevision
+  }),
+  z.strictObject({
+    presetKind: z.literal('display'),
+    kind: z.literal('rename'),
+    id: uuid,
+    title: explorerName,
+    revision: layoutRevision
+  }),
+  z.strictObject({
+    presetKind: z.literal('display'),
+    kind: z.literal('remove'),
+    id: uuid,
+    revision: layoutRevision
+  }),
+  z.strictObject({
+    presetKind: z.literal('display'),
+    kind: z.literal('default'),
+    id: uuid,
+    revision: layoutRevision
+  })
+]);
+export const explorerPresetMutationSchema = z.union([
+  filterPresetMutationSchema,
+  displayPresetMutationSchema
+]);
+export type FilterPresetMutation = z.infer<typeof filterPresetMutationSchema>;
+export type DisplayPresetMutation = z.infer<typeof displayPresetMutationSchema>;
+export type ExplorerPresetMutation<K extends ExplorerPresetKind = ExplorerPresetKind> =
+  K extends 'filter' ? FilterPresetMutation : K extends 'display' ? DisplayPresetMutation : never;
 
-export function defaultExplorerConfig(tracked: boolean | null = true): ExplorerConfig {
+export function defaultExplorerQueryConfig(tracked: boolean | null = true): ExplorerQueryConfig {
   return {
-    version: EXPLORER_CONFIG_VERSION,
     selectedIds: null,
     search: '',
     filter: withTracking({ kind: 'group', op: 'all', children: [] }, tracked),
-    sorts: [legacySort('Recent')],
-    layout: 'cards',
+    sorts: [legacySort('Recent')]
+  };
+}
+
+export function defaultExplorerDisplayConfig(
+  layout: ExplorerLayout = 'cards'
+): ExplorerDisplayConfig {
+  return {
+    layout,
     cardSettings: {},
     tableSettings: {}
+  };
+}
+
+export function defaultExplorerConfig(
+  tracked: boolean | null = true,
+  layout: ExplorerLayout = 'cards'
+): ExplorerWorking {
+  return {
+    version: EXPLORER_CONFIG_VERSION,
+    query: defaultExplorerQueryConfig(tracked),
+    display: defaultExplorerDisplayConfig(layout)
   };
 }
 
@@ -519,16 +673,21 @@ function deepEqual(a: unknown, b: unknown): boolean {
   return aKeys.every((key) => Object.hasOwn(bRecord, key) && deepEqual(aRecord[key], bRecord[key]));
 }
 
-export function explorerConfigsEqual(a: ExplorerConfig, b: ExplorerConfig): boolean {
+export function explorerConfigsEqual<
+  T extends ExplorerWorking | ExplorerQueryConfig | ExplorerDisplayConfig
+>(a: T, b: T): boolean {
   return deepEqual(a, b);
 }
 
-export function explorerConfigToFilters(config: ExplorerConfig): ExplorerFilters {
+export function explorerConfigToFilters(
+  config: ExplorerQueryConfig | ExplorerWorking
+): ExplorerFilters {
+  const query = 'query' in config ? config.query : config;
   return {
-    term: config.search,
-    selectedIds: config.selectedIds,
-    filter: config.filter,
-    sorts: config.sorts
+    term: query.search,
+    selectedIds: query.selectedIds,
+    filter: query.filter,
+    sorts: query.sorts
   };
 }
 
