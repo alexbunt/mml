@@ -8,15 +8,25 @@
   import { onMount, tick } from 'svelte';
   import type { Library } from './library.svelte';
   import type { ExplorerController } from './explorer-store.svelte';
-  import type { ExplorerConfig, ExplorerContext, ExplorerPresetState } from './explorer';
-  import { selectedPreset } from './explorer-presets.svelte';
+  import type {
+    ExplorerContext,
+    ExplorerPresetConfig,
+    ExplorerPresetKind,
+    ExplorerPresetState
+  } from './explorer';
+  import {
+    selectedPreset,
+    type AnyExplorerPresets,
+    type PresetAction
+  } from './explorer-presets.svelte';
   import { presetSettings } from './explorer-preset-details';
 
   type Preset = ExplorerPresetState['presets'][number];
+  type AnyConfig = ExplorerPresetConfig;
   type Panel =
     | { kind: 'new' }
     | { kind: 'rename' | 'details'; id: string }
-    | { kind: 'overwrite'; preset: Preset; revision: number; config: ExplorerConfig };
+    | { kind: 'overwrite'; preset: Preset; revision: number; config: AnyConfig };
   type RowMenu = {
     id: string;
     trigger: HTMLButtonElement;
@@ -27,17 +37,62 @@
     library,
     controller,
     context,
+    presetKind,
     initial = { kind: 'manage' },
     close
   }: {
     library: Library;
     controller: ExplorerController;
     context: ExplorerContext;
+    presetKind: ExplorerPresetKind;
     initial?: PresetDialogMode;
     close: () => void;
   } = $props();
 
-  const presets = $derived(library.explorerPresets);
+  const presets = $derived<AnyExplorerPresets>(
+    presetKind === 'filter' ? library.filterPresets : library.displayPresets
+  );
+  function mutatePreset(action: PresetAction, expectedRevision?: number): Promise<boolean> {
+    return (presets as { mutate: (a: PresetAction, rev?: number) => Promise<boolean> }).mutate(
+      action,
+      expectedRevision
+    );
+  }
+  const currentConfig = $derived<AnyConfig>(
+    presetKind === 'filter' ? controller.querySettings : controller.displaySettings
+  );
+  const appliedPresetId = $derived(
+    presetKind === 'filter'
+      ? controller.working.appliedPresetId
+      : controller.working.appliedDisplayPresetId
+  );
+  const copy = $derived(
+    presetKind === 'filter'
+      ? {
+          noun: 'filter preset',
+          plural: 'filter presets',
+          saveTitle: 'Save filter preset',
+          updateTitle: 'Update filter preset',
+          manageTitle: 'Manage filter presets',
+          saveCurrent: 'Save current filters as…',
+          updateAction: 'Update with current filters',
+          empty: 'No filter presets yet.',
+          overwriteNote:
+            'Save this Explorer’s filters over the preset. Other Explorers will not change.'
+        }
+      : {
+          noun: 'display preset',
+          plural: 'display presets',
+          saveTitle: 'Save display preset',
+          updateTitle: 'Update display preset',
+          manageTitle: 'Manage display presets',
+          saveCurrent: 'Save current display as…',
+          updateAction: 'Update with current display',
+          empty: 'No display presets yet.',
+          overwriteNote:
+            'Save this Explorer’s display settings over the preset. Other Explorers will not change.'
+        }
+  );
   const busy = $derived(presets.pending || presets.retryable);
   const standalone = $derived(initial.kind !== 'manage');
   let dialog: HTMLDialogElement;
@@ -51,27 +106,25 @@
   let validation = $state('');
   let message = $state('');
 
-  const rows = $derived(presets.state?.presets ?? []);
-  const selectedId = $derived(
-    presets.state && selectedPreset(presets.state, controller.working.appliedPresetId)?.id
-  );
+  const rows = $derived<Preset[]>(presets.state?.presets ?? []);
+  const selectedId = $derived(presets.state && selectedPreset(presets.state, appliedPresetId)?.id);
   const inspected = $derived.by(() => {
     const current = panel;
     return current?.kind === 'details' ? rows.find(({ id }) => id === current.id) : undefined;
   });
   const dialogLabel = $derived(
     initial.kind === 'new'
-      ? 'Save preset'
+      ? copy.saveTitle
       : initial.kind === 'overwrite'
-        ? 'Update preset'
-        : 'Manage presets'
+        ? copy.updateTitle
+        : copy.manageTitle
   );
   const changes = $derived.by(() => {
     if (panel?.kind !== 'overwrite') return [];
-    const before = panel.preset.config;
-    const after = panel.config;
-    const oldValues = presetSettings(before, context);
-    return presetSettings(after, context).flatMap(({ key, label, value }, i) =>
+    const before = panel.preset.config as Record<string, unknown>;
+    const after = panel.config as Record<string, unknown>;
+    const oldValues = presetSettings(presetKind, panel.preset.config, context);
+    return presetSettings(presetKind, panel.config, context).flatMap(({ key, label, value }, i) =>
       JSON.stringify(before[key]) === JSON.stringify(after[key])
         ? []
         : [{ key, label, before: oldValues[i].value, after: value }]
@@ -93,7 +146,7 @@
             kind: 'overwrite',
             preset: target,
             revision: state.revision,
-            config: controller.settings
+            config: currentConfig
           };
           await tick();
           panelHeading?.focus();
@@ -194,11 +247,12 @@
       validation = 'A preset with that title already exists.';
       return;
     }
-    const action =
+    const action = (
       current.kind === 'rename'
-        ? { kind: 'rename' as const, id, title }
-        : { kind: 'create' as const, id, title, config: controller.settings };
-    if (await presets.mutate(action)) {
+        ? { kind: 'rename', id, title }
+        : { kind: 'create', id, title, config: currentConfig }
+    ) as PresetAction;
+    if (await mutatePreset(action)) {
       saved(current.kind === 'new' ? 'Preset saved.' : 'Preset renamed.');
     }
   }
@@ -210,7 +264,7 @@
           kind: 'overwrite',
           preset,
           revision: presets.state.revision,
-          config: controller.settings
+          config: currentConfig
         },
         trigger
       );
@@ -221,8 +275,8 @@
     if (current?.kind !== 'overwrite' || busy || changes.length === 0) return;
     if (!standalone) void dismiss();
     if (
-      await presets.mutate(
-        { kind: 'overwrite', id: current.preset.id, config: current.config },
+      await mutatePreset(
+        { kind: 'overwrite', id: current.preset.id, config: current.config } as PresetAction,
         current.revision
       )
     ) {
@@ -233,7 +287,7 @@
   async function change(kind: 'remove' | 'default', id: string) {
     menu = null;
     message = '';
-    if (await presets.mutate({ kind, id })) {
+    if (await mutatePreset({ kind, id })) {
       if (panel?.kind === 'details' && panel.id === id && kind === 'remove') panel = null;
       message = kind === 'remove' ? 'Preset deleted.' : 'Default preset updated.';
     }
@@ -263,7 +317,7 @@
   <div class="heading">
     {#if inspected}
       <button class="secondary" type="button" onclick={dismiss}>
-        <ArrowLeft size={17} />Back to presets
+        <ArrowLeft size={17} />Back to {copy.plural}
       </button>
     {:else}
       <h2>{dialogLabel}</h2>
@@ -299,7 +353,7 @@
   {#if !standalone}
     <div hidden={!!inspected}>
       {#if presets.state}
-        <ul class="preset-list" aria-label="Saved presets">
+        <ul class="preset-list" aria-label={`Saved ${copy.plural}`}>
           {#each rows as preset (preset.id)}
             {@const active = selectedId === preset.id}
             {@const isDefault = presets.state?.defaultId === preset.id}
@@ -388,7 +442,7 @@
                       disabled={busy}
                       onclick={() => reviewOverwrite(preset, menu?.trigger)}
                     >
-                      Update with current view
+                      {copy.updateAction}
                     </button>
                     <button
                       type="button"
@@ -423,7 +477,7 @@
               </div>
             </li>
           {:else}
-            <li class="preset-empty">No presets yet.</li>
+            <li class="preset-empty">{copy.empty}</li>
           {/each}
         </ul>
         <div class="list-footer">
@@ -434,12 +488,12 @@
             disabled={busy}
             onclick={(event) => void show({ kind: 'new' }, event.currentTarget)}
           >
-            <Plus size={15} aria-hidden="true" />Save current view as…
+            <Plus size={15} aria-hidden="true" />{copy.saveCurrent}
           </button>
           {#if panel?.kind === 'new'}
             <form
               class="name-form"
-              aria-label="Save new preset"
+              aria-label={`Save new ${copy.noun}`}
               onsubmit={(event) => {
                 event.preventDefault();
                 void saveName();
@@ -466,7 +520,7 @@
   {:else if panel?.kind === 'new'}
     <form
       class="name-form standalone-form"
-      aria-label="Save new preset"
+      aria-label={`Save new ${copy.noun}`}
       onsubmit={(event) => {
         event.preventDefault();
         void saveName();
@@ -492,7 +546,7 @@
     <section class="panel" aria-label={`Settings for ${inspected.title}`}>
       <h3 bind:this={panelHeading} tabindex="-1">Settings for {inspected.title}</h3>
       <dl>
-        {#each presetSettings(inspected.config, context) as setting (setting.key)}
+        {#each presetSettings(presetKind, inspected.config, context) as setting (setting.key)}
           <dt>{setting.label}</dt>
           <dd>{setting.value}</dd>
         {/each}
@@ -502,7 +556,7 @@
     <section class="panel" aria-label={`Overwrite ${panel.preset.title}?`}>
       <h3 bind:this={panelHeading} tabindex="-1">Overwrite {panel.preset.title}?</h3>
       {#if changes.length}
-        <p>Save this Explorer’s settings over the preset. Other Explorers will not change.</p>
+        <p>{copy.overwriteNote}</p>
         <table aria-label="Changed settings">
           <thead>
             <tr>

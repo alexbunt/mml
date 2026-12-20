@@ -28,15 +28,33 @@ async function ensureFiltersOpen(scope: Page | Locator) {
   }
 }
 
+async function ensureDisplayOpen(scope: Page | Locator) {
+  const button = scope.getByRole('button', { name: 'Display', exact: true });
+  if ((await button.getAttribute('aria-expanded')) !== 'true') {
+    await button.click();
+  }
+  const panel = scope.getByRole('region', { name: 'Display settings' });
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
+async function setLayout(scope: Page | Locator, layout: 'Cards' | 'Table') {
+  const panel = await ensureDisplayOpen(scope);
+  await panel
+    .getByRole('group', { name: 'Layout' })
+    .getByRole('button', { name: layout, exact: true })
+    .click();
+}
+
 async function presets(scope: Page | Locator, page: Page) {
   await ensureFiltersOpen(scope);
   await scope.getByRole('button', { name: 'Manage…', exact: true }).click();
-  return page.getByRole('dialog', { name: 'Manage presets' });
+  return page.getByRole('dialog', { name: 'Manage filter presets' });
 }
 
 function presetRow(dialog: Locator, title: string) {
   return dialog
-    .getByRole('list', { name: 'Saved presets' })
+    .getByRole('list', { name: 'Saved filter presets' })
     .getByRole('listitem')
     .filter({
       has: dialog.page().getByRole('button', { name: `Actions for ${title}`, exact: true })
@@ -52,8 +70,8 @@ async function presetAction(dialog: Locator, title: string, action: string) {
 }
 
 async function savePreset(dialog: Locator, title: string) {
-  await dialog.getByRole('button', { name: 'Save current view as…' }).click();
-  const form = dialog.getByRole('form', { name: 'Save new preset' });
+  await dialog.getByRole('button', { name: 'Save current filters as…' }).click();
+  const form = dialog.getByRole('form', { name: 'Save new filter preset' });
   await form.getByRole('textbox', { name: 'Preset title' }).fill(title);
   await form.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(dialog.getByText('Preset saved.')).toBeVisible();
@@ -61,7 +79,7 @@ async function savePreset(dialog: Locator, title: string) {
 
 async function applyPreset(scope: Page | Locator, title: string) {
   await ensureFiltersOpen(scope);
-  await scope.getByLabel('Preset').selectOption({ label: title });
+  await scope.getByLabel('Filter preset').selectOption({ label: title });
 }
 
 test('copies generic filters and ordered sorts into independent preset views', async ({ page }) => {
@@ -122,7 +140,7 @@ test('arranges independent Explorers and recovers an empty stack after reload', 
   await originalOptions.press('Enter');
   await expect(originalOptions).toHaveAttribute('aria-expanded', 'true');
   await expect(original.getByRole('button', { name: 'Presets…' })).toHaveCount(0);
-  await expect(original.getByRole('button', { name: 'Reset display' })).toBeVisible();
+  await expect(original.getByRole('button', { name: 'Reset display' })).toHaveCount(0);
   await expect(original.getByRole('button', { name: 'Restore', exact: true })).toHaveCount(0);
   await expect(original.getByRole('button', { name: 'Duplicate Library' })).toHaveCount(0);
   await page.keyboard.press('Escape');
@@ -193,7 +211,7 @@ test('confirmed tracking changes update every Explorer without changing their se
 });
 
 test.describe('Media Explorer persistence and presets', () => {
-  test('copies a full preset across Explorers and devices without linking views', async ({
+  test('copies a filter preset across Explorers and devices without altering display layout', async ({
     page,
     browser
   }) => {
@@ -207,7 +225,7 @@ test.describe('Media Explorer persistence and presets', () => {
     await library.getByRole('button', { name: 'Filters' }).click();
     await library.getByLabel('Filter by tag').selectOption('sci-fi');
     await library.getByLabel('Sort field').selectOption('title');
-    await library.getByRole('button', { name: 'Switch to list view' }).click();
+    await setLayout(library, 'Table');
     await expect.poll(() => titles(page)).toEqual(['Arrival', 'Dune']);
     let dialog = await presets(library, page);
     await savePreset(dialog, 'Science fiction');
@@ -221,17 +239,18 @@ test.describe('Media Explorer persistence and presets', () => {
     await expect(settings).toContainText('sci-fi');
     await expect(settings).toContainText('Sort');
     await expect(settings).toContainText('Title');
-    await expect(settings).toContainText('Layout');
+    await expect(settings).not.toContainText('Layout');
     await expect(settings).toContainText('Search');
-    await expect(dialog.getByRole('list', { name: 'Saved presets' })).toBeHidden();
-    await dialog.getByRole('button', { name: 'Back to presets' }).click();
+    await expect(dialog.getByRole('list', { name: 'Saved filter presets' })).toBeHidden();
+    await dialog.getByRole('button', { name: 'Back to filter presets' }).click();
     await expect(
       dialog.getByRole('button', { name: 'Actions for Science fiction', exact: true })
     ).toBeFocused();
     await dialog.getByRole('button', { name: 'Close', exact: true }).click();
     await applyPreset(library, 'Science fiction');
+    await expect(library.getByRole('table')).toBeVisible();
     await library.getByLabel('Search library').fill('Dune');
-    await library.getByRole('button', { name: 'Switch to card view' }).click();
+    await setLayout(library, 'Cards');
     dialog = await presets(library, page);
     await expect(
       presetRow(dialog, 'Science fiction').getByText('Selected', { exact: true })
@@ -242,7 +261,10 @@ test.describe('Media Explorer persistence and presets', () => {
     const copy = page.getByRole('region', { name: 'Explorer', exact: true });
     await applyPreset(copy, 'Science fiction');
     await expect(copy.getByLabel('Search library')).toHaveValue('');
-    await expect(copy.getByRole('table')).toBeVisible();
+    await expect(copy.getByRole('table')).toHaveCount(0);
+    await expect
+      .poll(() => copy.locator('section.cards h3').allTextContents())
+      .toEqual(['Arrival', 'Dune']);
     await ensureFiltersOpen(copy);
     await expect(copy.getByLabel('Sort field')).toHaveValue('title');
     await expect(copy.getByLabel('Filter by tracked')).toHaveValue('true');
@@ -258,7 +280,7 @@ test.describe('Media Explorer persistence and presets', () => {
         res.url().endsWith('/api/explorers') &&
         res.request().method() === 'PUT' &&
         res.request().postDataJSON().kind === 'working' &&
-        res.request().postDataJSON().working.search === 'Arrival'
+        res.request().postDataJSON().working.query.search === 'Arrival'
     );
     await copy.getByLabel('Search library').fill('Arrival');
     expect((await copySave).status()).toBe(200);
@@ -278,9 +300,10 @@ test.describe('Media Explorer persistence and presets', () => {
       await freshCopy.getByRole('button', { name: 'Reset' }).click();
       await expect(freshCopy.getByLabel('Search library')).toHaveValue('');
       await expect(freshCopy.locator('.filter-dot')).toHaveCount(0);
-      await expect(freshCopy.getByRole('button', { name: 'Open Moonlight' })).toHaveCount(0);
-      await expect(freshCopy.getByRole('button', { name: 'Open Dune' })).toBeVisible();
-      await expect(freshCopy.getByRole('table')).toBeVisible();
+      await expect(freshCopy.getByRole('table')).toHaveCount(0);
+      await expect
+        .poll(() => freshCopy.locator('section.cards h3').allTextContents())
+        .toEqual(['Arrival', 'Dune']);
       await expect(
         fresh.getByRole('region', { name: 'Library', exact: true }).getByLabel('Search library')
       ).toHaveValue('Dune');
@@ -296,22 +319,25 @@ test.describe('Media Explorer persistence and presets', () => {
     const library = page.getByRole('region', { name: 'Library', exact: true });
     const search = library.getByLabel('Search library');
     await search.fill('Arrival');
-    let dialog = await presets(library, page);
-    await savePreset(dialog, 'Films');
-    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await ensureFiltersOpen(library);
+    await library.getByRole('button', { name: 'Save as…', exact: true }).click();
+    const saveDialog = page.getByRole('dialog', { name: 'Save filter preset' });
+    await saveDialog.getByRole('textbox', { name: 'Preset title' }).fill('Films');
+    await saveDialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(saveDialog).toBeHidden();
 
     await page.getByRole('button', { name: 'Add Explorer' }).click();
     const copy = page.getByRole('region', { name: 'Explorer', exact: true });
     await applyPreset(copy, 'Films');
     await expect(copy.getByLabel('Search library')).toHaveValue('Arrival');
     await search.fill('Dune');
-    dialog = await presets(library, page);
-    await dialog.getByRole('button', { name: 'Save current view as…' }).click();
+    let dialog = await presets(library, page);
+    await dialog.getByRole('button', { name: 'Save current filters as…' }).click();
     await dialog.getByLabel('Preset title').fill('  fIlMs  ');
     await dialog.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(dialog.getByText('A preset with that title already exists.')).toBeVisible();
     await expect(dialog.getByRole('region', { name: 'Overwrite Films?' })).toHaveCount(0);
-    await presetAction(dialog, 'Films', 'Update with current view');
+    await presetAction(dialog, 'Films', 'Update with current filters');
     const confirmation = dialog.getByRole('region', { name: 'Overwrite Films?' });
     const diff = confirmation.getByRole('table');
     await expect(diff.getByRole('columnheader')).toHaveText(['Setting', 'Before', 'After']);
@@ -329,7 +355,7 @@ test.describe('Media Explorer persistence and presets', () => {
     await search.fill('Dune');
     await ensureFiltersOpen(library);
     await library.getByRole('button', { name: 'Update', exact: true }).click();
-    const updateDialog = page.getByRole('dialog', { name: 'Update preset' });
+    const updateDialog = page.getByRole('dialog', { name: 'Update filter preset' });
     await updateDialog
       .getByRole('region', { name: 'Overwrite Films?' })
       .getByRole('button', { name: 'Overwrite', exact: true })
@@ -380,7 +406,7 @@ test.describe('Media Explorer persistence and presets', () => {
       await expect(presetRow(dialog, title)).toHaveCount(1);
     }
     await expect(
-      dialog.getByRole('list', { name: 'Saved presets' }).getByRole('listitem')
+      dialog.getByRole('list', { name: 'Saved filter presets' }).getByRole('listitem')
     ).toHaveCount(3);
     await presetAction(dialog, 'All', 'Set as default');
     await expect(dialog.getByText('Default preset updated.')).toBeVisible();

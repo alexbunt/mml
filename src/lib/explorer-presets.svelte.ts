@@ -1,17 +1,25 @@
 import {
-  explorerPresetStateSchema,
+  displayPresetStateSchema,
+  filterPresetStateSchema,
+  type ExplorerPresetKind,
   type ExplorerPresetMutation,
   type ExplorerPresetState
 } from './explorer';
 import type { ExplorerRequester } from './explorer-store.svelte';
 
-type PresetAction<T = ExplorerPresetMutation> = T extends ExplorerPresetMutation
-  ? Omit<T, 'revision'>
-  : never;
+export type PresetAction<
+  K extends ExplorerPresetKind = ExplorerPresetKind,
+  T = ExplorerPresetMutation<K>
+> = T extends ExplorerPresetMutation<K> ? Omit<T, 'revision' | 'presetKind'> : never;
 
-type Operation = { key: string; body: ExplorerPresetMutation };
+type Operation<K extends ExplorerPresetKind> = { key: string; body: ExplorerPresetMutation<K> };
 
-export function selectedPreset(state: ExplorerPresetState, id?: string) {
+export type AnyExplorerPresets = ExplorerPresets<'filter'> | ExplorerPresets<'display'>;
+
+export function selectedPreset<S extends ExplorerPresetState>(
+  state: S,
+  id?: string
+): S['presets'][number] | undefined {
   return (
     state.presets.find((preset) => preset.id === id) ??
     state.presets.find((preset) => preset.id === state.defaultId) ??
@@ -19,8 +27,8 @@ export function selectedPreset(state: ExplorerPresetState, id?: string) {
   );
 }
 
-export class ExplorerPresets {
-  state = $state.raw<ExplorerPresetState | null>(null);
+export class ExplorerPresets<K extends ExplorerPresetKind = ExplorerPresetKind> {
+  state = $state.raw<ExplorerPresetState<K> | null>(null);
   pending = $state(false);
   loading = $state(false);
   error = $state('');
@@ -28,9 +36,28 @@ export class ExplorerPresets {
 
   private generation = 0;
   private readGeneration = 0;
-  private failed: Operation | null = null;
+  private failed: Operation<K> | null = null;
 
-  constructor(private requester: ExplorerRequester) {}
+  constructor(
+    private requester: ExplorerRequester,
+    readonly kind: K
+  ) {}
+
+  private parseState(data: unknown): ExplorerPresetState<K> {
+    return (
+      this.kind === 'filter'
+        ? filterPresetStateSchema.parse(data)
+        : displayPresetStateSchema.parse(data)
+    ) as ExplorerPresetState<K>;
+  }
+
+  private safeParseState(data: unknown) {
+    return (
+      this.kind === 'filter'
+        ? filterPresetStateSchema.safeParse(data)
+        : displayPresetStateSchema.safeParse(data)
+    ) as { success: true; data: ExplorerPresetState<K> } | { success: false };
+  }
 
   clear(): void {
     ++this.generation;
@@ -48,11 +75,11 @@ export class ExplorerPresets {
     const read = ++this.readGeneration;
     this.loading = true;
     try {
-      const response = await this.requester('explorers/presets');
+      const response = await this.requester(`explorers/presets?kind=${this.kind}`);
       const data = await response.json().catch(() => null);
       if (generation !== this.generation || read !== this.readGeneration) return;
       if (!response.ok) throw new Error(data?.message || 'Could not load presets.');
-      const state = explorerPresetStateSchema.parse(data);
+      const state = this.parseState(data);
       if (!this.state || state.revision >= this.state.revision) this.state = state;
       if (!this.failed && !this.pending) this.error = '';
       return this.state;
@@ -65,12 +92,13 @@ export class ExplorerPresets {
     }
   }
 
-  mutate(action: PresetAction, expectedRevision?: number): Promise<boolean> {
+  mutate(action: PresetAction<K>, expectedRevision?: number): Promise<boolean> {
     if (this.pending || this.failed || !this.state) return Promise.resolve(false);
     const body = {
       ...action,
+      presetKind: this.kind,
       revision: expectedRevision ?? this.state.revision
-    } as ExplorerPresetMutation;
+    } as unknown as ExplorerPresetMutation<K>;
     return this.send({ key: crypto.randomUUID(), body });
   }
 
@@ -79,7 +107,7 @@ export class ExplorerPresets {
     return this.send(this.failed);
   }
 
-  private async send(operation: Operation): Promise<boolean> {
+  private async send(operation: Operation<K>): Promise<boolean> {
     const generation = this.generation;
     ++this.readGeneration;
     this.loading = false;
@@ -94,7 +122,7 @@ export class ExplorerPresets {
       const data = await response.json().catch(() => null);
       if (generation !== this.generation) return false;
       if (response.status === 409) {
-        const parsed = explorerPresetStateSchema.safeParse(data);
+        const parsed = this.safeParseState(data);
         if (parsed.success && (!this.state || parsed.data.revision >= this.state.revision))
           this.state = parsed.data;
         this.failed = null;
@@ -110,7 +138,7 @@ export class ExplorerPresets {
         this.error = data?.message || 'Could not save preset.';
         return false;
       }
-      const state = explorerPresetStateSchema.parse(data);
+      const state = this.parseState(data);
       if (!this.state || state.revision >= this.state.revision) this.state = state;
       this.failed = null;
       this.retryable = false;

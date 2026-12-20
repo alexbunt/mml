@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { expect, test } from 'bun:test';
-import { eq } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import postgres from 'postgres';
 import type { CatalogEntry } from '../src/lib/catalog';
+import { defaultExplorerDisplayConfig, defaultExplorerQueryConfig } from '../src/lib/explorer';
 import {
   attachVerifiedReferenceInDb,
   catalogEntryColumns,
@@ -19,6 +20,8 @@ import {
   catalogReferences,
   editions,
   explorerMutations,
+  explorerPresetPreferences,
+  explorerPresets,
   fetchJobs,
   fetchProviders,
   mediaExplorers,
@@ -558,6 +561,215 @@ test.skipIf(!integration)(
           { entry_id: watchedEpId, deleted: true, status: 'completed', version: 2 },
           { entry_id: queuedEpId, deleted: false, status: 'queued', version: 1 }
         ]);
+      } finally {
+        await sql.end();
+      }
+    });
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  '0016 upgrades explorer presets and preferences with filter/display kinds and scoped constraints',
+  async () => {
+    await withDisposableDb(async (dbName) => {
+      const sql = connectTo(dbName);
+      try {
+        for (const file of [
+          'drizzle/0000_foundation.sql',
+          'drizzle/0001_movie_mutations.sql',
+          'drizzle/0002_movie_progress_integer.sql',
+          'drizzle/0003_catalog_and_administrators.sql',
+          'drizzle/0004_cross_media_catalog_and_tracking.sql',
+          'drizzle/0005_parts_and_editions.sql',
+          'drizzle/0006_fetch_queue.sql',
+          'drizzle/0007_tracking_mutations.sql',
+          'drizzle/0008_private_notes.sql',
+          'drizzle/0009_blocked_notes.sql',
+          'drizzle/0010_media_explorers.sql',
+          'drizzle/0011_quiet_spectrum.sql',
+          'drizzle/0012_remove_explorer_collapse.sql',
+          'drizzle/0013_explorer_presets.sql',
+          'drizzle/0014_separate_tracking_and_consumption.sql',
+          'drizzle/0015_explorer_field_availability.sql'
+        ]) {
+          await execMigrationFile(sql, file);
+        }
+
+        const aliceId = 'user-alice-0016';
+        const bobId = 'user-bob-0016';
+        const trackedId = '11111111-1111-4111-8111-111111111111';
+        const customId = '22222222-2222-4222-8222-222222222222';
+        const bobAllId = '33333333-3333-4333-8333-333333333333';
+        const trackedConfig = defaultExplorerQueryConfig(true);
+        const customConfig = { ...defaultExplorerQueryConfig(null), search: 'dune' };
+        const allConfig = defaultExplorerQueryConfig(null);
+
+        await sql`
+          INSERT INTO "user" ("id", "name", "email", "email_verified", "admin")
+          VALUES
+            (${aliceId}, 'Alice', 'alice@example.test', true, false),
+            (${bobId}, 'Bob', 'bob@example.test', true, false)
+        `;
+        await sql`
+          INSERT INTO "explorer_preset_preferences" ("user_id", "revision", "original_tracked_id", "default_id")
+          VALUES
+            (${aliceId}, 3, ${trackedId}, ${customId}),
+            (${bobId}, 1, NULL, NULL)
+        `;
+        await sql`
+          INSERT INTO "explorer_presets" ("id", "user_id", "title", "title_key", "config")
+          VALUES
+            (${trackedId}, ${aliceId}, 'Tracked', 'tracked', ${sql.json(trackedConfig)}),
+            (${customId}, ${aliceId}, 'Custom', 'custom', ${sql.json(customConfig)}),
+            (${bobAllId}, ${bobId}, 'All', 'all', ${sql.json(allConfig)})
+        `;
+
+        await execMigrationFile(sql, 'drizzle/0016_explorer_display_presets.sql');
+
+        const renamedColumns = await sql`
+          SELECT column_name FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'explorer_preset_preferences'
+            AND column_name IN ('original_tracked_id', 'original_default_id')
+          ORDER BY column_name
+        `;
+        expect([...renamedColumns]).toEqual([{ column_name: 'original_default_id' }]);
+
+        const db = drizzle(sql, { schema: { ...authSchema, ...mediaSchema } });
+        expect(
+          await db
+            .select()
+            .from(explorerPresetPreferences)
+            .orderBy(asc(explorerPresetPreferences.userId), asc(explorerPresetPreferences.kind))
+        ).toEqual([
+          {
+            userId: aliceId,
+            kind: 'filter',
+            revision: 3,
+            originalDefaultId: trackedId,
+            defaultId: customId
+          },
+          {
+            userId: bobId,
+            kind: 'filter',
+            revision: 1,
+            originalDefaultId: null,
+            defaultId: null
+          }
+        ]);
+
+        expect(
+          await db
+            .select()
+            .from(explorerPresets)
+            .orderBy(asc(explorerPresets.userId), asc(explorerPresets.titleKey))
+        ).toEqual([
+          {
+            id: customId,
+            userId: aliceId,
+            kind: 'filter',
+            title: 'Custom',
+            titleKey: 'custom',
+            config: customConfig
+          },
+          {
+            id: trackedId,
+            userId: aliceId,
+            kind: 'filter',
+            title: 'Tracked',
+            titleKey: 'tracked',
+            config: trackedConfig
+          },
+          {
+            id: bobAllId,
+            userId: bobId,
+            kind: 'filter',
+            title: 'All',
+            titleKey: 'all',
+            config: allConfig
+          }
+        ]);
+
+        // Composite PK (user_id, kind) allows one display preferences row per user and rejects duplicates.
+        const cardsId = '44444444-4444-4444-8444-444444444444';
+        await db.insert(explorerPresetPreferences).values({
+          userId: aliceId,
+          kind: 'display',
+          revision: 1,
+          originalDefaultId: cardsId,
+          defaultId: cardsId
+        });
+        await expect(
+          db
+            .insert(explorerPresetPreferences)
+            .values({ userId: aliceId, kind: 'filter', revision: 1 })
+            .execute()
+        ).rejects.toHaveProperty('cause.code', '23505');
+        await expect(
+          db
+            .insert(explorerPresetPreferences)
+            .values({ userId: aliceId, kind: 'display', revision: 1 })
+            .execute()
+        ).rejects.toHaveProperty('cause.code', '23505');
+
+        // Duplicate titles are allowed across filter and display, but rejected within the same kind.
+        const displayCustomId = '55555555-5555-4555-8555-555555555555';
+        await db.insert(explorerPresets).values({
+          id: displayCustomId,
+          userId: aliceId,
+          kind: 'display',
+          title: 'Custom',
+          titleKey: 'custom',
+          config: defaultExplorerDisplayConfig('table')
+        });
+        await expect(
+          db
+            .insert(explorerPresets)
+            .values({
+              id: '66666666-6666-4666-8666-666666666666',
+              userId: aliceId,
+              kind: 'display',
+              title: 'CUSTOM',
+              titleKey: 'custom',
+              config: defaultExplorerDisplayConfig('cards')
+            })
+            .execute()
+        ).rejects.toHaveProperty('cause.code', '23505');
+        await expect(
+          db
+            .insert(explorerPresets)
+            .values({
+              id: '77777777-7777-4777-8777-777777777777',
+              userId: aliceId,
+              kind: 'filter',
+              title: 'CUSTOM',
+              titleKey: 'custom',
+              config: trackedConfig
+            })
+            .execute()
+        ).rejects.toHaveProperty('cause.code', '23505');
+
+        // CHECK constraints reject invalid kind values on both tables.
+        await expect(
+          db
+            .insert(explorerPresetPreferences)
+            .values({ userId: bobId, kind: 'invalid' as never, revision: 1 })
+            .execute()
+        ).rejects.toHaveProperty('cause.code', '23514');
+        await expect(
+          db
+            .insert(explorerPresets)
+            .values({
+              id: '88888888-8888-4888-8888-888888888888',
+              userId: bobId,
+              kind: 'invalid' as never,
+              title: 'Bad',
+              titleKey: 'bad',
+              config: trackedConfig
+            })
+            .execute()
+        ).rejects.toHaveProperty('cause.code', '23514');
       } finally {
         await sql.end();
       }

@@ -113,6 +113,13 @@
       "when": 1797786321785,
       "tag": "0015_explorer_field_availability",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1797799466180,
+      "tag": "0016_explorer_display_presets",
+      "breakpoints": true
     }
   ]
 }

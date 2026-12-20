@@ -2,11 +2,14 @@ import {
   EXPLORER_CONFIG_VERSION,
   cloneExplorerConfig,
   defaultExplorerConfig,
+  defaultExplorerDisplayConfig,
+  defaultExplorerQueryConfig,
   explorerConfigsEqual,
   explorerInstanceSchema,
-  type ExplorerConfig,
+  type ExplorerDisplayConfig,
   type ExplorerInstance,
   type ExplorerMutation,
+  type ExplorerQueryConfig,
   type ExplorerWorking
 } from './explorer';
 import { ExplorerPresets, selectedPreset } from './explorer-presets.svelte';
@@ -28,16 +31,27 @@ export class ExplorerController {
   confirmedWorking = $state.raw<ExplorerWorking>(defaultExplorerConfig());
   resetting = $state(false);
   resetError = $state('');
-  settings = $derived.by(() => {
-    const config = { ...this.working };
-    delete config.appliedPresetId;
-    return config;
-  });
-  changedFromPreset = $derived.by(() => {
-    const state = this.presets.state;
+  resettingDisplay = $state(false);
+  resetDisplayError = $state('');
+  querySettings = $derived(this.working.query);
+  displaySettings = $derived(this.working.display);
+  changedFromFilterPreset = $derived.by(() => {
+    const state = this.filterPresets.state;
     if (!state) return false;
     const preset = selectedPreset(state, this.working.appliedPresetId);
-    return !explorerConfigsEqual(this.settings, preset?.config ?? defaultExplorerConfig(null));
+    return !explorerConfigsEqual(
+      this.working.query,
+      preset?.config ?? defaultExplorerQueryConfig(null)
+    );
+  });
+  changedFromDisplayPreset = $derived.by(() => {
+    const state = this.displayPresets.state;
+    if (!state) return false;
+    const preset = selectedPreset(state, this.working.appliedDisplayPresetId);
+    return !explorerConfigsEqual(
+      this.working.display,
+      preset?.config ?? defaultExplorerDisplayConfig('cards')
+    );
   });
   version = $state(1);
   updatedAt = $state('');
@@ -59,7 +73,8 @@ export class ExplorerController {
   constructor(
     initial: ExplorerInstance,
     requester: ExplorerRequester,
-    private presets = new ExplorerPresets(requester)
+    private filterPresets = new ExplorerPresets(requester, 'filter'),
+    private displayPresets = new ExplorerPresets(requester, 'display')
   ) {
     this.id = initial.id;
     this.requester = requester;
@@ -101,13 +116,15 @@ export class ExplorerController {
 
   updateWorking(patch: Partial<ExplorerWorking>, options?: { immediate?: boolean }): void {
     if (!this.active) return;
-    this.resetError = '';
+    if ('query' in patch || 'appliedPresetId' in patch) this.resetError = '';
+    if ('display' in patch || 'appliedDisplayPresetId' in patch) this.resetDisplayError = '';
     const next: ExplorerWorking = {
       ...this.working,
       ...patch,
       version: EXPLORER_CONFIG_VERSION
     };
     if (!next.appliedPresetId) delete next.appliedPresetId;
+    if (!next.appliedDisplayPresetId) delete next.appliedDisplayPresetId;
     if (explorerConfigsEqual(next, this.working)) return;
     this.working = cloneExplorerConfig(next);
     this.editSequence += 1;
@@ -130,27 +147,48 @@ export class ExplorerController {
     }, 250);
   }
 
-  applyPreset(preset: { id: string; config: ExplorerConfig }): void {
-    this.updateWorking({ ...preset.config, appliedPresetId: preset.id }, { immediate: true });
+  updateQuery(patch: Partial<ExplorerQueryConfig>, options?: { immediate?: boolean }): void {
+    this.updateWorking({ query: { ...this.working.query, ...patch } }, options);
+  }
+
+  updateDisplay(patch: Partial<ExplorerDisplayConfig>, options?: { immediate?: boolean }): void {
+    this.updateWorking({ display: { ...this.working.display, ...patch } }, options);
+  }
+
+  applyFilterPreset(preset: { id: string; config: ExplorerQueryConfig }): void {
+    this.updateWorking({ query: preset.config, appliedPresetId: preset.id }, { immediate: true });
+  }
+
+  applyDisplayPreset(preset: { id: string; config: ExplorerDisplayConfig }): void {
+    this.updateWorking(
+      { display: preset.config, appliedDisplayPresetId: preset.id },
+      { immediate: true }
+    );
   }
 
   async resetFilters(): Promise<boolean> {
     if (this.resetting) return false;
-    const working = this.working;
+    const query = this.working.query;
+    const appliedId = this.working.appliedPresetId;
     this.resetting = true;
     this.resetError = '';
     try {
-      const state = await this.presets.refresh();
-      if (!this.active || !explorerConfigsEqual(working, this.working)) return false;
+      const state = await this.filterPresets.refresh();
+      if (
+        !this.active ||
+        !explorerConfigsEqual(query, this.working.query) ||
+        appliedId !== this.working.appliedPresetId
+      )
+        return false;
       if (!state) {
-        this.resetError = 'Could not load presets. Your view is unchanged. Try Reset again.';
+        this.resetError = 'Could not load presets. Your filters are unchanged. Try Reset again.';
         return false;
       }
-      const preset = selectedPreset(state, working.appliedPresetId);
-      if (preset) this.applyPreset(preset);
+      const preset = selectedPreset(state, appliedId);
+      if (preset) this.applyFilterPreset(preset);
       else
         this.updateWorking(
-          { ...defaultExplorerConfig(null), appliedPresetId: undefined },
+          { query: defaultExplorerQueryConfig(null), appliedPresetId: undefined },
           { immediate: true }
         );
       return true;
@@ -159,11 +197,36 @@ export class ExplorerController {
     }
   }
 
-  resetDisplay(): void {
-    this.updateWorking(
-      { layout: 'cards', cardSettings: {}, tableSettings: {} },
-      { immediate: true }
-    );
+  async resetDisplay(): Promise<boolean> {
+    if (this.resettingDisplay) return false;
+    const display = this.working.display;
+    const appliedId = this.working.appliedDisplayPresetId;
+    this.resettingDisplay = true;
+    this.resetDisplayError = '';
+    try {
+      const state = await this.displayPresets.refresh();
+      if (
+        !this.active ||
+        !explorerConfigsEqual(display, this.working.display) ||
+        appliedId !== this.working.appliedDisplayPresetId
+      )
+        return false;
+      if (!state) {
+        this.resetDisplayError =
+          'Could not load presets. Your display settings are unchanged. Try Reset again.';
+        return false;
+      }
+      const preset = selectedPreset(state, appliedId);
+      if (preset) this.applyDisplayPreset(preset);
+      else
+        this.updateWorking(
+          { display: defaultExplorerDisplayConfig('cards'), appliedDisplayPresetId: undefined },
+          { immediate: true }
+        );
+      return true;
+    } finally {
+      this.resettingDisplay = false;
+    }
   }
 
   retry(): Promise<void> {

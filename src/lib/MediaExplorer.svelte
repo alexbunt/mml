@@ -6,13 +6,13 @@
     Star,
     Search,
     SlidersHorizontal,
+    Palette,
     Grid2X2,
     List,
     Plus,
     ChevronUp,
     ChevronDown,
-    X,
-    RotateCcw
+    X
   } from '@lucide/svelte';
   import { tick, untrack } from 'svelte';
   import {
@@ -30,14 +30,17 @@
   import ExplorerCatalogPicker from './ExplorerCatalogPicker.svelte';
   import ExplorerFilterGroupEditor from './ExplorerFilterGroup.svelte';
   import ExplorerFields from './ExplorerFields.svelte';
+  import ExplorerPresetBar from './ExplorerPresetBar.svelte';
   import type { PresetDialogMode } from './ExplorerPresets.svelte';
-  import { selectedPreset, type ExplorerPresets } from './explorer-presets.svelte';
+  import type { ExplorerPresets } from './explorer-presets.svelte';
   import {
-    defaultExplorerConfig,
     queryExplorer,
     type ExplorerContext,
+    type ExplorerDisplayConfig,
     type ExplorerField,
     type ExplorerFilterGroup,
+    type ExplorerPresetKind,
+    type ExplorerQueryConfig,
     type ExplorerSortRule
   } from './explorer';
   import type { ExplorerController } from './explorer-store.svelte';
@@ -46,13 +49,11 @@
   let {
     context,
     controller,
-    presets,
+    filterPresets,
+    displayPresets,
     fieldPreferences,
     openPresets,
-    favourites = false,
     pending = false,
-    sorts = $bindable<ExplorerSortRule[]>(defaultExplorerConfig().sorts),
-    grid = $bindable(true),
     seriesWithNonTvParts,
     displayStatus,
     partLabel,
@@ -64,18 +65,17 @@
     completeSeries
   }: {
     context: ExplorerContext;
-    controller?: ExplorerController;
-    presets?: ExplorerPresets;
+    controller: ExplorerController;
+    filterPresets: ExplorerPresets<'filter'>;
+    displayPresets: ExplorerPresets<'display'>;
     fieldPreferences?: ExplorerFieldPreferences;
-    openPresets?: (
+    openPresets: (
+      presetKind: ExplorerPresetKind,
       mode: PresetDialogMode,
       trigger: HTMLButtonElement,
       fallback?: HTMLElement
     ) => void;
-    favourites?: boolean;
     pending?: boolean;
-    sorts?: ExplorerSortRule[];
-    grid?: boolean;
     seriesWithNonTvParts: Set<string>;
     displayStatus: (item: LibraryEntry) => string;
     partLabel: (entry: CatalogEntry) => string;
@@ -86,21 +86,10 @@
     draftFor: (entry: CatalogEntry) => LibraryEntry;
     completeSeries: (series: SeriesEntry) => void;
   } = $props();
-  let localQuery = $state('');
-  let localFilter = $state.raw(defaultExplorerConfig(null).filter);
-  let filters = $state(false);
-  let fieldsOpen = $state(false);
-  let managePresetsButton = $state<HTMLButtonElement>();
+  let activePanel = $state<'filters' | 'display' | null>(null);
   let viewport: HTMLDivElement;
   let viewportWidth = $state(0);
-  const query = $derived(controller ? controller.working.search : localQuery);
-  const presetList = $derived(presets?.state?.presets ?? []);
-  const activePreset = $derived(
-    controller && presets?.state
-      ? selectedPreset(presets.state, controller.working.appliedPresetId)
-      : undefined
-  );
-  const presetBusy = $derived(Boolean(presets?.pending || presets?.retryable));
+  const query = $derived(controller.working.query.search);
   const isEnabled = (field: ExplorerField) => fieldPreferences?.isEnabled(field) ?? true;
   const sortableFields = $derived(
     context.fields.filter((field) => field.sortable && isEnabled(field))
@@ -112,13 +101,10 @@
     const rank = (field: ExplorerField) => (field.id === 'title' ? 0 : field.quick ? 1 : 2);
     return visible.sort((a, b) => rank(a) - rank(b));
   });
-  const activeFilter = $derived(controller?.working.filter ?? localFilter);
-  const activeSorts = $derived(controller?.working.sorts ?? sorts);
-  const canReset = $derived(
-    controller
-      ? controller.changedFromPreset
-      : !!(localQuery || localFilter.children.length || localFilter.op !== 'all')
-  );
+  const activeFilter = $derived(controller.working.query.filter);
+  const activeSorts = $derived(controller.working.query.sorts);
+  const filtersModified = $derived(controller.changedFromFilterPreset);
+  const displayModified = $derived(controller.changedFromDisplayPreset);
   const quickFields = $derived(context.fields.filter((field) => field.quick && isEnabled(field)));
   function quickRules(field: ExplorerField) {
     return activeFilter.children.filter(
@@ -135,13 +121,9 @@
       missing: 'last'
     };
   }
-  const isGrid = $derived(controller ? controller.working.layout === 'cards' : grid);
-  const viewAction = $derived(isGrid ? 'Switch to list view' : 'Switch to card view');
+  const isGrid = $derived(controller.working.display.layout === 'cards');
   const rollups = $derived(context.rollups);
-  const source = $derived(
-    favourites ? context.active.filter((item) => item.tracking.favourite) : context.active
-  );
-  const scopeIds = $derived(favourites ? new Set(source.map((item) => item.entry.id)) : undefined);
+  const source = $derived(context.active);
   const trackedIds = $derived(new Set(context.active.map((item) => item.entry.id)));
   function itemStatus(item: LibraryEntry) {
     return trackedIds.has(item.entry.id) ? displayStatus(item) : 'Untracked';
@@ -167,14 +149,13 @@
   const result = $derived(
     queryExplorer({
       context,
-      scopeIds,
       filters: {
         term,
         filter: activeFilter,
         sorts: activeSorts,
-        selectedIds: controller?.working.selectedIds ?? null
+        selectedIds: controller.working.query.selectedIds
       },
-      library: !favourites
+      library: true
     })
   );
   const hasNonMovies = $derived(
@@ -187,7 +168,7 @@
   function expandsTvParts(root: CatalogEntry, items: readonly LibraryEntry[]): boolean {
     return (
       items.some(({ entry }) => entry.id !== root.id) &&
-      (Boolean(controller?.working.selectedIds) ||
+      (Boolean(controller.working.query.selectedIds) ||
         (filtering &&
           !(
             onlyRollupStatus &&
@@ -203,24 +184,20 @@
   type ResultRow = {
     root: CatalogEntry;
     items: LibraryEntry[];
-    favourite: boolean;
     expanded?: boolean;
     groupHeading?: boolean;
   };
   const resultRows = $derived<ResultRow[]>(
-    favourites
-      ? filtered.map((item) => ({ root: item.entry, items: [item], favourite: true }))
-      : groups.flatMap(({ root, items }) =>
-          expandsTvParts(root, items)
-            ? items.map((item, index) => ({
-                root,
-                items: [item],
-                favourite: false,
-                expanded: true,
-                groupHeading: index === 0 && !items.some(({ entry }) => entry.id === root.id)
-              }))
-            : [{ root, items, favourite: false }]
-        )
+    groups.flatMap(({ root, items }) =>
+      expandsTvParts(root, items)
+        ? items.map((item, index) => ({
+            root,
+            items: [item],
+            expanded: true,
+            groupHeading: index === 0 && !items.some(({ entry }) => entry.id === root.id)
+          }))
+        : [{ root, items }]
+    )
   );
   const visibleCount = $derived(resultRows.length);
   let openGroups = $state<Record<string, boolean>>({});
@@ -364,7 +341,6 @@
   }
   function hasTrackedChildren(row: ResultRow) {
     return (
-      !row.favourite &&
       !row.expanded &&
       !trackedRoot(row) &&
       row.items.some((item) => item.entry.id !== row.root.id && trackedIds.has(item.entry.id))
@@ -378,7 +354,7 @@
       tracking,
       rollups: context.rollups,
       childRollupStatus: context.childRollupStatus,
-      library: !favourites
+      library: true
     });
     if (value === null || value === '') return '—';
     if (typeof value === 'boolean') return value ? 'Yes' : 'No';
@@ -395,12 +371,10 @@
     return `${value.percentage}%`;
   }
   function setQuery(value: string) {
-    if (controller) controller.updateWorking({ search: value });
-    else localQuery = value;
+    controller.updateQuery({ search: value });
   }
   function updateFilter(filter: ExplorerFilterGroup) {
-    if (controller) controller.updateWorking({ filter }, { immediate: true });
-    else localFilter = filter;
+    controller.updateQuery({ filter }, { immediate: true });
   }
   function setQuick(field: ExplorerField, value: string) {
     const [existing] = quickRules(field);
@@ -417,8 +391,7 @@
     updateFilter({ ...activeFilter, children });
   }
   function updateSorts(next: ExplorerSortRule[]) {
-    if (controller) controller.updateWorking({ sorts: next }, { immediate: true });
-    else sorts = next;
+    controller.updateQuery({ sorts: next }, { immediate: true });
   }
   function moveSort(index: number, offset: number) {
     const sorts = [...activeSorts];
@@ -428,18 +401,15 @@
     updateSorts(sorts);
   }
   function setLayout(cards: boolean) {
-    if (controller)
-      controller.updateWorking({ layout: cards ? 'cards' : 'table' }, { immediate: true });
-    else grid = cards;
+    controller.updateDisplay({ layout: cards ? 'cards' : 'table' }, { immediate: true });
   }
-  async function reset() {
-    if (controller) {
-      if (!(await controller.resetFilters())) return;
-    } else {
-      localQuery = '';
-      localFilter = defaultExplorerConfig(null).filter;
-    }
-    filters = false;
+  async function resetFilters() {
+    if (!(await controller.resetFilters())) return;
+    activePanel = null;
+  }
+  async function resetDisplay() {
+    if (!(await controller.resetDisplay())) return;
+    activePanel = null;
   }
 </script>
 
@@ -550,123 +520,97 @@
   </label>
   <button
     type="button"
-    class={['secondary', { selected: filters || canReset }]}
-    aria-expanded={filters}
-    onclick={() => (filters = !filters)}
+    class={['secondary', { selected: activePanel === 'filters' || filtersModified }]}
+    aria-expanded={activePanel === 'filters'}
+    onclick={() => (activePanel = activePanel === 'filters' ? null : 'filters')}
   >
-    <SlidersHorizontal size={16} aria-hidden="true" />Filters{#if canReset}<span
+    <SlidersHorizontal size={16} aria-hidden="true" />Filters{#if filtersModified}<span
         class="filter-dot"
         aria-hidden="true"
       ></span>{/if}
   </button>
-  {#if fieldPreferences}
-    <button
-      type="button"
-      class="secondary"
-      aria-expanded={fieldsOpen}
-      onclick={() => (fieldsOpen = !fieldsOpen)}
-    >
-      Fields
-    </button>
-  {/if}
   <button
     type="button"
-    class="secondary"
-    aria-label={viewAction}
-    title={viewAction}
-    onclick={() => setLayout(!isGrid)}
+    class={['secondary', { selected: activePanel === 'display' || displayModified }]}
+    aria-expanded={activePanel === 'display'}
+    onclick={() => (activePanel = activePanel === 'display' ? null : 'display')}
   >
-    <span class="view-icon" aria-hidden="true">
-      <span class={{ current: isGrid }}><Grid2X2 size={18} /></span>
-      <span class={{ current: !isGrid }}><List size={18} /></span>
-    </span>
+    <Palette size={16} aria-hidden="true" />Display{#if displayModified}<span
+        class="filter-dot"
+        aria-hidden="true"
+      ></span>{/if}
   </button>
 </div>
-{#if fieldsOpen && fieldPreferences}
-  <ExplorerFields fields={context.fields} preferences={fieldPreferences} />
-{/if}
-{#if filters}
-  <div class="filter-panel">
-    {#if controller}
-      <div class="filter-section">
-        <span class="section-label" aria-hidden="true">Preset</span>
-        <div class="quick-bar">
-          <select
-            aria-label="Preset"
-            value={activePreset?.id ?? ''}
-            disabled={!presetList.length}
-            onchange={(event) => {
-              const next = presetList.find((preset) => preset.id === event.currentTarget.value);
-              if (next) controller.applyPreset(next);
-            }}
-          >
-            {#if !presetList.length}
-              <option value="">{presets?.loading ? 'Loading presets…' : 'No presets'}</option>
-            {:else}
-              {#each presetList as preset (preset.id)}
-                <option value={preset.id}>
-                  {preset.title}{preset.id === activePreset?.id && controller.changedFromPreset
-                    ? ' (modified)'
-                    : ''}
-                </option>
-              {/each}
-            {/if}
-          </select>
-          {#if controller.changedFromPreset}
-            {#if activePreset}
-              <button
-                type="button"
-                class="chip-btn"
-                disabled={presetBusy}
-                onclick={(event) =>
-                  openPresets?.(
-                    { kind: 'overwrite', id: activePreset.id },
-                    event.currentTarget,
-                    managePresetsButton
-                  )}
-              >
-                Update
-              </button>
-            {/if}
-            <button
-              type="button"
-              class="chip-btn"
-              disabled={presetBusy}
-              onclick={(event) =>
-                openPresets?.({ kind: 'new' }, event.currentTarget, managePresetsButton)}
-            >
-              Save as…
-            </button>
-          {/if}
-          <button
-            type="button"
-            class="chip-btn"
-            bind:this={managePresetsButton}
-            onclick={(event) => openPresets?.({ kind: 'manage' }, event.currentTarget)}
-          >
-            Manage…
-          </button>
-          {#if canReset}
-            <button type="button" class="reset-btn" onclick={reset} disabled={controller.resetting}>
-              <RotateCcw size={13} aria-hidden="true" />{controller.resetting
-                ? 'Resetting…'
-                : 'Reset'}
-            </button>
-          {/if}
-        </div>
+{#if activePanel === 'display'}
+  <div class="filter-panel display-panel" role="region" aria-label="Display settings">
+    <ExplorerPresetBar
+      kind="display"
+      presets={displayPresets}
+      appliedPresetId={controller.working.appliedDisplayPresetId}
+      changed={displayModified}
+      resetting={controller.resettingDisplay}
+      resetError={controller.resetDisplayError}
+      onApply={(preset) =>
+        controller.applyDisplayPreset(preset as { id: string; config: ExplorerDisplayConfig })}
+      onReset={resetDisplay}
+      onOpenDialog={(mode, trigger, fallback) => openPresets('display', mode, trigger, fallback)}
+    />
+    <div class="filter-section divided">
+      <span class="section-label" aria-hidden="true">Layout</span>
+      <div class="quick-bar" role="group" aria-label="Layout">
+        <button
+          type="button"
+          class={['chip-btn', { selected: isGrid }]}
+          aria-pressed={isGrid}
+          onclick={() => setLayout(true)}
+        >
+          <Grid2X2 size={14} aria-hidden="true" />Cards
+        </button>
+        <button
+          type="button"
+          class={['chip-btn', { selected: !isGrid }]}
+          aria-pressed={!isGrid}
+          onclick={() => setLayout(false)}
+        >
+          <List size={14} aria-hidden="true" />Table
+        </button>
       </div>
-      {#if controller.resetError}<p role="alert">{controller.resetError}</p>{/if}
+    </div>
+    {#if fieldPreferences}
       <div class="filter-section divided">
-        <span class="section-label" aria-hidden="true">Entries</span>
-        <ExplorerCatalogPicker
-          {context}
-          selectedIds={controller.working.selectedIds}
-          {partContext}
-          onchange={(selectedIds) => controller.updateWorking({ selectedIds }, { immediate: true })}
-        />
+        <span class="section-label" aria-hidden="true">Fields</span>
+        <ExplorerFields fields={context.fields} preferences={fieldPreferences} />
       </div>
     {/if}
-    <div class={['filter-section', { divided: !!controller }]}>
+    <!-- Downstream display sections (#97 artwork/card layout, #98 card details & renderers,
+         #99 table columns/density, #102 quick actions, #105 hierarchy, #108 formatting)
+         plug in here, showing active-layout sections followed by shared sections. -->
+  </div>
+{/if}
+{#if activePanel === 'filters'}
+  <div class="filter-panel">
+    <ExplorerPresetBar
+      kind="filter"
+      presets={filterPresets}
+      appliedPresetId={controller.working.appliedPresetId}
+      changed={filtersModified}
+      resetting={controller.resetting}
+      resetError={controller.resetError}
+      onApply={(preset) =>
+        controller.applyFilterPreset(preset as { id: string; config: ExplorerQueryConfig })}
+      onReset={resetFilters}
+      onOpenDialog={(mode, trigger, fallback) => openPresets('filter', mode, trigger, fallback)}
+    />
+    <div class="filter-section divided">
+      <span class="section-label" aria-hidden="true">Entries</span>
+      <ExplorerCatalogPicker
+        {context}
+        selectedIds={controller.working.query.selectedIds}
+        {partContext}
+        onchange={(selectedIds) => controller.updateQuery({ selectedIds }, { immediate: true })}
+      />
+    </div>
+    <div class="filter-section divided">
       <span class="section-label" aria-hidden="true">Quick</span>
       <div class="quick-bar">
         {#each quickFields as field (field.id)}
@@ -689,11 +633,6 @@
             {/each}
           </select>
         {/each}
-        {#if !controller && canReset}
-          <button type="button" class="reset-btn" onclick={reset}>
-            <RotateCcw size={13} aria-hidden="true" />Reset
-          </button>
-        {/if}
       </div>
     </div>
     <div class="filter-section divided">
@@ -846,18 +785,8 @@
       : 'movies'}
 </p>
 {#snippet cardResult(result: ResultRow)}
-  {@const { root, items, favourite, expanded, groupHeading } = result}
-  {#if favourite}
-    {@const item = items[0]}
-    {#if partContext(item.entry)}
-      <button class="card" onclick={() => openEditor(item)}>
-        {@render poster(item.entry)}
-        {@render itemLabel(item, item.entry.title, partContext(item.entry))}
-      </button>
-    {:else}
-      {@render itemCard(item)}
-    {/if}
-  {:else if expanded}
+  {@const { root, items, expanded, groupHeading } = result}
+  {#if expanded}
     {@const item = items[0]}
     {#if groupHeading}<h2 class="group-title">{root.title}</h2>{/if}
     {#if isEditableEntry(item.entry)}
@@ -938,9 +867,9 @@
 {/snippet}
 
 {#snippet tableTitle(result: ResultRow)}
-  {@const { root, items, favourite, expanded } = result}
-  {@const item = favourite || expanded ? items[0] : trackedRoot(result)}
-  {#if !favourite && !expanded && !(root.format === 'series' && !seriesWithNonTvParts.has(root.id)) && !(items.length === 1 && items[0].entry.format === root.format && root.format !== 'series')}
+  {@const { root, items, expanded } = result}
+  {@const item = expanded ? items[0] : trackedRoot(result)}
+  {#if !expanded && !(root.format === 'series' && !seriesWithNonTvParts.has(root.id)) && !(items.length === 1 && items[0].entry.format === root.format && root.format !== 'series')}
     <details
       class="group"
       open={!!openGroups[root.id]}
@@ -988,9 +917,7 @@
         class="link"
         aria-label="Open {target.entry.title}{expanded && target.entry.id !== root.id
           ? ` · ${root.title} · ${partLabel(target.entry)}`
-          : favourite && partContext(target.entry)
-            ? ` · ${partContext(target.entry)}`
-            : ''}"
+          : ''}"
         onclick={() => openEditor(target)}
       >
         {target.entry.title}
@@ -998,11 +925,10 @@
     {:else}
       {target.entry.title}
     {/if}
-    {#if favourite && partContext(target.entry)}<div>{partContext(target.entry)}</div>{/if}
     {#if expanded && target.entry.id !== root.id}<div>
         {root.title} · {partLabel(target.entry)}
       </div>{/if}
-    {#if !favourite && !expanded && root.format === 'series' && (trackedIds.has(root.id) || hasTrackedChildren(result)) && rollups.get(root.id)?.allWatched && rollups.get(root.id)?.status !== 'completed'}
+    {#if !expanded && root.format === 'series' && (trackedIds.has(root.id) || hasTrackedChildren(result)) && rollups.get(root.id)?.allWatched && rollups.get(root.id)?.status !== 'completed'}
       <button
         class="secondary"
         disabled={pending}
@@ -1118,10 +1044,9 @@
         {#each $virtualizer.getVirtualItems() as virtualRow (virtualRow.key)}
           {@const row = rows[virtualRow.index]}
           {#if row}
-            {@const item =
-              row.original.favourite || row.original.expanded
-                ? row.original.items[0]
-                : trackedRoot(row.original)}
+            {@const item = row.original.expanded
+              ? row.original.items[0]
+              : trackedRoot(row.original)}
             <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
             <tr
               class="virtual-row table-row"
@@ -1302,20 +1227,13 @@
   .chip-btn:hover:enabled {
     background: #45475a;
   }
-  .reset-btn {
-    margin-left: auto;
-    min-height: 30px;
-    padding: 4px 9px;
-    gap: 5px;
-    font-size: 12.5px;
-    font-weight: 600;
-    border-radius: 7px;
-    color: var(--muted);
-    background: transparent;
+  .chip-btn.selected {
+    color: var(--accent);
+    background: #b4befe1c;
+    box-shadow: inset 0 0 0 1px var(--accent);
   }
-  .reset-btn:hover:enabled {
-    color: var(--text);
-    background: var(--surface);
+  .chip-btn.selected:hover:enabled {
+    background: #b4befe28;
   }
   .icon-btn {
     width: 28px;
@@ -1333,26 +1251,9 @@
     color: var(--red);
     background: #f38ba818;
   }
-  .view-icon {
-    display: grid;
-  }
-  .view-icon > span {
-    grid-area: 1 / 1;
-    opacity: 0;
-    transform: translateY(4px) scale(0.75);
-  }
-  .view-icon > .current {
-    opacity: 1;
-    transform: none;
-  }
   @media (prefers-reduced-motion: no-preference) {
     .filter-panel {
       animation: panel-enter 140ms ease-out;
-    }
-    .view-icon > span {
-      transition:
-        opacity 160ms ease,
-        transform 160ms ease;
     }
   }
   @keyframes panel-enter {
@@ -1547,8 +1448,7 @@
     .section-label {
       line-height: 1.2;
     }
-    .push-end,
-    .reset-btn {
+    .push-end {
       margin-left: 0;
     }
   }
