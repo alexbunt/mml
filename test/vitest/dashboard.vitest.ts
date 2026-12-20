@@ -90,15 +90,19 @@ describe('Dashboard.svelte', () => {
     const session = makeSession(userId);
     const byId = new Map(items.map((item) => [item.entry.id, item]));
     let explorer: ExplorerInstance = {
-      id: crypto.randomUUID(), name: 'Library', position: 1024,
-      working: defaultExplorerConfig(), version: 1,
+      id: crypto.randomUUID(),
+      name: 'Library',
+      position: 1024,
+      working: defaultExplorerConfig(),
+      version: 1,
       updatedAt: '2026-12-19T00:00:00.000Z'
     };
     fetchSpy.mockImplementation(async (input, init) => {
       const path = String(input);
       const custom = extra?.(path, init);
       if (custom) return custom;
-      if (path === '/api/explorers/layout') return Response.json({ revision: 1, explorers: [explorer] });
+      if (path === '/api/explorers/layout')
+        return Response.json({ revision: 1, explorers: [explorer] });
       if (path === '/api/explorers' && init?.method === 'PUT') {
         const body = JSON.parse(String(init.body));
         explorer = {
@@ -450,7 +454,11 @@ describe('Dashboard.svelte', () => {
       target: { value: 'movie' }
     });
     expect(getCardTitles(container)).toEqual(['Pilot movie']);
-    expect(fetchSpy.mock.calls.some(([path, init]) => path !== '/api/explorers' && init?.method === 'PUT')).toBe(false);
+    expect(
+      fetchSpy.mock.calls.some(
+        ([path, init]) => path !== '/api/explorers' && init?.method === 'PUT'
+      )
+    ).toBe(false);
   });
 
   it('shows filtered TV parts as independent table rows with their own tracking and actions', async () => {
@@ -515,7 +523,10 @@ describe('Dashboard.svelte', () => {
       '2'
     );
     expect(
-      fetchSpy.mock.calls.some(([path, init]) => path !== '/api/explorers' && (init?.method === 'PUT' || init?.method === 'POST'))
+      fetchSpy.mock.calls.some(
+        ([path, init]) =>
+          path !== '/api/explorers' && (init?.method === 'PUT' || init?.method === 'POST')
+      )
     ).toBe(false);
   });
 
@@ -548,7 +559,11 @@ describe('Dashboard.svelte', () => {
       target: { value: 'low' }
     });
     expect(screen.getByText('No matching entries.')).toBeTruthy();
-    expect(fetchSpy.mock.calls.some(([path, init]) => path !== '/api/explorers' && init?.method === 'PUT')).toBe(false);
+    expect(
+      fetchSpy.mock.calls.some(
+        ([path, init]) => path !== '/api/explorers' && init?.method === 'PUT'
+      )
+    ).toBe(false);
   });
 
   it('counts grouped titles in Library and expanded or flat items when parts are shown', async () => {
@@ -739,7 +754,16 @@ describe('Dashboard.svelte', () => {
     const { container } = renderDashboard(
       [trackedSeries, watchedEp, untrackedMovie],
       undefined,
-      () => [series, season, first, second, otherSeries, otherSeason, otherEpisode, untrackedMovie.entry]
+      () => [
+        series,
+        season,
+        first,
+        second,
+        otherSeries,
+        otherSeason,
+        otherEpisode,
+        untrackedMovie.entry
+      ]
     );
 
     await screen.findByRole('button', { name: /Example Show.*In progress/ });
@@ -767,7 +791,9 @@ describe('Dashboard.svelte', () => {
 
     // History retains consumption dates for both untracked movies and consumption-only episodes.
     await fireEvent.click(screen.getByRole('button', { name: 'History' }));
-    expect(screen.getByRole('button', { name: new RegExp(`${first.title}.*2026-05-01`) })).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: new RegExp(`${first.title}.*2026-05-01`) })
+    ).toBeTruthy();
     expect(screen.getByRole('button', { name: /Untracked Film.*2026-04-15/ })).toBeTruthy();
   });
 
@@ -1102,11 +1128,16 @@ describe('Dashboard.svelte', () => {
       if (String(input) === '/api/explorers/layout') {
         return Response.json({
           revision: 1,
-          explorers: [{
-            id: explorerId, name: 'Library', position: 1024,
-            working: defaultExplorerConfig(), version: 1,
-            updatedAt: '2026-12-19T00:00:00.000Z'
-          }]
+          explorers: [
+            {
+              id: explorerId,
+              name: 'Library',
+              position: 1024,
+              working: defaultExplorerConfig(),
+              version: 1,
+              updatedAt: '2026-12-19T00:00:00.000Z'
+            }
+          ]
         });
       }
       if (String(input) === '/api/tracking') return Response.json([...serverItems.values()]);
@@ -1292,7 +1323,11 @@ describe('Dashboard.svelte', () => {
         target: { value: 'caught-up' }
       });
       expect(screen.getByRole('button', { name: /Rollup series.*Caught up/ })).toBeTruthy();
-      expect(fetchSpy.mock.calls.some(([path, init]) => path !== '/api/explorers' && init?.method === 'PUT')).toBe(false);
+      expect(
+        fetchSpy.mock.calls.some(
+          ([path, init]) => path !== '/api/explorers' && init?.method === 'PUT'
+        )
+      ).toBe(false);
     }
   );
 
@@ -1772,9 +1807,11 @@ describe('Dashboard.svelte', () => {
     expect((screen.getByLabelText('Sort by') as HTMLSelectElement).value).toBe('Title');
 
     await fireEvent.click(screen.getByRole('button', { name: 'Retry save' }));
-    await vi.waitFor(() => expect(serverExplorer.working.sorts).toEqual([
-      { fieldId: 'title', direction: 'asc', missing: 'last' }
-    ]));
+    await vi.waitFor(() =>
+      expect(serverExplorer.working.sorts).toEqual([
+        { fieldId: 'title', direction: 'asc', missing: 'last' }
+      ])
+    );
 
     // Favourites remains independent of the Library Explorer configuration.
     await fireEvent.click(

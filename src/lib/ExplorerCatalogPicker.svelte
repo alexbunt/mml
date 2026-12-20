@@ -58,9 +58,7 @@
   });
 </script>
 
-<button class="secondary" type="button" onclick={openPicker}>
-  Select Catalog entries
-</button>
+<button class="secondary" type="button" onclick={openPicker}> Select Catalog entries </button>
 {#if selection?.unavailableCount}
   <span>
     {selection.unavailableCount} unavailable selection{selection.unavailableCount === 1 ? '' : 's'}
@@ -74,47 +72,47 @@
   }}
 >
   {#if open}
-  <div class="between mb-4">
-    <h2>Select Catalog entries</h2>
-    <button class="secondary" type="button" onclick={() => dialog.close()}>Close</button>
-  </div>
-  <label>
-    Search Catalog
-    <input type="search" aria-label="Search Catalog" bind:value={search} />
-  </label>
-  <p>{selection === null ? 'All permitted entries' : `${selection.ids.size} selected`}</p>
-  {#if selection?.unavailableCount}
-    <p>
-      {selection.unavailableCount} unavailable selection{selection.unavailableCount === 1
-        ? ''
-        : 's'}
-    </p>
-    <button type="button" class="secondary" onclick={() => onchange([...(selection?.ids ?? [])])}>
-      Remove unavailable selections
-    </button>
-  {/if}
-  <button type="button" class="secondary" onclick={() => onchange(null)}>Clear selection</button>
-  <div class="entries">
-    {#each entries as entry (entry.id)}
-      <label class="entry">
-        <input
-          type="checkbox"
-          checked={selection?.ids.has(entry.id) ?? false}
-          onchange={(event) => {
-            const ids = new Set(selection?.ids);
-            if (event.currentTarget.checked) ids.add(entry.id);
-            else ids.delete(entry.id);
-            onchange([...ids, ...unavailableIds]);
-          }}
-        />
-        <span>
-          {entry.title}{entry.year ? ` · ${entry.year}` : ''}{entryContext(entry)
-            ? ` · ${entryContext(entry)}`
-            : ''} · {entry.format}
-        </span>
-      </label>
-    {/each}
-  </div>
+    <div class="between mb-4">
+      <h2>Select Catalog entries</h2>
+      <button class="secondary" type="button" onclick={() => dialog.close()}>Close</button>
+    </div>
+    <label>
+      Search Catalog
+      <input type="search" aria-label="Search Catalog" bind:value={search} />
+    </label>
+    <p>{selection === null ? 'All permitted entries' : `${selection.ids.size} selected`}</p>
+    {#if selection?.unavailableCount}
+      <p>
+        {selection.unavailableCount} unavailable selection{selection.unavailableCount === 1
+          ? ''
+          : 's'}
+      </p>
+      <button type="button" class="secondary" onclick={() => onchange([...(selection?.ids ?? [])])}>
+        Remove unavailable selections
+      </button>
+    {/if}
+    <button type="button" class="secondary" onclick={() => onchange(null)}>Clear selection</button>
+    <div class="entries">
+      {#each entries as entry (entry.id)}
+        <label class="entry">
+          <input
+            type="checkbox"
+            checked={selection?.ids.has(entry.id) ?? false}
+            onchange={(event) => {
+              const ids = new Set(selection?.ids);
+              if (event.currentTarget.checked) ids.add(entry.id);
+              else ids.delete(entry.id);
+              onchange([...ids, ...unavailableIds]);
+            }}
+          />
+          <span>
+            {entry.title}{entry.year ? ` · ${entry.year}` : ''}{entryContext(entry)
+              ? ` · ${entryContext(entry)}`
+              : ''} · {entry.format}
+          </span>
+        </label>
+      {/each}
+    </div>
   {/if}
 </dialog>
 

@@ -62,21 +62,27 @@ test('copies generic filters and ordered sorts into independent preset views', a
   await page.getByRole('button', { name: 'Add Explorer' }).click();
   const copy = page.getByRole('region', { name: 'Explorer', exact: true });
   await applyPreset(await presets(copy, page), 'Completed by rating');
-  await expect.poll(() => copy.locator('section.cards h3').allTextContents())
+  await expect
+    .poll(() => copy.locator('section.cards h3').allTextContents())
     .toEqual(['Query Beta', 'Query Alpha']);
   await copy.getByLabel('Search library').fill('Alpha');
-  await expect.poll(() => copy.locator('section.cards h3').allTextContents())
+  await expect
+    .poll(() => copy.locator('section.cards h3').allTextContents())
     .toEqual(['Query Alpha']);
-  await expect.poll(() => library.locator('section.cards h3').allTextContents())
+  await expect
+    .poll(() => library.locator('section.cards h3').allTextContents())
     .toEqual(['Query Beta', 'Query Alpha']);
   dialog = await presets(copy, page);
   await applyPreset(dialog, 'Completed by rating');
   await expect(copy.getByLabel('Search library')).toHaveValue('');
-  await expect.poll(() => copy.locator('section.cards h3').allTextContents())
+  await expect
+    .poll(() => copy.locator('section.cards h3').allTextContents())
     .toEqual(['Query Beta', 'Query Alpha']);
 });
 
-test('arranges independent Explorers and recovers an empty stack after reload', async ({ page }) => {
+test('arranges independent Explorers and recovers an empty stack after reload', async ({
+  page
+}) => {
   await signUp(page, uniqueUser('explorer-stack'));
   await expect(page.getByRole('button', { name: 'Add your first entry' })).toBeVisible();
   await expect(page.getByLabel('Search library')).toHaveCount(0);
@@ -126,7 +132,9 @@ test('arranges independent Explorers and recovers an empty stack after reload', 
   await expect(page.getByText('2 movies')).toBeVisible();
 });
 
-test('confirmed tracking changes update every Explorer without changing their searches', async ({ page }) => {
+test('confirmed tracking changes update every Explorer without changing their searches', async ({
+  page
+}) => {
   await signUp(page, uniqueUser('explorer-shared'));
   await addManualMovie(page, { title: 'Dune', year: 2021, status: 'backlog' });
 
@@ -156,7 +164,10 @@ test('confirmed tracking changes update every Explorer without changing their se
 });
 
 test.describe('Media Explorer persistence and presets', () => {
-  test('copies a full preset across Explorers and devices without linking views', async ({ page, browser }) => {
+  test('copies a full preset across Explorers and devices without linking views', async ({
+    page,
+    browser
+  }) => {
     const user = uniqueUser('explorer-preset');
     await signUp(page, user);
     await addManualMovie(page, { title: 'Arrival', year: 2016, tags: ['sci-fi'] });
@@ -223,7 +234,9 @@ test.describe('Media Explorer persistence and presets', () => {
       await applyPreset(await presets(freshCopy, fresh), 'Science fiction');
       await expect(freshCopy.getByLabel('Search library')).toHaveValue('');
       await expect(freshCopy.getByRole('table')).toBeVisible();
-      await expect(fresh.getByRole('region', { name: 'Library', exact: true }).getByLabel('Search library')).toHaveValue('Dune');
+      await expect(
+        fresh.getByRole('region', { name: 'Library', exact: true }).getByLabel('Search library')
+      ).toHaveValue('Dune');
     } finally {
       await freshContext.close();
     }
@@ -256,7 +269,9 @@ test.describe('Media Explorer persistence and presets', () => {
     const diff = confirmation.getByRole('table');
     await expect(diff.getByRole('columnheader')).toHaveText(['Setting', 'Before', 'After']);
     await expect(diff.getByRole('row')).toHaveCount(2);
-    const searchChange = diff.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'Search', exact: true }) });
+    const searchChange = diff
+      .getByRole('row')
+      .filter({ has: page.getByRole('rowheader', { name: 'Search', exact: true }) });
     await expect(searchChange.getByRole('cell')).toHaveText(['Arrival', 'Dune']);
     await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(search).toHaveValue('Dune');
@@ -266,7 +281,10 @@ test.describe('Media Explorer persistence and presets', () => {
     await search.fill('Dune');
     dialog = await presets(library, page);
     await dialog.getByRole('button', { name: 'Overwrite Films' }).click();
-    await dialog.getByRole('region', { name: 'Overwrite Films?' }).getByRole('button', { name: 'Overwrite', exact: true }).click();
+    await dialog
+      .getByRole('region', { name: 'Overwrite Films?' })
+      .getByRole('button', { name: 'Overwrite', exact: true })
+      .click();
     await expect(dialog.getByText('Preset saved.')).toBeVisible();
     await expect(copy.getByLabel('Search library')).toHaveValue('Arrival');
     await dialog.getByRole('button', { name: 'Close', exact: true }).click();
@@ -295,7 +313,10 @@ test.describe('Media Explorer persistence and presets', () => {
     await expect(search).toHaveValue('Dune');
   });
 
-  test('default persists on another device and falls back after deleting starter presets', async ({ page, browser }) => {
+  test('default persists on another device and falls back after deleting starter presets', async ({
+    page,
+    browser
+  }) => {
     const user = uniqueUser('preset-default');
     await signUp(page, user);
     await addManualMovie(page, { title: 'Tracked film' });
@@ -308,7 +329,9 @@ test.describe('Media Explorer persistence and presets', () => {
       });
       await expect(row).toHaveCount(1);
     }
-    await expect(dialog.getByRole('row').filter({ has: page.getByRole('button', { name: /^Apply / }) })).toHaveCount(3);
+    await expect(
+      dialog.getByRole('row').filter({ has: page.getByRole('button', { name: /^Apply / }) })
+    ).toHaveCount(3);
     await dialog.getByRole('button', { name: 'Set All as default' }).click();
     await expect(dialog.getByText('Default preset updated.')).toBeVisible();
     await dialog.getByRole('button', { name: 'Close', exact: true }).click();
@@ -321,7 +344,9 @@ test.describe('Media Explorer persistence and presets', () => {
       await fresh.getByRole('button', { name: 'Add Explorer' }).click();
       const added = fresh.getByRole('region', { name: 'Explorer', exact: true });
       await expect(added.getByLabel('Tracking')).toHaveValue('all');
-      await expect(fresh.getByRole('region', { name: 'Library', exact: true }).getByLabel('Tracking')).toHaveValue('tracked');
+      await expect(
+        fresh.getByRole('region', { name: 'Library', exact: true }).getByLabel('Tracking')
+      ).toHaveValue('tracked');
 
       dialog = await presets(added, fresh);
       await dialog.getByRole('button', { name: 'Delete All' }).click();
@@ -351,13 +376,20 @@ test.describe('Media Explorer persistence and presets', () => {
     }
   });
 
-  test('exact Catalog selection intersects tracking and filters without adding membership', async ({ page }) => {
+  test('exact Catalog selection intersects tracking and filters without adding membership', async ({
+    page
+  }) => {
     await signUp(page, uniqueUser('explorer-selection'));
     const prefix = `Selection ${crypto.randomUUID().slice(0, 8)}`;
     const tracked = `${prefix} A`;
     const untracked = `${prefix} B`;
     const similar = `${prefix} C`;
-    await addManualMovie(page, { title: tracked, status: 'backlog', priority: 'urgent', rating: 8 });
+    await addManualMovie(page, {
+      title: tracked,
+      status: 'backlog',
+      priority: 'urgent',
+      rating: 8
+    });
     await addManualMovie(page, { title: similar, status: 'completed', priority: 'low' });
     await addManualMovie(page, { title: untracked }, false);
     const library = page.getByRole('region', { name: 'Library', exact: true });
@@ -402,10 +434,14 @@ test.describe('Media Explorer persistence and presets', () => {
     const tracking = await page.request.get('/api/tracking', { headers: { 'X-MML-User': userId } });
     expect(tracking.ok()).toBe(true);
     const entries = await tracking.json();
-    expect(entries.some((item: { entry: { title: string } }) => item.entry.title === untracked)).toBe(false);
+    expect(
+      entries.some((item: { entry: { title: string } }) => item.entry.title === untracked)
+    ).toBe(false);
   });
 
-  test('selected Catalog entries follow merges and remain restricted after hide, block and removal', async ({ page }) => {
+  test('selected Catalog entries follow merges and remain restricted after hide, block and removal', async ({
+    page
+  }) => {
     await signUp(page, uniqueUser('explorer-lifecycle'));
     const prefix = `Lifecycle ${crypto.randomUUID().slice(0, 8)}`;
     const sourceTitle = `${prefix} source`;
@@ -453,7 +489,9 @@ test.describe('Media Explorer persistence and presets', () => {
       await sql`insert into hidden_catalog_entries (user_id, entry_id) values (${userId}, ${survivor})`;
       await page.reload();
       await expect.poll(() => titles(page)).toEqual([]);
-      await expect(library.getByText(/^\d+ unavailable selections?$/, { selector: 'span' })).toBeVisible();
+      await expect(
+        library.getByText(/^\d+ unavailable selections?$/, { selector: 'span' })
+      ).toBeVisible();
       await library.getByRole('button', { name: 'Select Catalog entries' }).click();
       await expect(picker.getByText(survivorTitle)).toHaveCount(0);
       await picker.getByRole('button', { name: 'Close', exact: true }).click();
@@ -462,7 +500,9 @@ test.describe('Media Explorer persistence and presets', () => {
       await sql`update catalog set blocked = true where id = ${survivor}`;
       await page.reload();
       await expect.poll(() => titles(page)).toEqual([]);
-      await expect(library.getByText(/^\d+ unavailable selections?$/, { selector: 'span' })).toBeVisible();
+      await expect(
+        library.getByText(/^\d+ unavailable selections?$/, { selector: 'span' })
+      ).toBeVisible();
       await library.getByRole('button', { name: 'Select Catalog entries' }).click();
       await expect(picker.getByText(survivorTitle)).toHaveCount(0);
       await sql.begin(async (tx) => {
@@ -647,7 +687,9 @@ test.describe('Media Explorer persistence and presets', () => {
 
       await expect(bobPage.getByLabel('Search library')).toHaveValue('');
       const bobDialog = await presets(bobPage, bobPage);
-      await expect(bobDialog.getByRole('button', { name: 'Apply Alice private view' })).toHaveCount(0);
+      await expect(bobDialog.getByRole('button', { name: 'Apply Alice private view' })).toHaveCount(
+        0
+      );
       await bobDialog.getByRole('button', { name: 'Close', exact: true }).click();
 
       const bobId = (await getSessionUserId(bobPage))!;

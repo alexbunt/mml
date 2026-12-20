@@ -337,8 +337,9 @@ test('groups tracked episodes and chapters without tracking parents through brow
   await expect(response).toBeOK();
   const items: LibraryEntry[] = await response.json();
   const trackedIds = items.map(({ tracking }) => tracking.entryId).sort();
-  expect(trackedIds).toEqual([season.id, episode.id, chapter.id].sort());
-  expect(items.find(({ entry }) => entry.id === season.id)?.tracking.status).toBe('in-progress');
+  expect(trackedIds).toEqual([television.id, episode.id, chapter.id].sort());
+  expect(items.find(({ entry }) => entry.id === television.id)?.tracking.deleted).toBe(false);
+  expect(items.some(({ entry }) => entry.id === season.id)).toBe(false);
   expect(items.find(({ entry }) => entry.id === episode.id)?.tracking.history).toHaveLength(2);
 });
 

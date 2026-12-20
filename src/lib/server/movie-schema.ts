@@ -68,10 +68,18 @@ export const catalogMergeAliases = pgTable('catalog_merge_aliases', {
   entryId: uuid('entry_id').notNull()
 });
 
-export const hiddenCatalogEntries = pgTable('hidden_catalog_entries', {
-  userId: text('user_id').notNull().references(() => user.id, { onDelete: 'cascade' }),
-  entryId: uuid('entry_id').notNull().references(() => catalog.id, { onDelete: 'cascade' })
-}, (table) => [primaryKey({ columns: [table.userId, table.entryId] })]);
+export const hiddenCatalogEntries = pgTable(
+  'hidden_catalog_entries',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    entryId: uuid('entry_id')
+      .notNull()
+      .references(() => catalog.id, { onDelete: 'cascade' })
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.entryId] })]
+);
 
 export const editions = pgTable(
   'editions',
@@ -187,40 +195,70 @@ export const mediaExplorers = pgTable(
   ]
 );
 
-export const explorerLayouts = pgTable('explorer_layouts', {
-  userId: text('user_id').primaryKey().references(() => user.id, { onDelete: 'cascade' }),
-  revision: integer().notNull().default(1)
-}, (table) => [check('explorer_layouts_revision_check', sql`${table.revision} >= 1`)]);
+export const explorerLayouts = pgTable(
+  'explorer_layouts',
+  {
+    userId: text('user_id')
+      .primaryKey()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    revision: integer().notNull().default(1)
+  },
+  (table) => [check('explorer_layouts_revision_check', sql`${table.revision} >= 1`)]
+);
 
-export const explorerLayoutMutations = pgTable('explorer_layout_mutations', {
-  userId: text('user_id').notNull().references(() => user.id, { onDelete: 'cascade' }),
-  id: uuid().notNull(),
-  payload: text().notNull()
-}, (table) => [primaryKey({ columns: [table.userId, table.id] })]);
+export const explorerLayoutMutations = pgTable(
+  'explorer_layout_mutations',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    id: uuid().notNull(),
+    payload: text().notNull()
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.id] })]
+);
 
-export const explorerPresetPreferences = pgTable('explorer_preset_preferences', {
-  userId: text('user_id').primaryKey().references(() => user.id, { onDelete: 'cascade' }),
-  revision: integer().notNull().default(1),
-  originalTrackedId: uuid('original_tracked_id'),
-  defaultId: uuid('default_id')
-}, (table) => [check('explorer_preset_preferences_revision_check', sql`${table.revision} >= 1`)]);
+export const explorerPresetPreferences = pgTable(
+  'explorer_preset_preferences',
+  {
+    userId: text('user_id')
+      .primaryKey()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    revision: integer().notNull().default(1),
+    originalTrackedId: uuid('original_tracked_id'),
+    defaultId: uuid('default_id')
+  },
+  (table) => [check('explorer_preset_preferences_revision_check', sql`${table.revision} >= 1`)]
+);
 
-export const explorerPresets = pgTable('explorer_presets', {
-  id: uuid().primaryKey(),
-  userId: text('user_id').notNull().references(() => user.id, { onDelete: 'cascade' }),
-  title: text().notNull(),
-  titleKey: text('title_key').notNull(),
-  config: jsonb().$type<ExplorerConfig>().notNull()
-}, (table) => [
-  uniqueIndex('explorer_presets_user_title_idx').on(table.userId, table.titleKey),
-  check('explorer_presets_title_check', sql`length(btrim(${table.title})) > 0`)
-]);
+export const explorerPresets = pgTable(
+  'explorer_presets',
+  {
+    id: uuid().primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    title: text().notNull(),
+    titleKey: text('title_key').notNull(),
+    config: jsonb().$type<ExplorerConfig>().notNull()
+  },
+  (table) => [
+    uniqueIndex('explorer_presets_user_title_idx').on(table.userId, table.titleKey),
+    check('explorer_presets_title_check', sql`length(btrim(${table.title})) > 0`)
+  ]
+);
 
-export const explorerPresetMutations = pgTable('explorer_preset_mutations', {
-  userId: text('user_id').notNull().references(() => user.id, { onDelete: 'cascade' }),
-  id: uuid().notNull(),
-  payload: text().notNull()
-}, (table) => [primaryKey({ columns: [table.userId, table.id] })]);
+export const explorerPresetMutations = pgTable(
+  'explorer_preset_mutations',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    id: uuid().notNull(),
+    payload: text().notNull()
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.id] })]
+);
 
 export const explorerMutations = pgTable(
   'explorer_mutations',

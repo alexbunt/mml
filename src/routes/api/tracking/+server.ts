@@ -203,11 +203,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         []
       );
     else if (operation.kind === 'entry')
-      await lockCatalogClaims(
-        tx,
-        [operation.item.entryId, operation.parentTracking.entryId],
-        []
-      );
+      await lockCatalogClaims(tx, [operation.item.entryId, operation.parentTracking.entryId], []);
     await lockNotesOwner(tx, userId);
     const replay = await receipt(tx, userId, key.data, operation.kind, payload);
     if (replay) return replay;
@@ -354,10 +350,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       return error('Season episode list is incomplete.', 400);
     const entries = new Map((episodes as EpisodeEntry[]).map((entry) => [entry.id, entry]));
     const parentSeriesId = (season as SeasonEntry).metadata.parentId;
-    const currentIds = [
-      ...entries.keys(),
-      ...(operation.seriesTracking ? [parentSeriesId] : [])
-    ];
+    const currentIds = [...entries.keys(), ...(operation.seriesTracking ? [parentSeriesId] : [])];
     const current = new Map(
       (await currentRows(tx, userId, currentIds)).map((row) => [row.entry.id, row])
     );

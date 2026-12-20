@@ -1,6 +1,13 @@
-import { explorerFields, resolveExplorerSelection, type ExplorerConfig, type ExplorerContext } from './explorer';
+import {
+  explorerFields,
+  resolveExplorerSelection,
+  type ExplorerConfig,
+  type ExplorerContext
+} from './explorer';
 
-function describeFilter(node: ExplorerConfig['filter'] | ExplorerConfig['filter']['children'][number]): string {
+function describeFilter(
+  node: ExplorerConfig['filter'] | ExplorerConfig['filter']['children'][number]
+): string {
   if (node.kind === 'predicate') {
     const field = explorerFields.find((item) => item.id === node.fieldId);
     const operator = field?.operators.find((item) => item.id === node.operator);
@@ -44,9 +51,13 @@ export function presetSettings(
     {
       key: 'sorts',
       label: 'Sort',
-      value: config.sorts.map((sort) =>
-        `${explorerFields.find((field) => field.id === sort.fieldId)?.label ?? sort.fieldId} ${sort.direction} (missing ${sort.missing})`
-      ).join(', ') || 'None'
+      value:
+        config.sorts
+          .map(
+            (sort) =>
+              `${explorerFields.find((field) => field.id === sort.fieldId)?.label ?? sort.fieldId} ${sort.direction} (missing ${sort.missing})`
+          )
+          .join(', ') || 'None'
     },
     { key: 'layout', label: 'Layout', value: config.layout === 'cards' ? 'Cards' : 'Table' },
     { key: 'cardSettings', label: 'Card settings', value: 'Default' },

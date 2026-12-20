@@ -411,7 +411,8 @@ describe('Library confirmed state', () => {
           }
           if (path === '/api/catalog') return Response.json([entry]);
           if (path === '/api/ownership') return Response.json([]);
-          if (path === '/api/explorers/layout') return Response.json({ revision: 1, explorers: [] });
+          if (path === '/api/explorers/layout')
+            return Response.json({ revision: 1, explorers: [] });
           if (path === '/api/tracking' && init?.method === 'PUT') {
             const next = JSON.parse(String(init.body));
             if (next.version !== retained.version)
@@ -475,7 +476,8 @@ describe('Library confirmed state', () => {
         if (unavailable) throw new TypeError('Network unavailable');
         if (String(input) === '/api/catalog') return Response.json([entry]);
         if (String(input) === '/api/tracking') return Response.json([{ entry, tracking }]);
-        if (String(input) === '/api/explorers/layout') return Response.json({ revision: 1, explorers: [] });
+        if (String(input) === '/api/explorers/layout')
+          return Response.json({ revision: 1, explorers: [] });
         return Response.json([]);
       })
     );
@@ -531,25 +533,32 @@ describe('Explorer layout refresh', () => {
   it('ignores a stale layout read after a rename and ignores responses after account teardown', async () => {
     const config = defaultExplorerConfig();
     const source: ExplorerInstance = {
-      id: crypto.randomUUID(), name: 'Library', position: 1024,
-      working: config, version: 1, updatedAt: '2026-12-19T00:00:00.000Z'
+      id: crypto.randomUUID(),
+      name: 'Library',
+      position: 1024,
+      working: config,
+      version: 1,
+      updatedAt: '2026-12-19T00:00:00.000Z'
     };
     const stale = Promise.withResolvers<Response>();
     const pending = Promise.withResolvers<Response>();
     let reads = 0;
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = String(input);
-      if (path === '/api/explorers/layout' && init?.method === 'PUT') {
-        const body = JSON.parse(String(init.body));
-        if (body.name === 'Late') return pending.promise;
-        return Response.json({ revision: 2, explorers: [{ ...source, name: 'Renamed' }] });
-      }
-      if (path === '/api/explorers/layout') {
-        reads++;
-        return reads === 2 ? stale.promise : Response.json({ revision: 1, explorers: [source] });
-      }
-      return Response.json([]);
-    }));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input);
+        if (path === '/api/explorers/layout' && init?.method === 'PUT') {
+          const body = JSON.parse(String(init.body));
+          if (body.name === 'Late') return pending.promise;
+          return Response.json({ revision: 2, explorers: [{ ...source, name: 'Renamed' }] });
+        }
+        if (path === '/api/explorers/layout') {
+          reads++;
+          return reads === 2 ? stale.promise : Response.json({ revision: 1, explorers: [source] });
+        }
+        return Response.json([]);
+      })
+    );
     const library = new Library('user-a');
     const stop = library.start();
     await vi.waitFor(() => expect(library.explorers).toHaveLength(1));
@@ -572,30 +581,36 @@ describe('Explorer layout', () => {
     vi.useFakeTimers();
     const config = defaultExplorerConfig();
     const source: ExplorerInstance = {
-      id: crypto.randomUUID(), name: 'Original', position: 1024,
-      working: config, version: 1,
+      id: crypto.randomUUID(),
+      name: 'Original',
+      position: 1024,
+      working: config,
+      version: 1,
       updatedAt: '2026-12-19T00:00:00.000Z'
     };
     const requests: Array<{ key: string | null; body: Record<string, unknown> }> = [];
     let layout = { revision: 1, explorers: [source] };
     let lost = true;
     const configResponse = Promise.withResolvers<Response>();
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = String(input);
-      if (path === '/api/explorers/layout' && init?.method === 'PUT') {
-        const body = JSON.parse(String(init.body));
-        requests.push({ key: new Headers(init.headers).get('Idempotency-Key'), body });
-        if (lost) {
-          lost = false;
-          layout = { revision: 2, explorers: [{ ...source, name: body.name }] };
-          throw new TypeError('Lost response');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input);
+        if (path === '/api/explorers/layout' && init?.method === 'PUT') {
+          const body = JSON.parse(String(init.body));
+          requests.push({ key: new Headers(init.headers).get('Idempotency-Key'), body });
+          if (lost) {
+            lost = false;
+            layout = { revision: 2, explorers: [{ ...source, name: body.name }] };
+            throw new TypeError('Lost response');
+          }
+          return Response.json(layout);
         }
-        return Response.json(layout);
-      }
-      if (path === '/api/explorers/layout') return Response.json(layout);
-      if (path === '/api/explorers' && init?.method === 'PUT') return configResponse.promise;
-      return Response.json([]);
-    }));
+        if (path === '/api/explorers/layout') return Response.json(layout);
+        if (path === '/api/explorers' && init?.method === 'PUT') return configResponse.promise;
+        return Response.json([]);
+      })
+    );
     const library = new Library('user-a');
     await library.refresh(false);
     const original = library.explorers[0];
@@ -609,7 +624,9 @@ describe('Explorer layout', () => {
 
     await vi.advanceTimersByTimeAsync(250);
     original.applyRefresh({ ...source, name: 'Renamed', position: 2048 });
-    configResponse.resolve(Response.json({ ...source, version: 2, working: { ...config, search: 'draft' } }));
+    configResponse.resolve(
+      Response.json({ ...source, version: 2, working: { ...config, search: 'draft' } })
+    );
     await vi.waitFor(() => expect(original.pending).toBe(false));
     expect(original.name).toBe('Renamed');
     expect(original.position).toBe(2048);
@@ -634,8 +651,11 @@ describe('ExplorerController', () => {
   it('copies nested filter and sort edits by value', () => {
     const controller = new ExplorerController(makeExplorer(), async () => Response.json({}));
     const filter = {
-      kind: 'group' as const, op: 'all' as const,
-      children: [{ kind: 'predicate' as const, fieldId: 'title', operator: 'contains', value: 'Dune' }]
+      kind: 'group' as const,
+      op: 'all' as const,
+      children: [
+        { kind: 'predicate' as const, fieldId: 'title', operator: 'contains', value: 'Dune' }
+      ]
     };
     const sorts = [{ fieldId: 'title', direction: 'asc' as const, missing: 'last' as const }];
     controller.updateWorking({ filter, sorts });

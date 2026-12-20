@@ -86,25 +86,58 @@
   let viewportWidth = $state(0);
   const query = $derived(controller ? controller.working.search : localQuery);
   const sortableFields = explorerFields.filter((field) => field.sortable);
-  const activeFilter = $derived<ExplorerFilterGroup>(controller?.working.filter ?? {
-    kind: 'group', op: 'all', children: [
-      ...(localFormat ? [{ kind: 'predicate' as const, fieldId: 'format', operator: 'eq', value: localFormat }] : []),
-      ...(localStatus ? [{ kind: 'predicate' as const, fieldId: 'status', operator: 'eq', value: localStatus }] : []),
-      ...(localPriority ? [{ kind: 'predicate' as const, fieldId: 'priority', operator: 'eq', value: localPriority }] : []),
-      ...(localTag ? [{ kind: 'predicate' as const, fieldId: 'tag', operator: 'contains', value: localTag }] : [])
+  const activeFilter = $derived<ExplorerFilterGroup>(
+    controller?.working.filter ?? {
+      kind: 'group',
+      op: 'all',
+      children: [
+        ...(localFormat
+          ? [{ kind: 'predicate' as const, fieldId: 'format', operator: 'eq', value: localFormat }]
+          : []),
+        ...(localStatus
+          ? [{ kind: 'predicate' as const, fieldId: 'status', operator: 'eq', value: localStatus }]
+          : []),
+        ...(localPriority
+          ? [
+              {
+                kind: 'predicate' as const,
+                fieldId: 'priority',
+                operator: 'eq',
+                value: localPriority
+              }
+            ]
+          : []),
+        ...(localTag
+          ? [{ kind: 'predicate' as const, fieldId: 'tag', operator: 'contains', value: localTag }]
+          : [])
+      ]
+    }
+  );
+  const activeSorts = $derived<ExplorerSortRule[]>(
+    controller?.working.sorts ?? [
+      {
+        fieldId: sort.toLowerCase(),
+        direction: sort === 'Title' || sort === 'Priority' ? 'asc' : 'desc',
+        missing: 'last'
+      }
     ]
-  });
-  const activeSorts = $derived<ExplorerSortRule[]>(controller?.working.sorts ?? [{
-    fieldId: sort.toLowerCase(), direction: sort === 'Title' || sort === 'Priority' ? 'asc' : 'desc', missing: 'last'
-  }]);
+  );
   function quickRules(fieldId: string) {
-    return activeFilter.children.filter((node) => node.kind === 'predicate' && node.fieldId === fieldId &&
-      node.operator === (fieldId === 'tag' ? 'contains' : 'eq'));
+    return activeFilter.children.filter(
+      (node) =>
+        node.kind === 'predicate' &&
+        node.fieldId === fieldId &&
+        node.operator === (fieldId === 'tag' ? 'contains' : 'eq')
+    );
   }
   function quickValue(fieldId: string) {
     const rules = quickRules(fieldId);
-    return activeFilter.op === 'all' && rules.length === 1 && rules[0].kind === 'predicate' &&
-      typeof rules[0].value === 'string' ? rules[0].value : '';
+    return activeFilter.op === 'all' &&
+      rules.length === 1 &&
+      rules[0].kind === 'predicate' &&
+      typeof rules[0].value === 'string'
+      ? rules[0].value
+      : '';
   }
   const format = $derived(controller ? quickValue('format') : localFormat);
   const status = $derived(controller ? quickValue('status') : localStatus);
@@ -113,8 +146,13 @@
   const currentSort = $derived.by(() => {
     if (!controller) return sort;
     if (activeSorts.length !== 1 || activeSorts[0].missing !== 'last') return '';
-    return explorerSortValues.find((value) => activeSorts[0].fieldId === value.toLowerCase() &&
-      activeSorts[0].direction === (value === 'Title' || value === 'Priority' ? 'asc' : 'desc')) ?? '';
+    return (
+      explorerSortValues.find(
+        (value) =>
+          activeSorts[0].fieldId === value.toLowerCase() &&
+          activeSorts[0].direction === (value === 'Title' || value === 'Priority' ? 'asc' : 'desc')
+      ) ?? ''
+    );
   });
   const isGrid = $derived(controller ? controller.working.layout === 'cards' : grid);
   const viewAction = $derived(isGrid ? 'Switch to list view' : 'Switch to card view');
@@ -126,18 +164,23 @@
   const allTags = $derived([...new Set(source.flatMap((item) => item.tracking.tags))].sort());
   const tagOptions = $derived(tag && !allTags.includes(tag) ? [tag, ...allTags] : allTags);
   const hasNonMovies = $derived(
-    (controller ? context.catalog : source.map((item) => item.entry)).some(
-      (entry) => entry.format !== 'movie'
-    )
+    (controller && controller.working.membership !== 'tracked'
+      ? context.catalog
+      : source.map((item) => item.entry)
+    ).some((entry) => entry.format !== 'movie')
   );
   const trackedIds = $derived(new Set(context.active.map((item) => item.entry.id)));
   function itemStatus(item: LibraryEntry) {
     return trackedIds.has(item.entry.id) ? displayStatus(item) : 'Untracked';
   }
   const term = $derived(query.trim().toLowerCase());
-  const groupingFilters = $derived(activeFilter.op === 'all'
-    ? activeFilter.children.filter((node) => node.kind !== 'predicate' || node.fieldId !== 'format')
-    : [activeFilter]);
+  const groupingFilters = $derived(
+    activeFilter.op === 'all'
+      ? activeFilter.children.filter(
+          (node) => node.kind !== 'predicate' || node.fieldId !== 'format'
+        )
+      : [activeFilter]
+  );
   const filtering = $derived(!!(term || groupingFilters.length));
   const onlyRollupStatus = $derived(
     !term &&
@@ -152,7 +195,9 @@
       context,
       scopeIds,
       filters: {
-        term, filter: activeFilter, sorts: activeSorts,
+        term,
+        filter: activeFilter,
+        sorts: activeSorts,
         membership: controller?.working.membership ?? 'tracked',
         selectedIds: controller?.working.selectedIds ?? null
       },
@@ -160,7 +205,7 @@
     })
   );
   const filtered = $derived(
-    result.matches.map(({ entry, tracking }) => tracking ? { entry, tracking } : draftFor(entry))
+    result.matches.map(({ entry, tracking }) => (tracking ? { entry, tracking } : draftFor(entry)))
   );
   const groups = $derived(groupLibrary(filtered, context.catalog, context.aliases));
   function expandsTvParts(root: CatalogEntry, items: readonly LibraryEntry[]): boolean {
@@ -168,13 +213,14 @@
       items.some(({ entry }) => entry.id !== root.id) &&
       (Boolean(controller?.working.selectedIds) ||
         (filtering &&
-          !(onlyRollupStatus &&
+          !(
+            onlyRollupStatus &&
             (groupingFilters[0].kind === 'predicate' && groupingFilters[0].value === 'caught-up'
               ? true
               : !items.some(
-                  ({ entry, tracking }) =>
-                    entry.id !== root.id && tracking.status === 'in-progress'
-                ))) &&
+                  ({ entry, tracking }) => entry.id !== root.id && tracking.status === 'in-progress'
+                ))
+          ) &&
           items.some(({ entry }) => entry.format === 'season' || entry.format === 'episode')))
     );
   }
@@ -344,8 +390,12 @@
     return row.items.find((item) => item.entry.id === row.root.id);
   }
   function hasTrackedChildren(row: ResultRow) {
-    return !row.favourite && !row.expanded && !trackedRoot(row) &&
-      row.items.some((item) => item.entry.id !== row.root.id && trackedIds.has(item.entry.id));
+    return (
+      !row.favourite &&
+      !row.expanded &&
+      !trackedRoot(row) &&
+      row.items.some((item) => item.entry.id !== row.root.id && trackedIds.has(item.entry.id))
+    );
   }
   function progress(item: LibraryEntry) {
     const value = item.tracking.progress;
@@ -359,17 +409,38 @@
   }
   function setQuick(fieldId: string, value: string) {
     const operator = fieldId === 'tag' ? 'contains' : 'eq';
-    const children = activeFilter.children.filter((node) =>
-      !(node.kind === 'predicate' && node.fieldId === fieldId && node.operator === operator));
+    const children = activeFilter.children.filter(
+      (node) =>
+        !(node.kind === 'predicate' && node.fieldId === fieldId && node.operator === operator)
+    );
     if (value) children.push({ kind: 'predicate', fieldId, operator, value });
     controller?.updateWorking({ filter: { ...activeFilter, children } }, { immediate: true });
   }
-  function setFormat(value: ExplorerFormat) { if (controller) setQuick('format', value); else localFormat = value; }
-  function setStatus(value: ExplorerStatus) { if (controller) setQuick('status', value); else localStatus = value; }
-  function setPriority(value: ExplorerPriority) { if (controller) setQuick('priority', value); else localPriority = value; }
-  function setTag(value: string) { if (controller) setQuick('tag', value); else localTag = value; }
+  function setFormat(value: ExplorerFormat) {
+    if (controller) setQuick('format', value);
+    else localFormat = value;
+  }
+  function setStatus(value: ExplorerStatus) {
+    if (controller) setQuick('status', value);
+    else localStatus = value;
+  }
+  function setPriority(value: ExplorerPriority) {
+    if (controller) setQuick('priority', value);
+    else localPriority = value;
+  }
+  function setTag(value: string) {
+    if (controller) setQuick('tag', value);
+    else localTag = value;
+  }
   function setSort(value: ExplorerSort) {
-    if (controller) updateSorts([{ fieldId: value.toLowerCase(), direction: value === 'Title' || value === 'Priority' ? 'asc' : 'desc', missing: 'last' }]);
+    if (controller)
+      updateSorts([
+        {
+          fieldId: value.toLowerCase(),
+          direction: value === 'Title' || value === 'Priority' ? 'asc' : 'desc',
+          missing: 'last'
+        }
+      ]);
     else sort = value;
   }
   function updateSorts(sorts: ExplorerSortRule[]) {
@@ -419,7 +490,9 @@
       {#if part}{part} ·
       {/if}
       {#if item.entry.format === 'series' && !seriesWithNonTvParts.has(item.entry.id)}TV ·
-      {/if}{item.entry.year ? item.entry.year + ' · ' : ''}{grouped ? displayStatus(item) : itemStatus(item)}
+      {/if}{item.entry.year ? item.entry.year + ' · ' : ''}{grouped
+        ? displayStatus(item)
+        : itemStatus(item)}
     </p>
     {#if item.entry.format === 'series' && rollups.has(item.entry.id) && (grouped || trackedIds.has(item.entry.id) || (rollups.get(item.entry.id)?.watched ?? 0) > 0)}
       {@const rollup = rollups.get(item.entry.id)!}
@@ -520,10 +593,11 @@
       <select
         aria-label="Tracking"
         value={controller.working.membership}
-        onchange={(event) => controller.updateWorking(
-          { membership: event.currentTarget.value as 'tracked' | 'all' | 'untracked' },
-          { immediate: true }
-        )}
+        onchange={(event) =>
+          controller.updateWorking(
+            { membership: event.currentTarget.value as 'tracked' | 'all' | 'untracked' },
+            { immediate: true }
+          )}
       >
         <option value="tracked">Tracked</option>
         <option value="all">All</option>
@@ -591,9 +665,12 @@
           value={priority}
           onchange={(e) => setPriority(e.currentTarget.value as ExplorerPriority)}
           aria-label="Filter by priority"
-          disabled={!!controller && (activeFilter.op !== 'all' || quickRules('priority').length > 1)}
+          disabled={!!controller &&
+            (activeFilter.op !== 'all' || quickRules('priority').length > 1)}
         >
-          <option value="">All priorities</option>{#each Object.entries(priorities) as [id, text] (id)}<option value={id}>
+          <option value="">
+            All priorities
+          </option>{#each Object.entries(priorities) as [id, text] (id)}<option value={id}>
               {text}
             </option>{/each}
         </select>
@@ -628,20 +705,38 @@
             {#each controller.working.sorts as rule, index (index)}
               {@const field = sortableFields.find((item) => item.id === rule.fieldId)}
               <div class="sort-item">
-                {#if !field}<p role="alert" class="rule-error">This sort cannot be applied: unknown or unsortable field {rule.fieldId}.</p>{/if}
+                {#if !field}<p role="alert" class="rule-error">
+                    This sort cannot be applied: unknown or unsortable field {rule.fieldId}.
+                  </p>{/if}
                 <div class="sort-rule">
                   <select
                     aria-label="Sort field"
                     value={rule.fieldId}
-                    onchange={(event) => updateSorts(activeSorts.map((item, i) => i === index ? { ...item, fieldId: event.currentTarget.value } : item))}
+                    onchange={(event) =>
+                      updateSorts(
+                        activeSorts.map((item, i) =>
+                          i === index ? { ...item, fieldId: event.currentTarget.value } : item
+                        )
+                      )}
                   >
-                    {#if !field}<option value={rule.fieldId}>Unknown field: {rule.fieldId}</option>{/if}
-                    {#each sortableFields as item (item.id)}<option value={item.id}>{item.label}</option>{/each}
+                    {#if !field}<option value={rule.fieldId}>
+                        Unknown field: {rule.fieldId}
+                      </option>{/if}
+                    {#each sortableFields as item (item.id)}<option value={item.id}>
+                        {item.label}
+                      </option>{/each}
                   </select>
                   <select
                     aria-label="Direction"
                     value={rule.direction}
-                    onchange={(event) => updateSorts(activeSorts.map((item, i) => i === index ? { ...item, direction: event.currentTarget.value as 'asc' | 'desc' } : item))}
+                    onchange={(event) =>
+                      updateSorts(
+                        activeSorts.map((item, i) =>
+                          i === index
+                            ? { ...item, direction: event.currentTarget.value as 'asc' | 'desc' }
+                            : item
+                        )
+                      )}
                   >
                     <option value="asc">Ascending</option>
                     <option value="desc">Descending</option>
@@ -649,7 +744,14 @@
                   <select
                     aria-label="Missing values"
                     value={rule.missing}
-                    onchange={(event) => updateSorts(activeSorts.map((item, i) => i === index ? { ...item, missing: event.currentTarget.value as 'first' | 'last' } : item))}
+                    onchange={(event) =>
+                      updateSorts(
+                        activeSorts.map((item, i) =>
+                          i === index
+                            ? { ...item, missing: event.currentTarget.value as 'first' | 'last' }
+                            : item
+                        )
+                      )}
                   >
                     <option value="first">Missing first</option>
                     <option value="last">Missing last</option>
@@ -689,7 +791,11 @@
                     <button
                       type="button"
                       class="chip-btn push-end"
-                      onclick={() => updateSorts([...activeSorts, { fieldId: sortableFields[0].id, direction: 'asc', missing: 'last' }])}
+                      onclick={() =>
+                        updateSorts([
+                          ...activeSorts,
+                          { fieldId: sortableFields[0].id, direction: 'asc', missing: 'last' }
+                        ])}
                     >
                       <Plus size={14} aria-hidden="true" />Add sort
                     </button>
@@ -702,7 +808,11 @@
                 <button
                   type="button"
                   class="chip-btn push-end"
-                  onclick={() => updateSorts([...activeSorts, { fieldId: sortableFields[0].id, direction: 'asc', missing: 'last' }])}
+                  onclick={() =>
+                    updateSorts([
+                      ...activeSorts,
+                      { fieldId: sortableFields[0].id, direction: 'asc', missing: 'last' }
+                    ])}
                 >
                   <Plus size={14} aria-hidden="true" />Add sort
                 </button>
@@ -790,11 +900,25 @@
       {#each items as item (item.entry.id)}
         {#if isEditableEntry(item.entry)}
           <button class="row" onclick={() => openEditor(item)}>
-            {@render itemLabel(item, item.entry.format !== root.format ? item.entry.title : root.format === 'season' ? 'Season' : 'Series')}
+            {@render itemLabel(
+              item,
+              item.entry.format !== root.format
+                ? item.entry.title
+                : root.format === 'season'
+                  ? 'Season'
+                  : 'Series'
+            )}
           </button>
         {:else}
           <div class="row">
-            {@render itemLabel(item, item.entry.format !== root.format ? item.entry.title : root.format === 'season' ? 'Season' : 'Series')}
+            {@render itemLabel(
+              item,
+              item.entry.format !== root.format
+                ? item.entry.title
+                : root.format === 'season'
+                  ? 'Season'
+                  : 'Series'
+            )}
           </div>
         {/if}
       {/each}
@@ -1000,11 +1124,14 @@
               </td>
               <td role="cell">
                 {#if (!row.original.expanded || item?.entry.id === row.original.root.id) && rollups.has(row.original.root.id) && row.original.root.format === 'series' && (trackedIds.has(row.original.root.id) || hasTrackedChildren(row.original) || (rollups.get(row.original.root.id)?.watched ?? 0) > 0)}{@const rollup =
-                    rollups.get(row.original.root.id)!}{rollup.watched} / {rollup.total} episodes{:else}{item && trackedIds.has(item.entry.id)
+                    rollups.get(row.original.root.id)!}{rollup.watched} / {rollup.total} episodes{:else}{item &&
+                  trackedIds.has(item.entry.id)
                     ? progress(item)
                     : '—'}{/if}
               </td>
-              <td role="cell">{item && trackedIds.has(item.entry.id) ? item.tracking.rating ?? '—' : '—'}</td>
+              <td role="cell">
+                {item && trackedIds.has(item.entry.id) ? (item.tracking.rating ?? '—') : '—'}
+              </td>
             </tr>
           {/if}
         {/each}
@@ -1238,7 +1365,9 @@
       animation: panel-enter 140ms ease-out;
     }
     .view-icon > span {
-      transition: opacity 160ms ease, transform 160ms ease;
+      transition:
+        opacity 160ms ease,
+        transform 160ms ease;
     }
   }
   @keyframes panel-enter {

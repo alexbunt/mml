@@ -1,15 +1,5 @@
 <script lang="ts">
-  import {
-    ArrowLeft,
-    Check,
-    Download,
-    Info,
-    Pencil,
-    Save,
-    Star,
-    Trash2,
-    X
-  } from '@lucide/svelte';
+  import { ArrowLeft, Check, Download, Info, Pencil, Save, Star, Trash2, X } from '@lucide/svelte';
   import { onMount, tick } from 'svelte';
   import type { Library } from './library.svelte';
   import type { ExplorerController } from './explorer-store.svelte';

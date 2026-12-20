@@ -6,7 +6,12 @@ import {
   sortReferences,
   type CatalogEntry
 } from './catalog';
-import { explorerInstanceSchema, explorerStackSchema, type ExplorerInstance, type ExplorerStack } from './explorer';
+import {
+  explorerInstanceSchema,
+  explorerStackSchema,
+  type ExplorerInstance,
+  type ExplorerStack
+} from './explorer';
 import { ExplorerController } from './explorer-store.svelte';
 import { ExplorerPresets } from './explorer-presets.svelte';
 import {
@@ -198,7 +203,10 @@ export class Library {
 
   async changeExplorerLayout(action: LayoutAction): Promise<void> {
     if (!this.active || this.layoutPending || this.failedLayout || this.layoutRevision < 0) return;
-    await this.sendExplorerLayout({ key: crypto.randomUUID(), body: { ...action, revision: this.layoutRevision } });
+    await this.sendExplorerLayout({
+      key: crypto.randomUUID(),
+      body: { ...action, revision: this.layoutRevision }
+    });
   }
 
   addExplorer() {
@@ -210,7 +218,10 @@ export class Library {
     return this.sendExplorerLayout(this.failedLayout);
   }
 
-  private async sendExplorerLayout(operation: { key: string; body: LayoutAction & { revision: number } }) {
+  private async sendExplorerLayout(operation: {
+    key: string;
+    body: LayoutAction & { revision: number };
+  }) {
     const generation = this.generation;
     this.layoutPending = true;
     this.layoutError = '';

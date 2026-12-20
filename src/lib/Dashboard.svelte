@@ -60,9 +60,10 @@
   let sort = $state<ExplorerSort>('Recent');
   let grid = $state(true);
   let editing = $state.raw<LibraryEntry | null | undefined>();
-  let editingUntracked = $state.raw<
-    Extract<CatalogEntry, { format: 'movie' | 'series' | 'season' | 'episode' }> | null
-  >(null);
+  let editingUntracked = $state.raw<Extract<
+    CatalogEntry,
+    { format: 'movie' | 'series' | 'season' | 'episode' }
+  > | null>(null);
   let account: HTMLDialogElement;
   let closeAccount: HTMLButtonElement;
   let userMenuOpen = $state(false);
@@ -515,7 +516,9 @@
   {:else if tab === 'Library' && !library.items.length}
     <section class="empty">
       <h2>Start your library</h2>
-      <p>Save movies and TV for later, pick what to watch next and keep a record of every viewing.</p>
+      <p>
+        Save movies and TV for later, pick what to watch next and keep a record of every viewing.
+      </p>
       <button class="primary" onclick={() => openEditor(null)}>
         <Plus size={18} />Add your first entry
       </button>
@@ -588,7 +591,11 @@
         <p role="alert">
           {library.layoutError}
           {#if library.layoutRetryable}
-            <button class="secondary" disabled={library.layoutPending} onclick={() => void library.retryExplorerLayout()}>
+            <button
+              class="secondary"
+              disabled={library.layoutPending}
+              onclick={() => void library.retryExplorerLayout()}
+            >
               Retry Explorers
             </button>
           {/if}
@@ -604,7 +611,9 @@
             closeExplorerMenu();
             action();
           }}
-        >{label}</button>
+        >
+          {label}
+        </button>
       {/snippet}
       {#each library.explorers as controller, index (controller.id)}
         {@const layoutBusy = library.layoutPending || library.layoutRetryable}
@@ -630,37 +639,90 @@
                 title="Explorer options"
                 aria-expanded={expanded}
                 onclick={(event) => {
-                  explorerMenu = expanded ? undefined : { id: controller.id, trigger: event.currentTarget };
+                  explorerMenu = expanded
+                    ? undefined
+                    : { id: controller.id, trigger: event.currentTarget };
                 }}
-              ><Ellipsis size={18} /></button>
+              >
+                <Ellipsis size={18} />
+              </button>
               {#if expanded}
                 <div class="dropdown">
-                  <button type="button" class="dropdown-item" onclick={() => {
-                    if (!explorerMenu) return;
-                    presetDialog = { controller, trigger: explorerMenu.trigger };
-                    explorerMenu = undefined;
-                  }}>Presets…</button>
+                  <button
+                    type="button"
+                    class="dropdown-item"
+                    onclick={() => {
+                      if (!explorerMenu) return;
+                      presetDialog = { controller, trigger: explorerMenu.trigger };
+                      explorerMenu = undefined;
+                    }}
+                  >
+                    Presets…
+                  </button>
                   {@render explorerAction('Reset display', () => controller.resetDisplay(), false)}
-                  {@render explorerAction('Rename', () => { renaming = controller.id; explorerName = controller.name; }, layoutBusy, `Rename ${controller.name}`)}
-                  {@render explorerAction('Move up', () => moveExplorer(index, -1), layoutBusy || index === 0, `Move ${controller.name} up`)}
-                  {@render explorerAction('Move down', () => moveExplorer(index, 1), layoutBusy || index === library.explorers.length - 1, `Move ${controller.name} down`)}
-                  {@render explorerAction('Remove', () => void library.changeExplorerLayout({ kind: 'remove', id: controller.id }), layoutBusy, `Remove ${controller.name}`)}
+                  {@render explorerAction(
+                    'Rename',
+                    () => {
+                      renaming = controller.id;
+                      explorerName = controller.name;
+                    },
+                    layoutBusy,
+                    `Rename ${controller.name}`
+                  )}
+                  {@render explorerAction(
+                    'Move up',
+                    () => moveExplorer(index, -1),
+                    layoutBusy || index === 0,
+                    `Move ${controller.name} up`
+                  )}
+                  {@render explorerAction(
+                    'Move down',
+                    () => moveExplorer(index, 1),
+                    layoutBusy || index === library.explorers.length - 1,
+                    `Move ${controller.name} down`
+                  )}
+                  {@render explorerAction(
+                    'Remove',
+                    () => void library.changeExplorerLayout({ kind: 'remove', id: controller.id }),
+                    layoutBusy,
+                    `Remove ${controller.name}`
+                  )}
                 </div>
               {/if}
             </div>
           </div>
           {#if renaming === controller.id}
-            <form class="flex gap-2 mb-4" onsubmit={(event) => { event.preventDefault(); void renameExplorer(controller.id); }}>
-              <label>Explorer name <input required maxlength="120" bind:value={explorerName} /></label>
-              <button class="secondary" disabled={library.layoutPending || library.layoutRetryable || !explorerName.trim()}>Rename</button>
-              <button type="button" class="secondary" onclick={() => renaming = undefined}>Cancel</button>
+            <form
+              class="flex gap-2 mb-4"
+              onsubmit={(event) => {
+                event.preventDefault();
+                void renameExplorer(controller.id);
+              }}
+            >
+              <label>
+                Explorer name <input required maxlength="120" bind:value={explorerName} />
+              </label>
+              <button
+                class="secondary"
+                disabled={library.layoutPending || library.layoutRetryable || !explorerName.trim()}
+              >
+                Rename
+              </button>
+              <button type="button" class="secondary" onclick={() => (renaming = undefined)}>
+                Cancel
+              </button>
             </form>
           {/if}
           {@render explorerView(controller)}
         </section>
       {/each}
-      <button class="secondary" disabled={library.layoutPending || library.layoutRetryable}
-        onclick={() => void library.addExplorer()}><Plus size={16} />Add Explorer</button>
+      <button
+        class="secondary"
+        disabled={library.layoutPending || library.layoutRetryable}
+        onclick={() => void library.addExplorer()}
+      >
+        <Plus size={16} />Add Explorer
+      </button>
     {:else}
       {#key tab}
         {@render explorerView()}
@@ -669,11 +731,16 @@
   {/if}
 </main>
 {#if presetDialog}
-  <ExplorerPresets {library} context={libraryExplorer} controller={presetDialog.controller} close={() => {
-    const trigger = presetDialog?.trigger;
-    presetDialog = undefined;
-    trigger?.focus();
-  }} />
+  <ExplorerPresets
+    {library}
+    context={libraryExplorer}
+    controller={presetDialog.controller}
+    close={() => {
+      const trigger = presetDialog?.trigger;
+      presetDialog = undefined;
+      trigger?.focus();
+    }}
+  />
 {/if}
 {#if editing !== undefined || editingUntracked !== null}<Editor
     {library}

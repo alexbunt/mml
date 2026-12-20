@@ -185,17 +185,29 @@ test('explorer config and mutation schemas strictly validate versioned payloads'
   const migrated = explorerConfigSchema.parse(customized);
   expect(migrated.version).toBe(3);
   expect(migrated).toMatchObject({
-    membership: 'all', selectedIds: [first.id], search: 'dark', layout: 'table',
-    filter: { kind: 'group', op: 'all', children: [
-      { kind: 'predicate', fieldId: 'format', operator: 'eq', value: 'tv' },
-      { kind: 'predicate', fieldId: 'status', operator: 'eq', value: 'in-progress' },
-      { kind: 'predicate', fieldId: 'priority', operator: 'eq', value: 'urgent' },
-      { kind: 'predicate', fieldId: 'tag', operator: 'contains', value: 'sci-fi' }
-    ] },
+    membership: 'all',
+    selectedIds: [first.id],
+    search: 'dark',
+    layout: 'table',
+    filter: {
+      kind: 'group',
+      op: 'all',
+      children: [
+        { kind: 'predicate', fieldId: 'format', operator: 'eq', value: 'tv' },
+        { kind: 'predicate', fieldId: 'status', operator: 'eq', value: 'in-progress' },
+        { kind: 'predicate', fieldId: 'priority', operator: 'eq', value: 'urgent' },
+        { kind: 'predicate', fieldId: 'tag', operator: 'contains', value: 'sci-fi' }
+      ]
+    },
     sorts: [{ fieldId: 'priority', direction: 'asc', missing: 'last' }]
   });
   const copy = cloneExplorerConfig(migrated);
-  copy.filter.children.push({ kind: 'predicate', fieldId: 'title', operator: 'eq', value: 'changed' });
+  copy.filter.children.push({
+    kind: 'predicate',
+    fieldId: 'title',
+    operator: 'eq',
+    value: 'changed'
+  });
   expect(migrated.filter.children).toHaveLength(4);
 
   for (const badConfig of [
@@ -254,18 +266,28 @@ test('nested filter groups fail closed for unknown fields and operators', () => 
   firstItem.tracking.priority = 'urgent';
   secondItem.tracking.priority = 'high';
   const context = prepareExplorer({ catalog, items: [firstItem, secondItem] });
-  const predicate = (fieldId: string, operator: string, value: string) =>
-    ({ kind: 'predicate' as const, fieldId, operator, value });
+  const predicate = (fieldId: string, operator: string, value: string) => ({
+    kind: 'predicate' as const,
+    fieldId,
+    operator,
+    value
+  });
   const config = defaultExplorerConfig();
   config.filter = {
-    kind: 'group', op: 'all', children: [
-      { kind: 'group', op: 'any', children: [
-        predicate('priority', 'eq', 'urgent'), predicate('priority', 'eq', 'normal')
-      ] },
+    kind: 'group',
+    op: 'all',
+    children: [
+      {
+        kind: 'group',
+        op: 'any',
+        children: [predicate('priority', 'eq', 'urgent'), predicate('priority', 'eq', 'normal')]
+      },
       { kind: 'group', op: 'none', children: [predicate('title', 'contains', 'second')] }
     ]
   };
-  expect(queryExplorer({ context, filters: explorerConfigToFilters(config) }).items).toEqual([firstItem]);
+  expect(queryExplorer({ context, filters: explorerConfigToFilters(config) }).items).toEqual([
+    firstItem
+  ]);
   config.filter = { kind: 'group', op: 'none', children: [predicate('unknown', 'eq', 'x')] };
   expect(queryExplorer({ context, filters: explorerConfigToFilters(config) }).matches).toEqual([]);
   config.filter = { kind: 'group', op: 'none', children: [predicate('title', 'unknown', 'x')] };
@@ -280,15 +302,18 @@ test('ordered sorts and filters apply to candidates within scope', () => {
   const context = prepareExplorer({ catalog, items: [firstItem, secondItem] });
   const config = defaultExplorerConfig();
   config.membership = 'all';
-  config.filter = { kind: 'group', op: 'all', children: [
-    { kind: 'predicate', fieldId: 'format', operator: 'eq', value: 'tv' }
-  ] };
+  config.filter = {
+    kind: 'group',
+    op: 'all',
+    children: [{ kind: 'predicate', fieldId: 'format', operator: 'eq', value: 'tv' }]
+  };
   config.sorts = [
     { fieldId: 'priority', direction: 'asc', missing: 'last' },
     { fieldId: 'title', direction: 'desc', missing: 'last' }
   ];
   const result = queryExplorer({
-    context, scopeIds: new Set([first.id, second.id, show.id, movie.id]),
+    context,
+    scopeIds: new Set([first.id, second.id, show.id, movie.id]),
     filters: explorerConfigToFilters(config)
   });
   expect(result.matches).toEqual([secondItem, firstItem, { entry: show, tracking: null }]);
@@ -298,38 +323,58 @@ test('unavailable snapshot fields and sorts remain visible and fail closed', () 
   const item = trackEntry(first, 1);
   const context = prepareExplorer({ catalog, items: [item] });
   const config = defaultExplorerConfig();
-  config.filter = { kind: 'group', op: 'none', children: [
-    { kind: 'predicate', fieldId: 'private.removed', operator: 'eq', value: 'yes' }
-  ] };
+  config.filter = {
+    kind: 'group',
+    op: 'none',
+    children: [{ kind: 'predicate', fieldId: 'private.removed', operator: 'eq', value: 'yes' }]
+  };
   const id = crypto.randomUUID();
   const snapshot = explorerPresetStateSchema.parse({
-    revision: 1, defaultId: id, presets: [{ id, title: 'Saved', config }]
+    revision: 1,
+    defaultId: id,
+    presets: [{ id, title: 'Saved', config }]
   }).presets[0].config;
   expect(snapshot.filter).toEqual(config.filter);
-  expect(queryExplorer({ context, filters: explorerConfigToFilters(snapshot) }).matches).toEqual([]);
+  expect(queryExplorer({ context, filters: explorerConfigToFilters(snapshot) }).matches).toEqual(
+    []
+  );
   snapshot.filter = { kind: 'group', op: 'all', children: [] };
   snapshot.sorts = [{ fieldId: 'private.removed', direction: 'asc', missing: 'last' }];
   expect(explorerConfigSchema.parse(snapshot).sorts).toEqual(snapshot.sorts);
-  expect(queryExplorer({ context, filters: explorerConfigToFilters(snapshot) }).matches).toEqual([]);
+  expect(queryExplorer({ context, filters: explorerConfigToFilters(snapshot) }).matches).toEqual(
+    []
+  );
 });
 
 test('host field definitions filter supplied candidates without escaping scope', () => {
   const firstItem = trackEntry(first, 1);
   const secondItem = trackEntry(second, 2);
   const config = defaultExplorerConfig();
-  config.filter = { kind: 'group', op: 'all', children: [
-    { kind: 'predicate', fieldId: 'host.title-length', operator: 'gte', value: 13 }
-  ] };
-  const hostFields = [...explorerFields, {
-    id: 'host.title-length', label: 'Title length', type: 'number' as const,
-    sortable: true, operators: [{ id: 'gte', label: 'at least', valueType: 'number' as const }],
-    getValue: ({ entry }: { entry: CatalogEntry }) => entry.title.length
-  }];
+  config.filter = {
+    kind: 'group',
+    op: 'all',
+    children: [{ kind: 'predicate', fieldId: 'host.title-length', operator: 'gte', value: 13 }]
+  };
+  const hostFields = [
+    ...explorerFields,
+    {
+      id: 'host.title-length',
+      label: 'Title length',
+      type: 'number' as const,
+      sortable: true,
+      operators: [{ id: 'gte', label: 'at least', valueType: 'number' as const }],
+      getValue: ({ entry }: { entry: CatalogEntry }) => entry.title.length
+    }
+  ];
   const context = prepareExplorer({ catalog, items: [firstItem, secondItem] });
-  expect(queryExplorer({
-    context, fields: hostFields, scopeIds: new Set([first.id]),
-    filters: explorerConfigToFilters(config)
-  }).matches).toEqual([firstItem]);
+  expect(
+    queryExplorer({
+      context,
+      fields: hostFields,
+      scopeIds: new Set([first.id]),
+      filters: explorerConfigToFilters(config)
+    }).matches
+  ).toEqual([firstItem]);
   expect(queryExplorer({ context, filters: explorerConfigToFilters(config) }).matches).toEqual([]);
 });
 
@@ -346,13 +391,19 @@ test('membership and selection intersect scope without fabricating tracking', ()
   });
   expect(result.matches).toEqual([tracked, { entry: movie, tracking: null }]);
   expect(result.items).toEqual([tracked]);
-  expect(queryExplorer({ context, filters: { membership: 'untracked', status: 'backlog' } }).matches).toEqual([]);
-  expect(queryExplorer({ context, filters: { membership: 'all', selectedIds: [] } }).matches).toEqual([]);
-  expect(queryExplorer({ context, filters: { membership: 'untracked', selectedIds: [show.id] } }).matches)
-    .toEqual([{ entry: show, tracking: null }]);
+  expect(
+    queryExplorer({ context, filters: { membership: 'untracked', status: 'backlog' } }).matches
+  ).toEqual([]);
+  expect(
+    queryExplorer({ context, filters: { membership: 'all', selectedIds: [] } }).matches
+  ).toEqual([]);
+  expect(
+    queryExplorer({ context, filters: { membership: 'untracked', selectedIds: [show.id] } }).matches
+  ).toEqual([{ entry: show, tracking: null }]);
   const restricted = prepareExplorer({ catalog: [movie], items: [tracked] });
-  expect(queryExplorer({ context: restricted, filters: { membership: 'all' } }).matches)
-    .toEqual([{ entry: movie, tracking: null }]);
+  expect(queryExplorer({ context: restricted, filters: { membership: 'all' } }).matches).toEqual([
+    { entry: movie, tracking: null }
+  ]);
 });
 
 test('selection resolves aliases and preserves unavailable selections', () => {
@@ -360,30 +411,58 @@ test('selection resolves aliases and preserves unavailable selections', () => {
   const intermediate = fields(7, 'Intermediate').id;
   const missing = fields(8, 'Missing').id;
   const cycle = fields(9, 'Cycle').id;
-  const aliases = new Map([[old, intermediate], [intermediate, first.id], [cycle, cycle]]);
-  expect(resolveExplorerSelection([old, first.id, missing, missing, cycle], catalog, aliases))
-    .toEqual({ ids: new Set([first.id]), unavailableCount: 2 });
+  const aliases = new Map([
+    [old, intermediate],
+    [intermediate, first.id],
+    [cycle, cycle]
+  ]);
+  expect(
+    resolveExplorerSelection([old, first.id, missing, missing, cycle], catalog, aliases)
+  ).toEqual({ ids: new Set([first.id]), unavailableCount: 2 });
   expect(resolveExplorerSelection([], catalog).ids.size).toBe(0);
 });
 
 test('preset and stack schemas validate strict contracts', () => {
   const id = crypto.randomUUID();
   const config = defaultExplorerConfig();
-  expect(explorerPresetStateSchema.safeParse({
-    revision: 1, defaultId: id, presets: [{ id, title: 'Tracked', config }]
-  }).success).toBe(true);
-  expect(explorerPresetMutationSchema.parse({
-    kind: 'create', id, title: '  My preset  ', config, revision: 1
-  })).toEqual({ kind: 'create', id, title: 'My preset', config, revision: 1 });
-  expect(explorerPresetMutationSchema.safeParse({
-    kind: 'remove', id, revision: 1, config
-  }).success).toBe(false);
-  expect(explorerStackSchema.safeParse({
-    revision: 1, explorers: [], scope: { hiddenIds: [id], aliases: { [id]: first.id } }
-  }).success).toBe(true);
-  expect(explorerStackSchema.safeParse({
-    revision: 1, explorers: [], scope: { hiddenIds: [], aliases: {}, extra: true }
-  }).success).toBe(false);
+  expect(
+    explorerPresetStateSchema.safeParse({
+      revision: 1,
+      defaultId: id,
+      presets: [{ id, title: 'Tracked', config }]
+    }).success
+  ).toBe(true);
+  expect(
+    explorerPresetMutationSchema.parse({
+      kind: 'create',
+      id,
+      title: '  My preset  ',
+      config,
+      revision: 1
+    })
+  ).toEqual({ kind: 'create', id, title: 'My preset', config, revision: 1 });
+  expect(
+    explorerPresetMutationSchema.safeParse({
+      kind: 'remove',
+      id,
+      revision: 1,
+      config
+    }).success
+  ).toBe(false);
+  expect(
+    explorerStackSchema.safeParse({
+      revision: 1,
+      explorers: [],
+      scope: { hiddenIds: [id], aliases: { [id]: first.id } }
+    }).success
+  ).toBe(true);
+  expect(
+    explorerStackSchema.safeParse({
+      revision: 1,
+      explorers: [],
+      scope: { hiddenIds: [], aliases: {}, extra: true }
+    }).success
+  ).toBe(false);
 });
 
 test('All and Untracked exclude structural parts by default and partition top-level works cleanly', () => {
@@ -391,7 +470,11 @@ test('All and Untracked exclude structural parts by default and partition top-le
   const epWatched = trackEntry(first, 2);
   epWatched.tracking.status = 'completed';
   epWatched.tracking.deleted = true;
-  const untrackedShow: CatalogEntry = { ...fields(10, 'Catalog Show'), format: 'series', metadata: {} };
+  const untrackedShow: CatalogEntry = {
+    ...fields(10, 'Catalog Show'),
+    format: 'series',
+    metadata: {}
+  };
   const untrackedSeason: CatalogEntry = {
     ...fields(11, 'Catalog Season 1'),
     format: 'season',
@@ -415,7 +498,11 @@ test('All and Untracked exclude structural parts by default and partition top-le
   // Tracked: only the tracked series (with rolled-up episode consumption from deleted: true record).
   const trackedRes = queryExplorer({ context, filters: { membership: 'tracked' } });
   expect(trackedRes.matches.map((m) => m.entry.id)).toEqual([show.id]);
-  expect(trackedRes.rollups.get(show.id)).toMatchObject({ watched: 1, total: 2, status: 'in-progress' });
+  expect(trackedRes.rollups.get(show.id)).toMatchObject({
+    watched: 1,
+    total: 2,
+    status: 'in-progress'
+  });
 
   // Filtering Tracked by derived in-progress status matches the series!
   const inProgress = queryExplorer({

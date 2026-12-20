@@ -251,7 +251,10 @@ test('series roll-up handles partial imports, future seasons, and in-progress tr
   ).toBe('queued');
   // Untracking the parent series drops its explicit status override while preserving episode counts.
   item.tracking.status = 'completed';
-  const untrackedParent = { ...parent, tracking: { ...parent.tracking, status: 'on-hold' as const, deleted: true } };
+  const untrackedParent = {
+    ...parent,
+    tracking: { ...parent.tracking, status: 'on-hold' as const, deleted: true }
+  };
   expect(
     seriesRollup(show, [show, s, first, futureSeason], [item, untrackedParent], '2026-01-01')
   ).toMatchObject({ watched: 1, total: 2, status: 'in-progress' });

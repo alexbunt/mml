@@ -17,7 +17,7 @@
   const fields = explorerFields.filter((field) => field.operators.length);
 
   function updateChild(index: number, child: ExplorerFilterNode) {
-    onchange({ ...group, children: group.children.map((item, i) => i === index ? child : item) });
+    onchange({ ...group, children: group.children.map((item, i) => (i === index ? child : item)) });
   }
   function removeChild(index: number) {
     onchange({ ...group, children: group.children.filter((_, i) => i !== index) });
@@ -25,13 +25,24 @@
   function addRule() {
     const field = fields[0];
     const operator = field.operators[0];
-    onchange({ ...group, children: [...group.children, {
-      kind: 'predicate', fieldId: field.id, operator: operator.id,
-      value: defaultValue(field, operator.valueType)
-    }] });
+    onchange({
+      ...group,
+      children: [
+        ...group.children,
+        {
+          kind: 'predicate',
+          fieldId: field.id,
+          operator: operator.id,
+          value: defaultValue(field, operator.valueType)
+        }
+      ]
+    });
   }
   function addGroup() {
-    onchange({ ...group, children: [...group.children, { kind: 'group', op: 'all', children: [] }] });
+    onchange({
+      ...group,
+      children: [...group.children, { kind: 'group', op: 'all', children: [] }]
+    });
   }
   function defaultValue(field: (typeof explorerFields)[number], type: string) {
     if (type === 'none') return null;
@@ -49,7 +60,8 @@
       <span>Match</span>
       <select
         value={group.op}
-        onchange={(event) => onchange({ ...group, op: event.currentTarget.value as ExplorerFilterGroup['op'] })}
+        onchange={(event) =>
+          onchange({ ...group, op: event.currentTarget.value as ExplorerFilterGroup['op'] })}
       >
         <option value="all">All</option>
         <option value="any">Any</option>
@@ -91,7 +103,9 @@
             {@const field = explorerFields.find((item) => item.id === child.fieldId)}
             {@const operator = field?.operators.find((item) => item.id === child.operator)}
             {#if !field || !operator}
-              <p role="alert" class="rule-error">This filter cannot be applied: unknown {!field ? 'field' : 'operator'}.</p>
+              <p role="alert" class="rule-error">
+                This filter cannot be applied: unknown {!field ? 'field' : 'operator'}.
+              </p>
             {/if}
             <div class="rule">
               <select
@@ -101,10 +115,17 @@
                   const next = explorerFields.find((item) => item.id === event.currentTarget.value);
                   if (!next || !next.operators.length) return;
                   const op = next.operators[0];
-                  updateChild(index, { ...child, fieldId: next.id, operator: op.id, value: defaultValue(next, op.valueType) });
+                  updateChild(index, {
+                    ...child,
+                    fieldId: next.id,
+                    operator: op.id,
+                    value: defaultValue(next, op.valueType)
+                  });
                 }}
               >
-                {#if !field}<option value={child.fieldId}>Unknown field: {child.fieldId}</option>{/if}
+                {#if !field}<option value={child.fieldId}>
+                    Unknown field: {child.fieldId}
+                  </option>{/if}
                 {#each fields as item (item.id)}<option value={item.id}>{item.label}</option>{/each}
               </select>
               <select
@@ -112,11 +133,20 @@
                 value={child.operator}
                 onchange={(event) => {
                   const op = field?.operators.find((item) => item.id === event.currentTarget.value);
-                  if (field && op) updateChild(index, { ...child, operator: op.id, value: defaultValue(field, op.valueType) });
+                  if (field && op)
+                    updateChild(index, {
+                      ...child,
+                      operator: op.id,
+                      value: defaultValue(field, op.valueType)
+                    });
                 }}
               >
-                {#if !operator}<option value={child.operator}>Unknown operator: {child.operator}</option>{/if}
-                {#each field?.operators ?? [] as item (item.id)}<option value={item.id}>{item.label}</option>{/each}
+                {#if !operator}<option value={child.operator}>
+                    Unknown operator: {child.operator}
+                  </option>{/if}
+                {#each field?.operators ?? [] as item (item.id)}<option value={item.id}>
+                    {item.label}
+                  </option>{/each}
               </select>
               {#if operator?.valueType === 'number'}
                 <input
@@ -125,17 +155,25 @@
                   class="value-number"
                   value={typeof child.value === 'number' ? child.value : ''}
                   oninput={(event) => {
-                    if (event.currentTarget.value !== '') updateChild(index, { ...child, value: event.currentTarget.valueAsNumber });
+                    if (event.currentTarget.value !== '')
+                      updateChild(index, { ...child, value: event.currentTarget.valueAsNumber });
                   }}
                 />
               {:else if operator?.valueType === 'string' && field?.options}
                 <select
                   aria-label="Value"
                   value={typeof child.value === 'string' ? child.value : ''}
-                  onchange={(event) => updateChild(index, { ...child, value: event.currentTarget.value })}
+                  onchange={(event) =>
+                    updateChild(index, { ...child, value: event.currentTarget.value })}
                 >
-                  {#if !field.options.some((option) => option.value === child.value)}<option value={String(child.value)}>Unknown value: {String(child.value)}</option>{/if}
-                  {#each field.options as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
+                  {#if !field.options.some((option) => option.value === child.value)}<option
+                      value={String(child.value)}
+                    >
+                      Unknown value: {String(child.value)}
+                    </option>{/if}
+                  {#each field.options as option (option.value)}<option value={option.value}>
+                      {option.label}
+                    </option>{/each}
                 </select>
               {:else if operator?.valueType === 'string'}
                 <input
@@ -143,7 +181,8 @@
                   class="value-text"
                   placeholder="Value"
                   value={typeof child.value === 'string' ? child.value : ''}
-                  oninput={(event) => updateChild(index, { ...child, value: event.currentTarget.value })}
+                  oninput={(event) =>
+                    updateChild(index, { ...child, value: event.currentTarget.value })}
                 />
               {:else if !operator}
                 <span class="unknown-value">Value: {JSON.stringify(child.value)}</span>

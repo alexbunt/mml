@@ -193,7 +193,13 @@ test.skipIf(!integration)(
           cardSettings: {},
           tableSettings: {}
         };
-        const working = { ...saved, version: 2, membership: 'tracked', selectedIds: null, search: 'Perfect Blue' };
+        const working = {
+          ...saved,
+          version: 2,
+          membership: 'tracked',
+          selectedIds: null,
+          search: 'Perfect Blue'
+        };
         await sql`
           INSERT INTO "media_explorers" ("id", "user_id", "name", "position", "collapsed", "working", "saved", "version", "updated_at")
           VALUES (${explorerId}, ${aliceId}, 'My view', 1024, true, ${sql.json({ ...saved, search: 'Perfect Blue' })}, ${sql.json(saved)}, 2, ${updatedAt})
@@ -212,10 +218,17 @@ test.skipIf(!integration)(
 
         // Verify converted data through Drizzle against the new schema.
         const db = drizzle(sql, { schema: { ...authSchema, ...mediaSchema } });
-        expect(await db.select().from(mediaExplorers) as unknown).toEqual([{
-          id: explorerId, userId: aliceId, name: 'My view', position: 1024,
-          working, version: 2, updatedAt
-        }]);
+        expect((await db.select().from(mediaExplorers)) as unknown).toEqual([
+          {
+            id: explorerId,
+            userId: aliceId,
+            name: 'My view',
+            position: 1024,
+            working,
+            version: 2,
+            updatedAt
+          }
+        ]);
 
         const catalogRows = (await db.select(catalogEntryColumns).from(catalog)) as CatalogEntry[];
         expect(catalogRows).toHaveLength(2);

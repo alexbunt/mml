@@ -19,7 +19,8 @@ export const GET: RequestHandler = async ({ request }) => {
   const rows = await db
     .select({ entry: catalogEntryColumns, revision: catalog.revision })
     .from(catalog)
-    .where(sql`${catalog.id} not in (
+    .where(
+      sql`${catalog.id} not in (
       with recursive blocked_entries(id) as (
         select id from catalog where blocked
         union
@@ -27,7 +28,8 @@ export const GET: RequestHandler = async ({ request }) => {
         join blocked_entries parent on child.parent_id = parent.id
       )
       select id from blocked_entries
-    )`)
+    )`
+    )
     .orderBy(catalog.id);
   const hash = createHash('sha256');
   for (const row of rows) hash.update(`${row.entry.id}:${row.revision}\n`);

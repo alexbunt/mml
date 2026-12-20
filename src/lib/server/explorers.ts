@@ -53,7 +53,10 @@ export async function readExplorer(
 export async function ensureExplorers(tx: Tx, userId: string): Promise<ExplorerInstance[]> {
   await lockExplorersOwner(tx, userId);
   const config = await defaultExplorerConfigForOwner(tx, userId);
-  const [layout] = await tx.select().from(explorerLayouts).where(eq(explorerLayouts.userId, userId));
+  const [layout] = await tx
+    .select()
+    .from(explorerLayouts)
+    .where(eq(explorerLayouts.userId, userId));
   if (layout) return selectExplorers(tx, userId);
   await tx.insert(explorerLayouts).values({ userId });
   const existing = await selectExplorers(tx, userId);
