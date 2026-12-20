@@ -15,7 +15,7 @@ import {
   uuid
 } from 'drizzle-orm/pg-core';
 import type { CatalogEntry } from '../catalog';
-import type { ExplorerConfig } from '../explorer';
+import type { ExplorerConfig, ExplorerWorking } from '../explorer';
 import type { Priority, Progress, Tracking, TrackingStatus } from '../tracking';
 import { user } from './auth-schema';
 
@@ -185,7 +185,7 @@ export const mediaExplorers = pgTable(
       .references(() => user.id, { onDelete: 'cascade' }),
     name: text().notNull(),
     position: doublePrecision().notNull(),
-    working: jsonb().$type<ExplorerConfig>().notNull(),
+    working: jsonb().$type<ExplorerWorking>().notNull(),
     version: integer().notNull().default(1),
     updatedAt: text('updated_at').notNull()
   },

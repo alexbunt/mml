@@ -666,6 +666,35 @@ describe('ExplorerController', () => {
     controller.destroy();
   });
 
+  it('keeps edits when a preset reset fails or a newer edit overtakes the response', async () => {
+    const id = crypto.randomUUID();
+    const initial = makeExplorer({
+      working: { ...defaultExplorerConfig(), appliedPresetId: id, search: 'draft' }
+    });
+    const pending = Promise.withResolvers<Response>();
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockReturnValueOnce(pending.promise);
+    const controller = new ExplorerController(initial, request);
+    expect(await controller.resetFilters()).toBe(false);
+    expect(controller.resetError).toContain('Could not load presets');
+    expect(controller.working.search).toBe('draft');
+    const reset = controller.resetFilters();
+    controller.updateWorking({ search: 'newer edit' });
+    pending.resolve(
+      Response.json({
+        revision: 2,
+        defaultId: id,
+        presets: [{ id, title: 'My preset', config: defaultExplorerConfig() }]
+      })
+    );
+    expect(await reset).toBe(false);
+    expect(controller.working.search).toBe('newer edit');
+    expect(controller.working.appliedPresetId).toBe(id);
+    controller.destroy();
+  });
+
   it('coalesces overlapping working edits, ignores stale refreshes, and preserves drafts on focus refresh', async () => {
     vi.useFakeTimers();
     const firstGate = Promise.withResolvers<Response>();

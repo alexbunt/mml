@@ -89,11 +89,12 @@ describe('Dashboard.svelte', () => {
     const userId = `dash-${crypto.randomUUID()}`;
     const session = makeSession(userId);
     const byId = new Map(items.map((item) => [item.entry.id, item]));
+    const presetId = crypto.randomUUID();
     let explorer: ExplorerInstance = {
       id: crypto.randomUUID(),
       name: 'Library',
       position: 1024,
-      working: defaultExplorerConfig(),
+      working: { ...defaultExplorerConfig(), appliedPresetId: presetId },
       version: 1,
       updatedAt: '2026-12-19T00:00:00.000Z'
     };
@@ -101,6 +102,12 @@ describe('Dashboard.svelte', () => {
       const path = String(input);
       const custom = extra?.(path, init);
       if (custom) return custom;
+      if (path === '/api/explorers/presets')
+        return Response.json({
+          revision: 1,
+          defaultId: presetId,
+          presets: [{ id: presetId, title: 'Tracked', config: defaultExplorerConfig() }]
+        });
       if (path === '/api/explorers/layout')
         return Response.json({ revision: 1, explorers: [explorer] });
       if (path === '/api/explorers' && init?.method === 'PUT') {
@@ -258,9 +265,9 @@ describe('Dashboard.svelte', () => {
     expect(screen.getByText('0 movies')).toBeTruthy();
     expect(screen.getByText('No matching movies.')).toBeTruthy();
 
-    // Reset clears all filters and closes filter panel.
+    // Reset restores the applied preset, including its sort order.
     await fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
-    expect(screen.getByText('3 movies')).toBeTruthy();
+    await screen.findByText('3 movies');
     expect(screen.queryByLabelText('Filter by status')).toBeNull();
 
     // Display layout switch preserves results and ordering.
@@ -1281,8 +1288,9 @@ describe('Dashboard.svelte', () => {
       await fireEvent.click(seasonEditor.getByRole('button', { name: 'Close' }));
 
       await fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+      const restored = await screen.findByRole('button', { name: /Severance.*TV/ });
       expect(screen.queryByRole('button', { name: /Season 2/ })).toBeNull();
-      await fireEvent.click(screen.getByRole('button', { name: 'Open Severance' }));
+      await fireEvent.click(restored);
       expect(await screen.findByRole('dialog', { name: 'Edit TV series' })).toBeTruthy();
     }
   );

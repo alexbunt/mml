@@ -11,6 +11,21 @@ type PresetAction<T = ExplorerPresetMutation> = T extends ExplorerPresetMutation
 
 type Operation = { key: string; body: ExplorerPresetMutation };
 
+export async function loadExplorerPresets(request: ExplorerRequester) {
+  const response = await request('explorers/presets');
+  const data = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(data?.message || 'Could not load presets.');
+  return explorerPresetStateSchema.parse(data);
+}
+
+export function selectedPreset(state: ExplorerPresetState, id?: string) {
+  return (
+    state.presets.find((preset) => preset.id === id) ??
+    state.presets.find((preset) => preset.id === state.defaultId) ??
+    state.presets[0]
+  );
+}
+
 export class ExplorerPresets {
   state = $state.raw<ExplorerPresetState | null>(null);
   pending = $state(false);
@@ -47,11 +62,8 @@ export class ExplorerPresets {
     const read = ++this.readGeneration;
     this.loading = true;
     try {
-      const response = await this.requester('explorers/presets');
-      const data = await response.json().catch(() => null);
+      const state = await loadExplorerPresets(this.requester);
       if (generation !== this.generation || read !== this.readGeneration) return;
-      if (!response.ok) throw new Error(data?.message || 'Could not load presets.');
-      const state = explorerPresetStateSchema.parse(data);
       if (!this.state || state.revision >= this.state.revision) this.state = state;
       if (!this.failed && !this.pending) this.error = '';
     } catch (error) {

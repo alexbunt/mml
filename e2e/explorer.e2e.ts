@@ -189,7 +189,10 @@ test.describe('Media Explorer persistence and presets', () => {
       has: page.getByRole('button', { name: 'Apply Science fiction' })
     });
     await expect(row).toHaveCount(1);
-    await expect(row.getByText('Selected', { exact: true })).toBeVisible();
+    await expect(
+      dialog.getByRole('row').filter({ hasText: 'Tracked' }).filter({ hasText: 'Selected' })
+    ).toHaveCount(1);
+    await expect(row.getByText('Selected', { exact: true })).toHaveCount(0);
     await row.getByRole('button', { name: 'View Science fiction settings' }).click();
     const settings = dialog.getByRole('region', { name: 'Settings for Science fiction' });
     await expect(settings).toContainText('Tag');
@@ -201,11 +204,11 @@ test.describe('Media Explorer persistence and presets', () => {
     await expect(dialog.getByRole('table', { name: 'Saved presets' })).toBeHidden();
     await dialog.getByRole('button', { name: 'Back to presets' }).click();
     await expect(row.getByRole('button', { name: 'View Science fiction settings' })).toBeFocused();
-    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await applyPreset(dialog, 'Science fiction');
     await library.getByLabel('Search library').fill('Dune');
     await library.getByRole('button', { name: 'Switch to card view' }).click();
     dialog = await presets(library, page);
-    await expect(row.getByText('Selected', { exact: true })).toHaveCount(0);
+    await expect(row.getByText('Selected', { exact: true })).toBeVisible();
     await dialog.getByRole('button', { name: 'Close', exact: true }).click();
 
     await page.getByRole('button', { name: 'Add Explorer' }).click();
@@ -236,8 +239,12 @@ test.describe('Media Explorer persistence and presets', () => {
       await signIn(fresh, user);
       const freshCopy = fresh.getByRole('region', { name: 'Explorer', exact: true });
       await expect(freshCopy.getByLabel('Search library')).toHaveValue('Arrival');
-      await applyPreset(await presets(freshCopy, fresh), 'Science fiction');
+      await freshCopy.getByRole('button', { name: 'Filters' }).click();
+      await freshCopy.getByLabel('Filter by tag').selectOption('drama');
+      await freshCopy.getByRole('button', { name: 'Reset' }).click();
       await expect(freshCopy.getByLabel('Search library')).toHaveValue('');
+      await expect(freshCopy.getByRole('button', { name: 'Open Moonlight' })).toHaveCount(0);
+      await expect(freshCopy.getByRole('button', { name: 'Open Dune' })).toBeVisible();
       await expect(freshCopy.getByRole('table')).toBeVisible();
       await expect(
         fresh.getByRole('region', { name: 'Library', exact: true }).getByLabel('Search library')
@@ -312,9 +319,14 @@ test.describe('Media Explorer persistence and presets', () => {
     await renameTitle.fill('Cinema');
     await renameTitle.press('Enter');
     await expect(dialog.getByRole('button', { name: 'Apply Cinema' })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await copy.getByRole('button', { name: 'Filters' }).click();
+    await copy.getByRole('button', { name: 'Reset' }).click();
+    await expect(copy.getByLabel('Search library')).toHaveValue('Dune');
+    dialog = await presets(library, page);
     await dialog.getByRole('button', { name: 'Delete Cinema' }).click();
     await expect(dialog.getByRole('button', { name: 'Apply Cinema' })).toHaveCount(0);
-    await expect(copy.getByLabel('Search library')).toHaveValue('Arrival');
+    await expect(copy.getByLabel('Search library')).toHaveValue('Dune');
     await expect(search).toHaveValue('Dune');
   });
 
@@ -378,11 +390,15 @@ test.describe('Media Explorer persistence and presets', () => {
       await dialog.getByRole('button', { name: 'Delete Untracked' }).click();
       await expect(dialog.getByRole('button', { name: 'Apply Untracked' })).toHaveCount(0);
       await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+      await added.getByRole('button', { name: 'Reset' }).click();
+      await expect(added.getByLabel('Filter by tracked')).toBeHidden();
+      await added.getByRole('button', { name: 'Filters' }).click();
+      await expect(added.getByLabel('Filter by tracked')).toHaveValue('');
       await optionsFor(added).click();
       await added.getByRole('button', { name: 'Remove Explorer' }).click();
       await fresh.getByRole('button', { name: 'Add Explorer' }).click();
       await added.getByRole('button', { name: 'Filters' }).click();
-      await expect(added.getByLabel('Filter by tracked')).toHaveValue('true');
+      await expect(added.getByLabel('Filter by tracked')).toHaveValue('');
       dialog = await presets(added, fresh);
       await expect(dialog.getByRole('button', { name: 'Apply Tracked' })).toHaveCount(0);
     } finally {

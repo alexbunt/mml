@@ -3,12 +3,8 @@
   import { onMount, tick } from 'svelte';
   import type { Library } from './library.svelte';
   import type { ExplorerController } from './explorer-store.svelte';
-  import {
-    explorerConfigsEqual,
-    type ExplorerConfig,
-    type ExplorerContext,
-    type ExplorerPresetState
-  } from './explorer';
+  import type { ExplorerConfig, ExplorerContext, ExplorerPresetState } from './explorer';
+  import { selectedPreset } from './explorer-presets.svelte';
   import { presetSettings } from './explorer-preset-details';
 
   type Preset = ExplorerPresetState['presets'][number];
@@ -40,13 +36,9 @@
   let validation = $state('');
   let message = $state('');
   const rows = $derived(presets.state?.presets ?? []);
-  const selectedId = $derived.by(() => {
-    const matching = rows.filter(({ config }) => explorerConfigsEqual(config, controller.working));
-    return (
-      matching.find(({ id }) => id === controller.appliedPresetId)?.id ??
-      (matching.length === 1 ? matching[0].id : undefined)
-    );
-  });
+  const selectedId = $derived(
+    presets.state && selectedPreset(presets.state, controller.working.appliedPresetId)?.id
+  );
   const inspected = $derived.by(() => {
     const current = panel;
     return current?.kind === 'details' ? rows.find(({ id }) => id === current.id) : undefined;
@@ -113,9 +105,8 @@
     const action =
       current.kind === 'rename'
         ? { kind: 'rename' as const, id, title }
-        : { kind: 'create' as const, id, title, config: controller.working };
+        : { kind: 'create' as const, id, title, config: controller.settings };
     if (await presets.mutate(action)) {
-      if (current.kind === 'new') controller.appliedPresetId = id;
       saved(current.kind === 'new' ? 'Preset saved.' : 'Preset renamed.');
     }
   }
@@ -127,7 +118,7 @@
           kind: 'overwrite',
           preset,
           revision: presets.state.revision,
-          config: controller.working
+          config: controller.settings
         },
         trigger
       );
@@ -143,7 +134,6 @@
         current.revision
       )
     ) {
-      controller.appliedPresetId = current.preset.id;
       saved('Preset saved.');
     }
   }

@@ -60,7 +60,10 @@ A user’s private remarks about a **Catalog entry**, never shared through their
 A named view of media in a user’s dashboard. Its name is independent of any **Explorer preset** it uses.
 
 **Explorer preset**:
-A named snapshot of which media an **Explorer** shows and how it displays them, independent of the Explorer’s name and position. Applying it copies the settings without creating a link; user-created presets are private.
+A private, named configuration for which media an **Explorer** shows and how it displays them, independent of its name and position.
+
+**Applied preset**:
+The **Explorer preset** that stays selected while the user edits an **Explorer**, until another preset is applied. Reset restores its latest saved settings, or All if no presets remain.
 
 **Default Explorer preset**:
 The **Explorer preset** used to configure a newly created **Explorer**. It starts as Tracked and can be changed by the user.

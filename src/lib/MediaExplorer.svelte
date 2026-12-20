@@ -397,9 +397,10 @@
       controller.updateWorking({ layout: cards ? 'cards' : 'table' }, { immediate: true });
     else grid = cards;
   }
-  function reset() {
-    if (controller) controller.resetFilters();
-    else {
+  async function reset() {
+    if (controller) {
+      if (!(await controller.resetFilters())) return;
+    } else {
       localQuery = '';
       localFilter = defaultExplorerConfig(null).filter;
     }
@@ -569,11 +570,12 @@
             {/each}
           </select>
         {/each}
-        <button type="button" class="reset-btn" onclick={reset}>
-          <RotateCcw size={13} aria-hidden="true" />Reset
+        <button type="button" class="reset-btn" onclick={reset} disabled={controller?.resetting}>
+          <RotateCcw size={13} aria-hidden="true" />{controller?.resetting ? 'Resetting…' : 'Reset'}
         </button>
       </div>
     </div>
+    {#if controller?.resetError}<p role="alert">{controller.resetError}</p>{/if}
     <div class="filter-section divided">
       <span class="section-label" aria-hidden="true">Rules</span>
       <ExplorerFilterGroupEditor
@@ -936,7 +938,15 @@
   {#if !rows.length}
     <div>
       <p>{hasNonMovies ? 'No matching entries.' : 'No matching movies.'}</p>
-      <button class="link" onclick={reset}>Clear search and filters</button>
+      <button
+        class="link"
+        onclick={() => {
+          setQuery('');
+          updateFilter({ kind: 'group', op: 'all', children: [] });
+        }}
+      >
+        Clear search and filters
+      </button>
     </div>
   {:else if isGrid}
     <section

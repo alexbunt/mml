@@ -1,10 +1,9 @@
 import { and, asc, eq } from 'drizzle-orm';
 import {
-  cloneExplorerConfig,
   defaultExplorerConfig,
   explorerConfigSchema,
   explorerPresetStateSchema,
-  type ExplorerConfig,
+  type ExplorerWorking,
   type ExplorerPresetState
 } from '../explorer';
 import { db } from './db';
@@ -73,20 +72,24 @@ export async function readExplorerPresetState(
 export async function defaultExplorerConfigForOwner(
   tx: Tx,
   userId: string
-): Promise<ExplorerConfig> {
+): Promise<ExplorerWorking> {
   await ensureExplorerPresets(tx, userId);
   const [preferences] = await tx
     .select()
     .from(explorerPresetPreferences)
     .where(eq(explorerPresetPreferences.userId, userId));
-  if (preferences.defaultId) {
-    const [preset] = await tx
-      .select({ config: explorerPresets.config })
-      .from(explorerPresets)
-      .where(
-        and(eq(explorerPresets.userId, userId), eq(explorerPresets.id, preferences.defaultId))
-      );
-    if (preset) return cloneExplorerConfig(explorerConfigSchema.parse(preset.config));
-  }
-  return defaultExplorerConfig();
+  const [preset] = await tx
+    .select({ id: explorerPresets.id, config: explorerPresets.config })
+    .from(explorerPresets)
+    .where(
+      and(
+        eq(explorerPresets.userId, userId),
+        preferences.defaultId ? eq(explorerPresets.id, preferences.defaultId) : undefined
+      )
+    )
+    .orderBy(asc(explorerPresets.title), asc(explorerPresets.id))
+    .limit(1);
+  return preset
+    ? { ...explorerConfigSchema.parse(preset.config), appliedPresetId: preset.id }
+    : defaultExplorerConfig(null);
 }

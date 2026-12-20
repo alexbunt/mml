@@ -387,20 +387,28 @@ const legacyConfig = z.union([
   }))
 ]);
 
-export const explorerConfigSchema = z.union([
-  explorerConfigV4Schema,
-  legacyConfig.transform(({ membership, filter, ...config }): ExplorerConfig => ({
+const migratedConfig = legacyConfig.transform(
+  ({ membership, filter, ...config }): ExplorerConfig => ({
     ...config,
     version: EXPLORER_CONFIG_VERSION,
     filter: withTracking(filter, membership === 'all' ? null : membership === 'tracked')
-  }))
+  })
+);
+
+export const explorerConfigSchema = z.union([explorerConfigV4Schema, migratedConfig]);
+
+// Only working views carry the reset target. A saved preset never references another preset.
+const explorerWorkingSchema = z.union([
+  explorerConfigV4Schema.extend({ appliedPresetId: uuid.optional() }),
+  migratedConfig
 ]);
+export type ExplorerWorking = ExplorerConfig & { appliedPresetId?: string };
 
 export const explorerInstanceSchema = z.strictObject({
   id: uuid,
   name: z.string().trim().min(1).max(120),
   position: z.number().finite(),
-  working: explorerConfigSchema,
+  working: explorerWorkingSchema,
   version: z.int32().positive(),
   updatedAt: z.iso.datetime()
 });
@@ -411,7 +419,7 @@ export const explorerMutationSchema = z.discriminatedUnion('kind', [
     kind: z.literal('working'),
     id: uuid,
     version: z.int32().positive(),
-    working: explorerConfigSchema
+    working: explorerWorkingSchema
   })
 ]);
 export type ExplorerMutation = z.infer<typeof explorerMutationSchema>;
@@ -492,8 +500,8 @@ export function defaultExplorerConfig(tracked: boolean | null = true): ExplorerC
   };
 }
 
-export function cloneExplorerConfig(config: ExplorerConfig): ExplorerConfig {
-  return explorerConfigSchema.parse(config);
+export function cloneExplorerConfig(config: ExplorerWorking): ExplorerWorking {
+  return explorerWorkingSchema.parse(config);
 }
 
 function deepEqual(a: unknown, b: unknown): boolean {
