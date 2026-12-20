@@ -12,7 +12,7 @@ import {
 } from './tracking';
 import { seriesRollup } from './tv';
 
-export const EXPLORER_CONFIG_VERSION = 3 as const;
+export const EXPLORER_CONFIG_VERSION = 4 as const;
 
 // Version 2 stored fixed controls instead of field IDs.
 const explorerSortValues = ['Recent', 'Rating', 'Priority', 'Title'] as const;
@@ -262,28 +262,32 @@ const filterGroupSchema: z.ZodType<ExplorerFilterGroup> = z.strictObject({
   op: z.enum(['all', 'any', 'none']),
   children: z.array(filterNodeSchema).max(100)
 });
-const boundedFilterSchema = z
-  .unknown()
-  .refine((value) => {
-    const pending: Array<{ value: unknown; depth: number }> = [{ value, depth: 1 }];
-    let count = 0;
-    while (pending.length) {
-      const current = pending.pop()!;
-      if (++count > 100 || current.depth > 8) return false;
-      if (
-        current.value &&
-        typeof current.value === 'object' &&
-        'children' in current.value &&
-        Array.isArray(current.value.children)
-      ) {
-        if (current.value.children.length > 100) return false;
-        for (const child of current.value.children)
-          pending.push({ value: child, depth: current.depth + 1 });
+function boundedFilter(maxNodes: number, maxDepth: number) {
+  return z
+    .unknown()
+    .refine((value) => {
+      const pending: Array<{ value: unknown; depth: number }> = [{ value, depth: 1 }];
+      let count = 0;
+      while (pending.length) {
+        const current = pending.pop()!;
+        if (++count > maxNodes || current.depth > maxDepth) return false;
+        if (
+          current.value &&
+          typeof current.value === 'object' &&
+          'children' in current.value &&
+          Array.isArray(current.value.children)
+        ) {
+          if (current.value.children.length > 100) return false;
+          for (const child of current.value.children)
+            pending.push({ value: child, depth: current.depth + 1 });
+        }
       }
-    }
-    return true;
-  }, 'Filter exceeds maximum depth or size.')
-  .pipe(filterGroupSchema);
+      return true;
+    }, 'Filter exceeds maximum depth or size.')
+    .pipe(filterGroupSchema);
+}
+// A full v3 tree may gain an outer AND group and one tracking predicate.
+const boundedFilterSchema = boundedFilter(102, 9);
 const sortRuleSchema = z.strictObject({
   fieldId: z.string().min(1).max(100),
   direction: z.enum(['asc', 'desc']),
@@ -305,9 +309,8 @@ export const explorerConfigV2Schema = z.strictObject({
   tableSettings: z.strictObject({})
 });
 
-const explorerConfigV3Schema = z.strictObject({
+const explorerConfigV4Schema = z.strictObject({
   version: z.literal(EXPLORER_CONFIG_VERSION),
-  membership: z.enum(['tracked', 'all', 'untracked']),
   selectedIds: z.array(uuid).nullable(),
   search: z.string().max(200),
   filter: boundedFilterSchema,
@@ -317,7 +320,13 @@ const explorerConfigV3Schema = z.strictObject({
   tableSettings: z.strictObject({})
 });
 
-export type ExplorerConfig = z.infer<typeof explorerConfigV3Schema>;
+export type ExplorerConfig = z.infer<typeof explorerConfigV4Schema>;
+
+const explorerConfigV3Schema = explorerConfigV4Schema.extend({
+  version: z.literal(3),
+  membership: explorerConfigV2Schema.shape.membership,
+  filter: boundedFilter(100, 8)
+});
 
 function legacySort(sort: string): ExplorerSortRule {
   switch (sort) {
@@ -346,16 +355,45 @@ function legacyFilter({ format, status, priority, tag }: ExplorerFilters): Explo
   return { kind: 'group', op: 'all', children };
 }
 
-export const explorerConfigSchema = z.union([
-  explorerConfigV3Schema,
-  explorerConfigV2Schema.transform(
-    ({ format, status, priority, tag, sort, ...config }): ExplorerConfig => ({
-      ...config,
-      version: EXPLORER_CONFIG_VERSION,
-      filter: legacyFilter({ format, status, priority, tag }),
-      sorts: [legacySort(sort)]
-    })
+function withTracking(filter: ExplorerFilterGroup, tracked: boolean | null): ExplorerFilterGroup {
+  if (tracked === null) return filter;
+  const children = filter.op === 'all' ? filter.children : [filter];
+  if (
+    children.some(
+      (node) =>
+        node.kind === 'predicate' &&
+        node.fieldId === 'tracked' &&
+        node.operator === 'eq' &&
+        node.value === tracked
+    )
   )
+    return filter;
+  return {
+    kind: 'group',
+    op: 'all',
+    children: [
+      { kind: 'predicate', fieldId: 'tracked', operator: 'eq', value: tracked },
+      ...children
+    ]
+  };
+}
+
+const legacyConfig = z.union([
+  explorerConfigV3Schema,
+  explorerConfigV2Schema.transform(({ format, status, priority, tag, sort, ...config }) => ({
+    ...config,
+    filter: legacyFilter({ format, status, priority, tag }),
+    sorts: [legacySort(sort)]
+  }))
+]);
+
+export const explorerConfigSchema = z.union([
+  explorerConfigV4Schema,
+  legacyConfig.transform(({ membership, filter, ...config }): ExplorerConfig => ({
+    ...config,
+    version: EXPLORER_CONFIG_VERSION,
+    filter: withTracking(filter, membership === 'all' ? null : membership === 'tracked')
+  }))
 ]);
 
 export const explorerInstanceSchema = z.strictObject({
@@ -441,13 +479,12 @@ export const explorerPresetMutationSchema = z.discriminatedUnion('kind', [
 ]);
 export type ExplorerPresetMutation = z.infer<typeof explorerPresetMutationSchema>;
 
-export function defaultExplorerConfig(): ExplorerConfig {
+export function defaultExplorerConfig(tracked: boolean | null = true): ExplorerConfig {
   return {
     version: EXPLORER_CONFIG_VERSION,
-    membership: 'tracked',
     selectedIds: null,
     search: '',
-    filter: { kind: 'group', op: 'all', children: [] },
+    filter: withTracking({ kind: 'group', op: 'all', children: [] }, tracked),
     sorts: [legacySort('Recent')],
     layout: 'cards',
     cardSettings: {},
@@ -481,7 +518,6 @@ export function explorerConfigsEqual(a: ExplorerConfig, b: ExplorerConfig): bool
 export function explorerConfigToFilters(config: ExplorerConfig): ExplorerFilters {
   return {
     term: config.search,
-    membership: config.membership,
     selectedIds: config.selectedIds,
     filter: config.filter,
     sorts: config.sorts
@@ -490,7 +526,6 @@ export function explorerConfigToFilters(config: ExplorerConfig): ExplorerFilters
 
 export type ExplorerFilters = {
   term?: string;
-  membership?: 'tracked' | 'all' | 'untracked';
   selectedIds?: readonly string[] | null;
   status?: string;
   priority?: string;
@@ -637,22 +672,13 @@ export function queryExplorer(
   const { catalog, active, aliases, groups, rollups, childRollupStatus, trackedRootIds } = context;
   const fields = options.fields ?? context.fields;
   const term = (filters.term ?? '').trim().toLowerCase();
-  const membership = filters.membership ?? 'tracked';
   const selection =
     filters.selectedIds == null
       ? null
       : resolveExplorerSelection(filters.selectedIds, catalog, aliases).ids;
   const explicitEntries = selection !== null || scopeIds !== undefined;
   const tracked = new Map(active.map((item) => [item.entry.id, item]));
-  const untrackedCatalog = catalog
-    .filter((entry) =>
-      explicitEntries ? !tracked.has(entry.id) : !isPart(entry) && !trackedRootIds.has(entry.id)
-    )
-    .map((entry) => ({ entry, tracking: null }));
-  const candidates: Array<{ entry: CatalogEntry; tracking: Tracking | null }> =
-    membership === 'tracked'
-      ? [...active]
-      : [...(membership === 'all' ? active : []), ...untrackedCatalog];
+  type Candidate = { entry: CatalogEntry; tracking: Tracking | null };
   const fieldMap = new Map(fields.map((field) => [field.id, field]));
   const validNode = (node: ExplorerFilterNode): boolean => {
     if (node.kind === 'group') return node.children.every(validNode);
@@ -675,7 +701,6 @@ export function queryExplorer(
     sorts.every(
       (sort) => sortRuleSchema.safeParse(sort).success && fieldMap.get(sort.fieldId)?.sortable
     );
-  type Candidate = (typeof candidates)[number];
   const fieldContext = ({ entry, tracking }: Candidate): ExplorerFieldContext => ({
     entry,
     tracking,
@@ -704,14 +729,26 @@ export function queryExplorer(
     }
     return compare(actual, node.operator, value as Scalar);
   };
-  const matches = candidates.filter(
-    (candidate) =>
-      valid &&
-      (!scopeIds || scopeIds.has(candidate.entry.id)) &&
-      (!selection || selection.has(candidate.entry.id)) &&
-      (!term || candidate.entry.title.toLowerCase().includes(term)) &&
-      matchesNode(filter, candidate)
-  );
+  const matches: Candidate[] = [];
+  function consider(entry: CatalogEntry, item?: LibraryEntry) {
+    if (
+      (scopeIds && !scopeIds.has(entry.id)) ||
+      (selection && !selection.has(entry.id)) ||
+      (term && !entry.title.toLowerCase().includes(term))
+    )
+      return;
+    const candidate = item ?? { entry, tracking: null };
+    if (matchesNode(filter, candidate)) matches.push(candidate);
+  }
+  if (valid) {
+    for (const item of active) consider(item.entry, item);
+    for (const entry of catalog) {
+      if (
+        explicitEntries ? !tracked.has(entry.id) : !isPart(entry) && !trackedRootIds.has(entry.id)
+      )
+        consider(entry);
+    }
+  }
   if (valid && sorts.length) {
     const rules = sorts.map((sort) => {
       const field = fieldMap.get(sort.fieldId)!;
@@ -739,7 +776,6 @@ export function queryExplorer(
   const unchanged =
     valid &&
     (fields === context.fields || fields === explorerFields) &&
-    membership === 'tracked' &&
     !scopeIds &&
     !selection &&
     !term &&

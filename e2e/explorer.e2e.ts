@@ -48,8 +48,11 @@ test('copies generic filters and ordered sorts into independent preset views', a
   const library = page.getByRole('region', { name: 'Library', exact: true });
   await library.getByRole('button', { name: 'Filters' }).click();
   await library.getByRole('button', { name: 'Add rule' }).first().click();
-  await library.getByRole('combobox', { name: 'Field', exact: true }).selectOption('status');
-  await library.getByRole('combobox', { name: 'Value', exact: true }).selectOption('completed');
+  await library.getByRole('combobox', { name: 'Field', exact: true }).last().selectOption('status');
+  await library
+    .getByRole('combobox', { name: 'Value', exact: true })
+    .last()
+    .selectOption('completed');
   await library.getByRole('combobox', { name: 'Sort field' }).first().selectOption('rating');
   await library.getByRole('combobox', { name: 'Direction' }).first().selectOption('desc');
   await library.getByRole('button', { name: 'Add sort' }).click();
@@ -177,7 +180,7 @@ test.describe('Media Explorer persistence and presets', () => {
     const library = page.getByRole('region', { name: 'Library', exact: true });
     await library.getByRole('button', { name: 'Filters' }).click();
     await library.getByLabel('Filter by tag').selectOption('sci-fi');
-    await library.getByLabel('Sort by').selectOption('Title');
+    await library.getByLabel('Sort field').selectOption('title');
     await library.getByRole('button', { name: 'Switch to list view' }).click();
     await expect.poll(() => titles(page)).toEqual(['Arrival', 'Dune']);
     let dialog = await presets(library, page);
@@ -210,7 +213,9 @@ test.describe('Media Explorer persistence and presets', () => {
     await applyPreset(await presets(copy, page), 'Science fiction');
     await expect(copy.getByLabel('Search library')).toHaveValue('');
     await expect(copy.getByRole('table')).toBeVisible();
-    await expect(copy.getByLabel('Sort by')).toHaveValue('Title');
+    await copy.getByRole('button', { name: 'Filters' }).click();
+    await expect(copy.getByLabel('Sort field')).toHaveValue('title');
+    await expect(copy.getByLabel('Filter by tracked')).toHaveValue('true');
     await expect(library.getByLabel('Search library')).toHaveValue('Dune');
     const copySave = page.waitForResponse(
       (res) =>
@@ -335,7 +340,8 @@ test.describe('Media Explorer persistence and presets', () => {
     await dialog.getByRole('button', { name: 'Set All as default' }).click();
     await expect(dialog.getByText('Default preset updated.')).toBeVisible();
     await dialog.getByRole('button', { name: 'Close', exact: true }).click();
-    await expect(library.getByLabel('Tracking')).toHaveValue('tracked');
+    await library.getByRole('button', { name: 'Filters' }).click();
+    await expect(library.getByLabel('Filter by tracked')).toHaveValue('true');
 
     const freshContext = await browser.newContext();
     try {
@@ -343,10 +349,16 @@ test.describe('Media Explorer persistence and presets', () => {
       await signIn(fresh, user);
       await fresh.getByRole('button', { name: 'Add Explorer' }).click();
       const added = fresh.getByRole('region', { name: 'Explorer', exact: true });
-      await expect(added.getByLabel('Tracking')).toHaveValue('all');
-      await expect(
-        fresh.getByRole('region', { name: 'Library', exact: true }).getByLabel('Tracking')
-      ).toHaveValue('tracked');
+      await added.getByRole('button', { name: 'Filters' }).click();
+      await expect(added.getByLabel('Filter by tracked')).toHaveValue('');
+      const original = fresh.getByRole('region', { name: 'Library', exact: true });
+      await original.getByRole('button', { name: 'Filters' }).click();
+      await expect(original.getByLabel('Filter by tracked')).toHaveValue('true');
+      await applyPreset(await presets(added, fresh), 'Untracked');
+      await expect(added.getByLabel('Filter by tracked')).toHaveValue('false');
+      await expect(added.getByRole('combobox', { name: 'Field', exact: true })).toHaveValue(
+        'tracked'
+      );
 
       dialog = await presets(added, fresh);
       await dialog.getByRole('button', { name: 'Delete All' }).click();
@@ -355,7 +367,8 @@ test.describe('Media Explorer persistence and presets', () => {
       await optionsFor(added).click();
       await added.getByRole('button', { name: 'Remove Explorer' }).click();
       await fresh.getByRole('button', { name: 'Add Explorer' }).click();
-      await expect(added.getByLabel('Tracking')).toHaveValue('tracked');
+      await added.getByRole('button', { name: 'Filters' }).click();
+      await expect(added.getByLabel('Filter by tracked')).toHaveValue('true');
 
       dialog = await presets(added, fresh);
       await dialog.getByRole('button', { name: 'Delete Tracked' }).click();
@@ -368,7 +381,8 @@ test.describe('Media Explorer persistence and presets', () => {
       await optionsFor(added).click();
       await added.getByRole('button', { name: 'Remove Explorer' }).click();
       await fresh.getByRole('button', { name: 'Add Explorer' }).click();
-      await expect(added.getByLabel('Tracking')).toHaveValue('tracked');
+      await added.getByRole('button', { name: 'Filters' }).click();
+      await expect(added.getByLabel('Filter by tracked')).toHaveValue('true');
       dialog = await presets(added, fresh);
       await expect(dialog.getByRole('button', { name: 'Apply Tracked' })).toHaveCount(0);
     } finally {
@@ -393,7 +407,8 @@ test.describe('Media Explorer persistence and presets', () => {
     await addManualMovie(page, { title: similar, status: 'completed', priority: 'low' });
     await addManualMovie(page, { title: untracked }, false);
     const library = page.getByRole('region', { name: 'Library', exact: true });
-    await library.getByLabel('Tracking').selectOption('all');
+    await library.getByRole('button', { name: 'Filters' }).click();
+    await library.getByLabel('Filter by tracked').selectOption('');
     await library.getByLabel('Search library').fill(prefix);
     await library.getByRole('button', { name: 'Select Catalog entries' }).focus();
     await page.keyboard.press('Enter');
@@ -403,16 +418,15 @@ test.describe('Media Explorer persistence and presets', () => {
     await picker.getByRole('checkbox', { name: `${untracked} · movie` }).check();
     await picker.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(library.getByLabel('Search library')).toHaveValue(prefix);
-    await library.getByLabel('Sort by').selectOption('Rating');
+    await library.getByLabel('Sort field').selectOption('rating');
     await expect.poll(() => titles(page)).toEqual([tracked, untracked]);
-    await library.getByLabel('Sort by').selectOption('Priority');
+    await library.getByLabel('Sort field').selectOption('priority');
     await expect.poll(() => titles(page)).toEqual([tracked, untracked]);
-    await library.getByLabel('Tracking').selectOption('untracked');
+    await library.getByLabel('Filter by tracked').selectOption('false');
     await expect.poll(() => titles(page)).toEqual([untracked]);
-    await library.getByRole('button', { name: 'Filters' }).click();
     await library.getByLabel('Filter by status').selectOption('backlog');
     await expect.poll(() => titles(page)).toEqual([]);
-    await library.getByLabel('Tracking').selectOption('all');
+    await library.getByLabel('Filter by tracked').selectOption('');
     await expect.poll(() => titles(page)).toEqual([tracked]);
     await library.getByLabel('Filter by status').selectOption('');
     const dialog = await presets(library, page);
@@ -426,7 +440,7 @@ test.describe('Media Explorer persistence and presets', () => {
     await library.getByRole('button', { name: 'Select Catalog entries' }).click();
     await picker.getByRole('button', { name: 'Clear selection' }).click();
     await picker.getByRole('button', { name: 'Close', exact: true }).click();
-    await library.getByLabel('Sort by').selectOption('Title');
+    await library.getByLabel('Sort field').selectOption('title');
     await expect.poll(() => titles(page)).toEqual([tracked, untracked, similar]);
     await applyPreset(await presets(library, page), 'Selected Dune');
     await expect.poll(() => titles(page)).toEqual([tracked, untracked]);
@@ -460,7 +474,8 @@ test.describe('Media Explorer persistence and presets', () => {
     const sql = process.env.DATABASE_URL ? postgres(process.env.DATABASE_URL) : postgres();
     try {
       const library = page.getByRole('region', { name: 'Library', exact: true });
-      await library.getByLabel('Tracking').selectOption('all');
+      await library.getByRole('button', { name: 'Filters' }).click();
+      await library.getByLabel('Filter by tracked').selectOption('');
       await library.getByLabel('Search library').fill(prefix);
       await library.getByRole('button', { name: 'Select Catalog entries' }).click();
       const picker = page.getByRole('dialog', { name: 'Select Catalog entries' });

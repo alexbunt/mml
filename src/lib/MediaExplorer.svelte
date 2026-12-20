@@ -73,7 +73,7 @@
     completeSeries: (series: SeriesEntry) => void;
   } = $props();
   let localQuery = $state('');
-  let localFilter = $state.raw(defaultExplorerConfig().filter);
+  let localFilter = $state.raw(defaultExplorerConfig(null).filter);
   let filters = $state(false);
   let viewport: HTMLDivElement;
   let viewportWidth = $state(0);
@@ -95,18 +95,13 @@
         node.operator === field.operators[0].id
     );
   }
-  function quickSort(field: ExplorerField): ExplorerSortRule {
+  function defaultSort(field: ExplorerField): ExplorerSortRule {
     return {
       fieldId: field.id,
       direction: field.type === 'string' ? 'asc' : 'desc',
       missing: 'last'
     };
   }
-  const currentSort = $derived.by(() => {
-    if (activeSorts.length !== 1 || activeSorts[0].missing !== 'last') return '';
-    const field = sortableFields.find((item) => item.id === activeSorts[0].fieldId);
-    return field && quickSort(field).direction === activeSorts[0].direction ? field.label : '';
-  });
   const isGrid = $derived(controller ? controller.working.layout === 'cards' : grid);
   const viewAction = $derived(isGrid ? 'Switch to list view' : 'Switch to card view');
   const rollups = $derived(context.rollups);
@@ -114,12 +109,6 @@
     favourites ? context.active.filter((item) => item.tracking.favourite) : context.active
   );
   const scopeIds = $derived(favourites ? new Set(source.map((item) => item.entry.id)) : undefined);
-  const hasNonMovies = $derived(
-    (controller && controller.working.membership !== 'tracked'
-      ? context.catalog
-      : source.map((item) => item.entry)
-    ).some((entry) => entry.format !== 'movie')
-  );
   const trackedIds = $derived(new Set(context.active.map((item) => item.entry.id)));
   function itemStatus(item: LibraryEntry) {
     return trackedIds.has(item.entry.id) ? displayStatus(item) : 'Untracked';
@@ -128,16 +117,12 @@
   const groupingFilters = $derived(
     activeFilter.op === 'all'
       ? activeFilter.children.filter(
-          (node) => node.kind !== 'predicate' || node.fieldId !== 'format'
+          (node) =>
+            node.kind !== 'predicate' || (node.fieldId !== 'format' && node.fieldId !== 'tracked')
         )
       : [activeFilter]
   );
   const filtering = $derived(!!(term || groupingFilters.length));
-  function hasTrackedRule(group: ExplorerFilterGroup): boolean {
-    return group.children.some((node) =>
-      node.kind === 'group' ? hasTrackedRule(node) : node.fieldId === 'tracked'
-    );
-  }
   const onlyRollupStatus = $derived(
     !term &&
       groupingFilters.length === 1 &&
@@ -154,11 +139,13 @@
         term,
         filter: activeFilter,
         sorts: activeSorts,
-        membership: controller?.working.membership ?? 'tracked',
         selectedIds: controller?.working.selectedIds ?? null
       },
       library: !favourites
     })
+  );
+  const hasNonMovies = $derived(
+    (result.matches.length ? result.matches : source).some(({ entry }) => entry.format !== 'movie')
   );
   const filtered = $derived(
     result.matches.map(({ entry, tracking }) => (tracking ? { entry, tracking } : draftFor(entry)))
@@ -414,7 +401,7 @@
     if (controller) controller.resetFilters();
     else {
       localQuery = '';
-      localFilter = defaultExplorerConfig().filter;
+      localFilter = defaultExplorerConfig(null).filter;
     }
     filters = false;
   }
@@ -537,22 +524,6 @@
       ></span>{/if}
   </button>
   {#if controller}
-    <label class="toolbar-select">
-      <span>Tracking</span>
-      <select
-        aria-label="Tracking"
-        value={controller.working.membership}
-        onchange={(event) =>
-          controller.updateWorking(
-            { membership: event.currentTarget.value as 'tracked' | 'all' | 'untracked' },
-            { immediate: true }
-          )}
-      >
-        <option value="tracked">Tracked</option>
-        <option value="all">All</option>
-        <option value="untracked">Untracked</option>
-      </select>
-    </label>
     <ExplorerCatalogPicker
       {context}
       selectedIds={controller.working.selectedIds}
@@ -560,19 +531,6 @@
       onchange={(selectedIds) => controller.updateWorking({ selectedIds }, { immediate: true })}
     />
   {/if}
-  <select
-    aria-label="Sort by"
-    value={currentSort}
-    onchange={(e) => {
-      const field = sortableFields.find((item) => item.label === e.currentTarget.value);
-      if (field) updateSorts([quickSort(field)]);
-    }}
-  >
-    {#if !currentSort}<option value="" disabled>Custom sort</option>{/if}
-    {#each sortableFields as field (field.id)}<option value={field.label}>
-        {field.label}
-      </option>{/each}
-  </select>
   <button
     type="button"
     class="secondary"
@@ -624,12 +582,6 @@
         onchange={updateFilter}
       />
     </div>
-    {#if controller && controller.working.membership !== 'all' && hasTrackedRule(activeFilter)}
-      <p class="empty-hint">
-        Tracking limits these rules to {controller.working.membership} entries. Choose All to include
-        both tracked and untracked entries.
-      </p>
-    {/if}
     <fieldset class="sort-fieldset divided">
       <legend class="sr-only">Sort order</legend>
       <div class="filter-section">
@@ -645,12 +597,17 @@
                 <select
                   aria-label="Sort field"
                   value={rule.fieldId}
-                  onchange={(event) =>
-                    updateSorts(
-                      activeSorts.map((item, i) =>
-                        i === index ? { ...item, fieldId: event.currentTarget.value } : item
-                      )
-                    )}
+                  onchange={(event) => {
+                    const next = sortableFields.find(
+                      (item) => item.id === event.currentTarget.value
+                    );
+                    if (next)
+                      updateSorts(
+                        activeSorts.map((item, i) =>
+                          i === index ? { ...defaultSort(next), missing: item.missing } : item
+                        )
+                      );
+                  }}
                 >
                   {#if !field}<option value={rule.fieldId}>
                       Unknown field: {rule.fieldId}
@@ -725,7 +682,7 @@
                     type="button"
                     class="chip-btn push-end"
                     disabled={activeSorts.length >= 20}
-                    onclick={() => updateSorts([...activeSorts, quickSort(sortableFields[0])])}
+                    onclick={() => updateSorts([...activeSorts, defaultSort(sortableFields[0])])}
                   >
                     <Plus size={14} aria-hidden="true" />Add sort
                   </button>
@@ -738,7 +695,7 @@
               <button
                 type="button"
                 class="chip-btn push-end"
-                onclick={() => updateSorts([...activeSorts, quickSort(sortableFields[0])])}
+                onclick={() => updateSorts([...activeSorts, defaultSort(sortableFields[0])])}
               >
                 <Plus size={14} aria-hidden="true" />Add sort
               </button>
@@ -1088,43 +1045,6 @@
     flex-wrap: wrap;
     gap: 10px;
     margin-bottom: 16px;
-  }
-  .toolbar select {
-    max-width: 100%;
-    width: auto;
-    min-height: 40px;
-    padding: 8px 12px;
-  }
-  .toolbar > select {
-    field-sizing: content;
-    min-width: 110px;
-  }
-  .toolbar-select {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    min-height: 40px;
-    padding: 0 4px 0 12px;
-    border-radius: 9px;
-    background: var(--base);
-    border: 1px solid #45475a;
-    color: var(--muted);
-    font-size: 12.5px;
-    font-weight: 500;
-  }
-  .toolbar-select:focus-within {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px #b4befe16;
-  }
-  .toolbar-select select {
-    border: 0;
-    background: transparent;
-    padding: 8px 8px 8px 2px;
-    min-height: 38px;
-    box-shadow: none;
-  }
-  .toolbar-select select:focus {
-    box-shadow: none;
   }
   .search {
     position: relative;

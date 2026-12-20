@@ -34,14 +34,14 @@ export async function ensureExplorerPresets(tx: Tx, userId: string): Promise<voi
       userId,
       title: 'All',
       titleKey: 'all',
-      config: { ...config, membership: 'all' }
+      config: defaultExplorerConfig(null)
     },
     {
       id: crypto.randomUUID(),
       userId,
       title: 'Untracked',
       titleKey: 'untracked',
-      config: { ...config, membership: 'untracked' }
+      config: defaultExplorerConfig(false)
     }
   ]);
 }

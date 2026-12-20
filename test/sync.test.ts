@@ -3221,8 +3221,7 @@ test.skipIf(!integration)(
 
       const id = crypto.randomUUID();
       const config = {
-        ...defaultExplorerConfig(),
-        membership: 'all' as const,
+        ...defaultExplorerConfig(null),
         selectedIds: [crypto.randomUUID()],
         search: 'Dune',
         layout: 'table' as const

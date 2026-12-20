@@ -19,7 +19,7 @@ test('empty and small results remain usable across display changes and reset', a
   await page.getByLabel('Search library').fill('Display');
   await page.getByRole('button', { name: 'Filters' }).click();
   await page.getByLabel('Filter by status').selectOption('completed');
-  await page.getByLabel('Sort by').selectOption('Title');
+  await page.getByLabel('Sort field').selectOption('title');
   await expect
     .poll(() => page.locator('section.cards h3').allTextContents())
     .toEqual(['Display Alpha', 'Display Beta']);
@@ -27,7 +27,7 @@ test('empty and small results remain usable across display changes and reset', a
   await toList.click();
   await expect(page.getByLabel('Search library')).toHaveValue('Display');
   await expect(page.getByLabel('Filter by status')).toHaveValue('completed');
-  await expect(page.getByLabel('Sort by')).toHaveValue('Title');
+  await expect(page.getByLabel('Sort field')).toHaveValue('title');
   await expect
     .poll(async () =>
       (await page.locator('table tbody tr td:first-child').allTextContents()).map((title) =>
@@ -54,7 +54,7 @@ test('empty and small results remain usable across display changes and reset', a
   await expect(toList).toBeVisible();
   await expect(page.getByLabel('Search library')).toHaveValue('Display');
   await expect(page.getByLabel('Filter by status')).toHaveValue('completed');
-  await expect(page.getByLabel('Sort by')).toHaveValue('Title');
+  await expect(page.getByLabel('Sort field')).toHaveValue('title');
   await expect
     .poll(() => page.locator('section.cards h3').allTextContents())
     .toEqual(['Display Alpha', 'Display Beta']);
@@ -68,16 +68,19 @@ test('uses favourite, tracked and runtime across rules, sorts and table columns'
   await addManualMovie(page, { title: 'Field Beta', runtime: 110 });
   await addManualMovie(page, { title: 'Field Gamma', runtime: 100 }, false);
   await page.getByLabel('Search library').fill('Field ');
-  await page.getByLabel('Tracking').selectOption('all');
   await page.getByRole('button', { name: 'Filters' }).click();
+  await expect(page.getByLabel('Filter by tracked')).toHaveValue('true');
+  await page.getByRole('button', { name: 'Remove rule' }).click();
+  await expect(page.getByLabel('Filter by tracked')).toHaveValue('');
   const titles = page.locator('section.cards h3');
+  await expect(titles).toHaveCount(3);
   await page.getByLabel('Filter by favourite').selectOption('true');
   await expect(titles).toHaveText(['Field Alpha']);
   const field = page.getByRole('combobox', { name: 'Field', exact: true });
   await field.selectOption('tracked');
   await expect(titles).toHaveText(['Field Gamma']);
   await page.getByLabel('Filter by tracked').selectOption('true');
-  await page.getByLabel('Sort by').selectOption({ label: 'Metadata runtime' });
+  await page.getByLabel('Sort field').selectOption('catalog.metadata.runtime');
   await expect(titles).toHaveText(['Field Beta', 'Field Alpha']);
   await field.selectOption('catalog.metadata.runtime');
   await page.getByLabel('Operator').selectOption('gte');
@@ -123,7 +126,9 @@ test('first and last results remain reachable by keyboard after resizing and swi
     await expect(response).toBeOK();
   }
   await page.reload();
-  await page.getByLabel('Sort by').selectOption('Title');
+  await page.getByRole('button', { name: 'Filters' }).click();
+  await page.getByLabel('Sort field').selectOption('title');
+  await page.getByRole('button', { name: 'Filters' }).click();
   const results = page.getByRole('region', { name: 'Results' });
   const first = results.getByText('Scroll Movie 00', { exact: true }).first();
   const last = results.getByText('Scroll Movie 35', { exact: true }).first();

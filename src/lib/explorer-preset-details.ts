@@ -37,11 +37,6 @@ export function presetSettings(
 
   return [
     { key: 'search', label: 'Search', value: config.search || 'No search' },
-    {
-      key: 'membership',
-      label: 'Tracking',
-      value: { tracked: 'Tracked', all: 'All', untracked: 'Untracked' }[config.membership]
-    },
     { key: 'selectedIds', label: 'Catalog entries', value: entries },
     { key: 'filter', label: 'Filters', value: describeFilter(config.filter, context.fields) },
     {

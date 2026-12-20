@@ -2,6 +2,8 @@ import { expect, test } from 'bun:test';
 import type { CatalogEntry } from '../src/lib/catalog';
 import {
   defaultExplorerConfig,
+  type ExplorerConfig,
+  type ExplorerFilterNode,
   explorerConfigSchema,
   explorerConfigToFilters,
   explorerFields,
@@ -183,9 +185,9 @@ test('explorer config and mutation schemas strictly validate versioned payloads'
     tableSettings: {}
   };
   const migrated = explorerConfigSchema.parse(customized);
-  expect(migrated.version).toBe(3);
+  expect(migrated).not.toHaveProperty('membership');
   expect(migrated).toMatchObject({
-    membership: 'all',
+    version: 4,
     selectedIds: [first.id],
     search: 'dark',
     layout: 'table',
@@ -260,6 +262,65 @@ test('explorer config and mutation schemas strictly validate versioned payloads'
   ).toBe(false);
 });
 
+test('legacy tracking scope stays outside any and none groups and can be removed', () => {
+  const context = prepareExplorer({ catalog: [show, movie], items: [trackEntry(movie, 1)] });
+  const matches = (config: ExplorerConfig) =>
+    queryExplorer({ context, filters: explorerConfigToFilters(config) }).matches.map(
+      ({ entry }) => entry.id
+    );
+  for (const op of ['any', 'none'] as const) {
+    const filter = {
+      kind: 'group',
+      op,
+      children: [
+        {
+          kind: 'predicate',
+          fieldId: 'title',
+          operator: 'contains',
+          value: op === 'any' ? 'o' : 'absent'
+        }
+      ]
+    };
+    for (const [membership, expected] of [
+      ['tracked', [movie.id]],
+      ['untracked', [show.id]],
+      ['all', [movie.id, show.id]]
+    ] as const) {
+      const migrated = explorerConfigSchema.parse({
+        ...defaultExplorerConfig(),
+        version: 3,
+        membership,
+        filter
+      });
+      expect(matches(cloneExplorerConfig(migrated))).toEqual([...expected]);
+      if (membership !== 'all') {
+        migrated.filter.children.shift();
+        expect(matches(migrated)).toEqual([movie.id, show.id]);
+      }
+    }
+  }
+});
+
+test('maximal v3 filters still round-trip with an added tracking rule', () => {
+  const rule = { kind: 'predicate', fieldId: 'tracked', operator: 'eq', value: true } as const;
+  let tree: ExplorerFilterNode = rule;
+  for (let depth = 0; depth < 6; depth++) tree = { kind: 'group', op: 'all', children: [tree] };
+  const legacy = {
+    ...defaultExplorerConfig(),
+    version: 3,
+    membership: 'tracked',
+    filter: {
+      kind: 'group',
+      op: 'any',
+      children: [tree, ...Array<ExplorerFilterNode>(92).fill(rule)]
+    } satisfies ExplorerConfig['filter']
+  };
+  const migrated = explorerConfigSchema.parse(legacy);
+  expect(cloneExplorerConfig(migrated).filter.children).toEqual([rule, legacy.filter]);
+  legacy.filter.children.push(rule);
+  expect(explorerConfigSchema.safeParse(legacy).success).toBe(false);
+});
+
 test('nested filter groups fail closed for unknown fields and operators', () => {
   const firstItem = trackEntry(first, 1);
   const secondItem = trackEntry(second, 2);
@@ -301,7 +362,6 @@ test('ordered sorts and filters apply to candidates within scope', () => {
   secondItem.tracking.priority = 'high';
   const context = prepareExplorer({ catalog, items: [firstItem, secondItem] });
   const config = defaultExplorerConfig();
-  config.membership = 'all';
   config.filter = {
     kind: 'group',
     op: 'all',
@@ -354,8 +414,7 @@ test('rules distinguish favourites, non-favourites and absent tracking after a s
   deleted.tracking.deleted = true;
   deleted.tracking.favourite = true;
   const context = prepareExplorer({ catalog, items: [ordinary, deleted, favourite] });
-  const config = defaultExplorerConfig();
-  config.membership = 'all';
+  const config = defaultExplorerConfig(null);
   config.sorts = [
     { fieldId: 'tracked', direction: 'desc', missing: 'last' },
     { fieldId: 'favourite', direction: 'desc', missing: 'last' }
@@ -384,8 +443,7 @@ test('discovers later nested fields, preserving numeric array comparisons and mi
   });
   const entries = [movie, extra(first, [10, 2]), extra(second, [2, 12])];
   const context = prepareExplorer({ catalog: entries, items: [] });
-  const config = defaultExplorerConfig();
-  config.membership = 'untracked';
+  const config = defaultExplorerConfig(false);
   config.selectedIds = entries.map((entry) => entry.id);
   const fieldId = 'catalog.reviews.score';
   config.sorts = [{ fieldId, direction: 'asc', missing: 'last' }];
@@ -443,21 +501,29 @@ test('membership and selection intersect scope without fabricating tracking', ()
   const result = queryExplorer({
     context,
     scopeIds: new Set([first.id, movie.id]),
-    filters: { membership: 'all', selectedIds: [first.id, movie.id, second.id], sort: 'Rating' }
+    filters: { selectedIds: [first.id, movie.id, second.id], sort: 'Rating' }
   });
   expect(result.matches).toEqual([tracked, { entry: movie, tracking: null }]);
   expect(result.items).toEqual([tracked]);
+  const untracked = defaultExplorerConfig(false);
+  untracked.filter.children.push({
+    kind: 'predicate',
+    fieldId: 'status',
+    operator: 'eq',
+    value: 'backlog'
+  });
+  expect(queryExplorer({ context, filters: explorerConfigToFilters(untracked) }).matches).toEqual(
+    []
+  );
+  expect(queryExplorer({ context, filters: { selectedIds: [] } }).matches).toEqual([]);
   expect(
-    queryExplorer({ context, filters: { membership: 'untracked', status: 'backlog' } }).matches
-  ).toEqual([]);
-  expect(
-    queryExplorer({ context, filters: { membership: 'all', selectedIds: [] } }).matches
-  ).toEqual([]);
-  expect(
-    queryExplorer({ context, filters: { membership: 'untracked', selectedIds: [show.id] } }).matches
+    queryExplorer({
+      context,
+      filters: { filter: defaultExplorerConfig(false).filter, selectedIds: [show.id] }
+    }).matches
   ).toEqual([{ entry: show, tracking: null }]);
   const restricted = prepareExplorer({ catalog: [movie], items: [tracked] });
-  expect(queryExplorer({ context: restricted, filters: { membership: 'all' } }).matches).toEqual([
+  expect(queryExplorer({ context: restricted }).matches).toEqual([
     { entry: movie, tracking: null }
   ]);
 });
@@ -552,7 +618,10 @@ test('All and Untracked exclude structural parts by default and partition top-le
   });
 
   // Tracked: only the tracked series (with rolled-up episode consumption from deleted: true record).
-  const trackedRes = queryExplorer({ context, filters: { membership: 'tracked' } });
+  const trackedRes = queryExplorer({
+    context,
+    filters: explorerConfigToFilters(defaultExplorerConfig())
+  });
   expect(trackedRes.matches.map((m) => m.entry.id)).toEqual([show.id]);
   expect(trackedRes.rollups.get(show.id)).toMatchObject({
     watched: 1,
@@ -561,26 +630,39 @@ test('All and Untracked exclude structural parts by default and partition top-le
   });
 
   // Filtering Tracked by derived in-progress status matches the series!
-  const inProgress = queryExplorer({
-    context,
-    filters: { membership: 'tracked', status: 'in-progress' }
+  const config = defaultExplorerConfig();
+  config.filter.children.push({
+    kind: 'predicate',
+    fieldId: 'status',
+    operator: 'eq',
+    value: 'in-progress'
   });
+  const inProgress = queryExplorer({ context, filters: explorerConfigToFilters(config) });
   expect(inProgress.matches.map((m) => m.entry.id)).toEqual([show.id]);
 
   // Untracked: only untracked top-level works (movie + untrackedShow), zero seasons/episodes, no overlap!
-  const untrackedRes = queryExplorer({ context, filters: { membership: 'untracked' } });
+  const untrackedRes = queryExplorer({
+    context,
+    filters: explorerConfigToFilters(defaultExplorerConfig(false))
+  });
   expect(untrackedRes.matches.map((m) => m.entry.id)).toEqual([movie.id, untrackedShow.id]);
   // Even untracked series retain consumption roll-up counts from deleted: true episodes.
   expect(untrackedRes.rollups.get(untrackedShow.id)).toMatchObject({ watched: 1, total: 1 });
 
   // All: tracked works + untracked top-level works, zero seasons/episodes!
-  const allRes = queryExplorer({ context, filters: { membership: 'all' } });
+  const allRes = queryExplorer({
+    context,
+    filters: explorerConfigToFilters(defaultExplorerConfig(null))
+  });
   expect(allRes.matches.map((m) => m.entry.id)).toEqual([show.id, movie.id, untrackedShow.id]);
 
   // Explicit selectedIds still allows targeting individual episodes.
   const exactEp = queryExplorer({
     context,
-    filters: { membership: 'untracked', selectedIds: [first.id, untrackedEp.id] }
+    filters: {
+      filter: defaultExplorerConfig(false).filter,
+      selectedIds: [first.id, untrackedEp.id]
+    }
   });
   expect(exactEp.matches.map((m) => m.entry.id)).toEqual([first.id, untrackedEp.id]);
 });

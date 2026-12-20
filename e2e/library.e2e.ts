@@ -139,9 +139,11 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await expect(page.getByText('1 movie')).toBeVisible();
     await expect.poll(cardTitles).toEqual(['Alpha Drift']);
     await page.getByRole('button', { name: 'Reset' }).click();
-    await expect(page.getByText('3 movies')).toBeVisible();
-
     await page.getByRole('button', { name: 'Filters' }).click();
+    await expect(page.getByLabel('Filter by tracked')).toHaveValue('');
+    await expect(page.getByLabel('Filter by status')).toHaveValue('');
+    await page.getByLabel('Filter by tracked').selectOption('true');
+    await expect(page.getByText('3 movies')).toBeVisible();
     await page.getByLabel('Filter by priority').selectOption('urgent');
     await expect.poll(cardTitles).toEqual(['Middle Ground']);
     await page.getByRole('button', { name: 'Reset' }).click();
@@ -151,20 +153,22 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await expect(page.getByText('2 movies')).toBeVisible();
     await expect.poll(cardTitles).toEqual(['Zeta Horizon', 'Middle Ground']);
     await page.getByRole('button', { name: 'Reset' }).click();
+    await page.getByRole('button', { name: 'Filters' }).click();
+    await page.getByLabel('Filter by tracked').selectOption('true');
     await expect(page.getByText('3 movies')).toBeVisible();
 
     // Sorting: Title, Rating, Priority, Recent.
-    const sortSelect = page.getByLabel('Sort by');
-    await sortSelect.selectOption('Title');
+    const sortSelect = page.getByLabel('Sort field');
+    await sortSelect.selectOption('title');
     await expect.poll(cardTitles).toEqual(['Alpha Drift', 'Middle Ground', 'Zeta Horizon']);
 
-    await sortSelect.selectOption('Rating');
+    await sortSelect.selectOption('rating');
     await expect.poll(cardTitles).toEqual(['Zeta Horizon', 'Middle Ground', 'Alpha Drift']);
 
-    await sortSelect.selectOption('Priority');
+    await sortSelect.selectOption('priority');
     await expect.poll(cardTitles).toEqual(['Middle Ground', 'Alpha Drift', 'Zeta Horizon']);
 
-    await sortSelect.selectOption('Recent');
+    await sortSelect.selectOption('recent');
     await expect.poll(cardTitles).toEqual(['Alpha Drift', 'Zeta Horizon', 'Middle Ground']);
 
     // Cards / table display.
