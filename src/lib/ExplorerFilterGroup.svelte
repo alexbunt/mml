@@ -6,17 +6,21 @@
   let {
     group,
     fields,
+    isEnabled = () => true,
     onchange,
     nested = false,
     onremove
   }: {
     group: ExplorerFilterGroup;
     fields: readonly ExplorerField[];
+    isEnabled?: (field: ExplorerField) => boolean;
     onchange: (group: ExplorerFilterGroup) => void;
     nested?: boolean;
     onremove?: () => void;
   } = $props();
-  const filterableFields = $derived(fields.filter((field) => field.operators.length));
+  const filterableFields = $derived(
+    fields.filter((field) => field.operators.length && isEnabled(field))
+  );
 
   function updateChild(index: number, child: ExplorerFilterNode) {
     onchange({ ...group, children: group.children.map((item, i) => (i === index ? child : item)) });
@@ -99,6 +103,7 @@
             <ExplorerFilterGroupEditor
               group={child}
               {fields}
+              {isEnabled}
               nested={true}
               onchange={(value) => updateChild(index, value)}
               onremove={() => removeChild(index)}
@@ -129,6 +134,9 @@
               >
                 {#if !field}<option value={child.fieldId}>
                     Unknown field: {child.fieldId}
+                  </option>{/if}
+                {#if field && !isEnabled(field)}<option value={field.id}>
+                    {field.label} (hidden)
                   </option>{/if}
                 {#each filterableFields as item (item.id)}<option value={item.id}>
                     {item.label}

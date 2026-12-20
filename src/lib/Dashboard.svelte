@@ -575,6 +575,7 @@
       <MediaExplorer
         context={controller ? libraryExplorer : explorer}
         {controller}
+        fieldPreferences={library.fieldPreferences}
         presets={controller ? library.explorerPresets : undefined}
         openPresets={controller
           ? (mode, trigger, fallback) => {

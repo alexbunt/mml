@@ -29,6 +29,7 @@
   import { groupLibrary } from './tracking';
   import ExplorerCatalogPicker from './ExplorerCatalogPicker.svelte';
   import ExplorerFilterGroupEditor from './ExplorerFilterGroup.svelte';
+  import ExplorerFields from './ExplorerFields.svelte';
   import type { PresetDialogMode } from './ExplorerPresets.svelte';
   import { selectedPreset, type ExplorerPresets } from './explorer-presets.svelte';
   import {
@@ -40,11 +41,13 @@
     type ExplorerSortRule
   } from './explorer';
   import type { ExplorerController } from './explorer-store.svelte';
+  import type { ExplorerFieldPreferences } from './explorer-field-preferences.svelte';
 
   let {
     context,
     controller,
     presets,
+    fieldPreferences,
     openPresets,
     favourites = false,
     pending = false,
@@ -63,6 +66,7 @@
     context: ExplorerContext;
     controller?: ExplorerController;
     presets?: ExplorerPresets;
+    fieldPreferences?: ExplorerFieldPreferences;
     openPresets?: (
       mode: PresetDialogMode,
       trigger: HTMLButtonElement,
@@ -85,6 +89,7 @@
   let localQuery = $state('');
   let localFilter = $state.raw(defaultExplorerConfig(null).filter);
   let filters = $state(false);
+  let fieldsOpen = $state(false);
   let managePresetsButton = $state<HTMLButtonElement>();
   let viewport: HTMLDivElement;
   let viewportWidth = $state(0);
@@ -96,9 +101,14 @@
       : undefined
   );
   const presetBusy = $derived(Boolean(presets?.pending || presets?.retryable));
-  const sortableFields = $derived(context.fields.filter((field) => field.sortable));
+  const isEnabled = (field: ExplorerField) => fieldPreferences?.isEnabled(field) ?? true;
+  const sortableFields = $derived(
+    context.fields.filter((field) => field.sortable && isEnabled(field))
+  );
   const tableFields = $derived.by(() => {
-    const visible = context.fields.filter((field) => field.present);
+    const visible = context.fields.filter((field) =>
+      fieldPreferences ? isEnabled(field) : field.present
+    );
     const rank = (field: ExplorerField) => (field.id === 'title' ? 0 : field.quick ? 1 : 2);
     return visible.sort((a, b) => rank(a) - rank(b));
   });
@@ -109,7 +119,7 @@
       ? controller.changedFromPreset
       : !!(localQuery || localFilter.children.length || localFilter.op !== 'all')
   );
-  const quickFields = $derived(context.fields.filter((field) => field.quick));
+  const quickFields = $derived(context.fields.filter((field) => field.quick && isEnabled(field)));
   function quickRules(field: ExplorerField) {
     return activeFilter.children.filter(
       (node) =>
@@ -549,6 +559,16 @@
         aria-hidden="true"
       ></span>{/if}
   </button>
+  {#if fieldPreferences}
+    <button
+      type="button"
+      class="secondary"
+      aria-expanded={fieldsOpen}
+      onclick={() => (fieldsOpen = !fieldsOpen)}
+    >
+      Fields
+    </button>
+  {/if}
   <button
     type="button"
     class="secondary"
@@ -562,6 +582,9 @@
     </span>
   </button>
 </div>
+{#if fieldsOpen && fieldPreferences}
+  <ExplorerFields fields={context.fields} preferences={fieldPreferences} />
+{/if}
 {#if filters}
   <div class="filter-panel">
     {#if controller}
@@ -678,6 +701,7 @@
       <ExplorerFilterGroupEditor
         group={activeFilter}
         fields={context.fields}
+        {isEnabled}
         onchange={updateFilter}
       />
     </div>
@@ -687,7 +711,9 @@
         <span class="section-label" aria-hidden="true">Sort</span>
         <div class="sort-list">
           {#each activeSorts as rule, index (index)}
-            {@const field = sortableFields.find((item) => item.id === rule.fieldId)}
+            {@const field = context.fields.find(
+              (item) => item.id === rule.fieldId && item.sortable
+            )}
             <div class="sort-item">
               {#if !field}<p role="alert" class="rule-error">
                   This sort cannot be applied: unknown or unsortable field {rule.fieldId}.
@@ -710,6 +736,9 @@
                 >
                   {#if !field}<option value={rule.fieldId}>
                       Unknown field: {rule.fieldId}
+                    </option>{/if}
+                  {#if field && !isEnabled(field)}<option value={field.id}>
+                      {field.label} (hidden)
                     </option>{/if}
                   {#each sortableFields as item (item.id)}<option value={item.id}>
                       {item.label}
@@ -780,7 +809,7 @@
                   <button
                     type="button"
                     class="chip-btn push-end"
-                    disabled={activeSorts.length >= 20}
+                    disabled={activeSorts.length >= 20 || !sortableFields.length}
                     onclick={() => updateSorts([...activeSorts, defaultSort(sortableFields[0])])}
                   >
                     <Plus size={14} aria-hidden="true" />Add sort
@@ -794,6 +823,7 @@
               <button
                 type="button"
                 class="chip-btn push-end"
+                disabled={!sortableFields.length}
                 onclick={() => updateSorts([...activeSorts, defaultSort(sortableFields[0])])}
               >
                 <Plus size={14} aria-hidden="true" />Add sort

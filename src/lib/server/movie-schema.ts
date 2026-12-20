@@ -218,6 +218,30 @@ export const explorerLayoutMutations = pgTable(
   (table) => [primaryKey({ columns: [table.userId, table.id] })]
 );
 
+export const explorerFieldOverrides = pgTable(
+  'explorer_field_overrides',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    fieldId: text('field_id').notNull(),
+    enabled: boolean().notNull()
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.fieldId] })]
+);
+
+export const explorerFieldMutations = pgTable(
+  'explorer_field_mutations',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    id: uuid().notNull(),
+    payload: text().notNull()
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.id] })]
+);
+
 export const explorerPresetPreferences = pgTable(
   'explorer_preset_preferences',
   {

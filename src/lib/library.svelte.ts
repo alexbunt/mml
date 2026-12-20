@@ -14,6 +14,7 @@ import {
 } from './explorer';
 import { ExplorerController } from './explorer-store.svelte';
 import { ExplorerPresets } from './explorer-presets.svelte';
+import { ExplorerFieldPreferences } from './explorer-field-preferences.svelte';
 import {
   groupLibrary,
   markEpisodeUnwatched,
@@ -77,6 +78,7 @@ export class Library {
   explorers = $state.raw<ExplorerController[]>([]);
   explorerScope = $state.raw<NonNullable<ExplorerStack['scope']>>({ hiddenIds: [], aliases: {} });
   explorerPresets = new ExplorerPresets((path, init) => this.request(path, init));
+  fieldPreferences: ExplorerFieldPreferences;
   ownedEditionIds: ReadonlySet<string> = $state.raw(new Set<string>());
   loading = $state(true);
   syncing = $state(false);
@@ -98,6 +100,9 @@ export class Library {
 
   constructor(owner: string) {
     this.owner = owner;
+    this.fieldPreferences = new ExplorerFieldPreferences(owner, (path, init) =>
+      this.request(path, init)
+    );
   }
 
   canonicalIdOf(entryId: string): string {
@@ -167,10 +172,15 @@ export class Library {
 
   start() {
     this.active = true;
-    const focus = () => void this.refresh();
+    const stopFieldPreferences = this.fieldPreferences.start();
+    const focus = () => {
+      this.fieldPreferences.refresh();
+      void this.refresh();
+    };
     window.addEventListener('focus', focus);
-    focus();
+    void this.refresh();
     return () => {
+      stopFieldPreferences();
       this.active = false;
       ++this.generation;
       this.clearExplorers();

@@ -468,6 +468,68 @@ describe('Dashboard.svelte', () => {
     ).toBe(false);
   });
 
+  it('keeps hidden filter and sort rules effective and editable without offering them to new rules', async () => {
+    const items = [
+      makeLibraryEntry({ title: 'Alpha' }, { tags: ['selected'], priority: 'high' }),
+      makeLibraryEntry({ title: 'Beta' }, { tags: ['selected'], priority: 'urgent' }),
+      makeLibraryEntry({ title: 'Gamma' }, { tags: ['other'], priority: 'normal' })
+    ];
+    renderDashboard(items);
+    await screen.findByText('3 movies');
+    await fireEvent.click(screen.getByRole('button', { name: 'Switch to list view' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    await fireEvent.change(screen.getByLabelText('Filter by tag'), {
+      target: { value: 'selected' }
+    });
+    await fireEvent.change(screen.getByLabelText('Sort field'), { target: { value: 'priority' } });
+
+    const table = screen.getByRole('table');
+    const titles = () =>
+      within(table)
+        .getAllByRole('button', { name: /^Open / })
+        .map((button) => button.getAttribute('aria-label'));
+    expect(titles()).toEqual(['Open Beta', 'Open Alpha']);
+    expect(within(table).getByRole('columnheader', { name: 'Tag' })).toBeTruthy();
+    expect(within(table).getByRole('columnheader', { name: 'Priority' })).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Fields' }));
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Tag' }));
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Priority' }));
+    expect(within(table).queryByRole('columnheader', { name: 'Tag' })).toBeNull();
+    expect(within(table).queryByRole('columnheader', { name: 'Priority' })).toBeNull();
+    expect(screen.queryByLabelText('Filter by tag')).toBeNull();
+    expect(screen.queryByLabelText('Filter by priority')).toBeNull();
+    expect(titles()).toEqual(['Open Beta', 'Open Alpha']);
+
+    const tagField = screen
+      .getAllByLabelText('Field')
+      .find((element) => (element as HTMLSelectElement).value === 'tag')!;
+    expect(within(tagField).getByRole('option', { name: 'Tag (hidden)' })).toBeTruthy();
+    const prioritySort = screen.getByLabelText('Sort field');
+    expect(within(prioritySort).getByRole('option', { name: 'Priority (hidden)' })).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Add rule' }));
+    const newField = screen.getAllByLabelText('Field').at(-1)!;
+    expect(within(newField).queryByRole('option', { name: /^Tag/ })).toBeNull();
+    expect(within(newField).queryByRole('option', { name: /^Priority/ })).toBeNull();
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Remove rule' }).at(-1)!);
+    await fireEvent.click(screen.getByRole('button', { name: 'Add sort' }));
+    const newSort = screen.getAllByLabelText('Sort field').at(-1)!;
+    expect(within(newSort).queryByRole('option', { name: /^Tag/ })).toBeNull();
+    expect(within(newSort).queryByRole('option', { name: /^Priority/ })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove sort 2' }));
+
+    await fireEvent.change(screen.getByLabelText('Direction'), { target: { value: 'desc' } });
+    expect(titles()).toEqual(['Open Alpha', 'Open Beta']);
+    const tagRule = tagField.parentElement!;
+    await fireEvent.input(within(tagRule).getByLabelText('Value'), { target: { value: 'other' } });
+    expect(titles()).toEqual(['Open Gamma']);
+    await fireEvent.click(within(tagRule).getByRole('button', { name: 'Remove rule' }));
+    expect(titles()).toHaveLength(3);
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove sort 1' }));
+    expect(screen.queryByText('Priority (hidden)')).toBeNull();
+  });
+
   it('shows filtered TV parts as independent table rows with their own tracking and actions', async () => {
     const { series, season, first, second } = await tvFixture();
     const firstItem = trackEntry(first, 1024);
@@ -485,6 +547,9 @@ describe('Dashboard.svelte', () => {
     const results = await screen.findByRole('region', { name: 'Results' });
     await within(results).findByRole('heading', { name: series.title });
     await fireEvent.click(screen.getByRole('button', { name: 'Switch to list view' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Fields' }));
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Progress minutes' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Fields' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
     await fireEvent.change(screen.getByLabelText('Filter by tag'), {
       target: { value: 'selected' }
@@ -532,7 +597,9 @@ describe('Dashboard.svelte', () => {
     expect(
       fetchSpy.mock.calls.some(
         ([path, init]) =>
-          path !== '/api/explorers' && (init?.method === 'PUT' || init?.method === 'POST')
+          path !== '/api/explorers' &&
+          path !== '/api/explorers/fields' &&
+          (init?.method === 'PUT' || init?.method === 'POST')
       )
     ).toBe(false);
   });
