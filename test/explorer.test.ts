@@ -197,7 +197,6 @@ test('explorer config and mutation schemas strictly validate versioned payloads'
       id,
       name: 'Library',
       position: 1024,
-      collapsed: false,
       working: customized,
       saved: base,
       version: 2,

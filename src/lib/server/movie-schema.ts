@@ -167,7 +167,6 @@ export const mediaExplorers = pgTable(
       .references(() => user.id, { onDelete: 'cascade' }),
     name: text().notNull(),
     position: doublePrecision().notNull(),
-    collapsed: boolean().notNull().default(false),
     working: jsonb().$type<ExplorerConfig>().notNull(),
     saved: jsonb().$type<ExplorerConfig>().notNull(),
     version: integer().notNull().default(1),

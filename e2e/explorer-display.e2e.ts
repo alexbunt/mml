@@ -5,15 +5,13 @@ test('empty and small results remain usable across display changes and reset', a
   await signUp(page, uniqueUser('display-small'));
   await addManualMovie(page, { title: 'Display Alpha', status: 'completed', rating: 8 });
   await page.getByLabel('Search library').fill('No matching title');
-  await page.getByRole('button', { name: 'Display', exact: true }).click();
-  const display = page.getByRole('region', { name: 'Display settings' });
-  const cards = display.getByRole('radio', { name: 'Cards' });
-  const table = display.getByRole('radio', { name: 'Table' });
-  await expect(cards).toBeChecked();
+  const toList = page.getByRole('button', { name: 'Switch to list view' });
+  const toCards = page.getByRole('button', { name: 'Switch to card view' });
+  await expect(toList).toBeVisible();
   await expect(page.getByText('No matching movies.')).toBeVisible();
-  await table.check();
+  await toList.click();
   await expect(page.getByText('No matching movies.')).toBeVisible();
-  await cards.check();
+  await toCards.click();
   await page.getByLabel('Search library').clear();
 
   await addManualMovie(page, { title: 'Display Beta', status: 'completed' });
@@ -26,7 +24,7 @@ test('empty and small results remain usable across display changes and reset', a
     .poll(() => page.locator('section.cards h3').allTextContents())
     .toEqual(['Display Alpha', 'Display Beta']);
 
-  await table.check();
+  await toList.click();
   await expect(page.getByLabel('Search library')).toHaveValue('Display');
   await expect(page.getByLabel('Filter by status')).toHaveValue('completed');
   await expect(page.getByLabel('Sort by')).toHaveValue('Title');
@@ -46,13 +44,14 @@ test('empty and small results remain usable across display changes and reset', a
   await expect(editor.getByLabel('Status')).toHaveValue('completed');
   await closeEditor(editor);
 
-  await cards.check();
+  await toCards.click();
   await expect
     .poll(() => page.locator('section.cards h3').allTextContents())
     .toEqual(['Display Alpha', 'Display Beta']);
-  await table.check();
-  await display.getByRole('button', { name: 'Reset display' }).click();
-  await expect(cards).toBeChecked();
+  await toList.click();
+  await page.getByRole('button', { name: 'Library options' }).click();
+  await page.getByRole('button', { name: 'Reset display' }).click();
+  await expect(toList).toBeVisible();
   await expect(page.getByLabel('Search library')).toHaveValue('Display');
   await expect(page.getByLabel('Filter by status')).toHaveValue('completed');
   await expect(page.getByLabel('Sort by')).toHaveValue('Title');
@@ -122,8 +121,7 @@ test('first and last results remain reachable by keyboard after resizing and swi
   await page.keyboard.press('End');
   await expect(last).toBeInViewport();
 
-  await page.getByRole('button', { name: 'Display', exact: true }).click();
-  await page.getByRole('radio', { name: 'Table' }).check();
+  await page.getByRole('button', { name: 'Switch to list view' }).press('Enter');
   await results.focus();
   await page.keyboard.press('Home');
   await expect(first).toBeInViewport();
@@ -135,7 +133,7 @@ test('first and last results remain reachable by keyboard after resizing and swi
   const editor = page.getByRole('dialog', { name: 'Edit movie' });
   await expect(editor).toBeVisible();
   await closeEditor(editor);
-  await page.getByRole('radio', { name: 'Cards' }).check();
+  await page.getByRole('button', { name: 'Switch to card view' }).press('Space');
   await results.focus();
   await page.keyboard.press('End');
   await expect(last).toBeInViewport();

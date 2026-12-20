@@ -23,7 +23,6 @@ export class ExplorerController {
   readonly id: string;
   name = $state('');
   position = $state(1024);
-  collapsed = $state(false);
   working = $state.raw<ExplorerConfig>(defaultExplorerConfig());
   confirmedWorking = $state.raw<ExplorerConfig>(defaultExplorerConfig());
   confirmedSaved = $state.raw<ExplorerConfig>(defaultExplorerConfig());
@@ -53,7 +52,6 @@ export class ExplorerController {
     this.debounceMs = debounceMs;
     this.name = initial.name;
     this.position = initial.position;
-    this.collapsed = initial.collapsed;
     this.working = cloneExplorerConfig(initial.working);
     this.confirmedWorking = cloneExplorerConfig(initial.working);
     this.confirmedSaved = cloneExplorerConfig(initial.saved);
@@ -74,7 +72,6 @@ export class ExplorerController {
     if (!this.active) return;
     this.name = remote.name;
     this.position = remote.position;
-    this.collapsed = remote.collapsed;
     if (remote.version < this.version || this.pending) return;
 
     const hasDraft = this.hasLocalDraft();

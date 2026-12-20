@@ -168,9 +168,7 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await expect.poll(cardTitles).toEqual(['Alpha Drift', 'Zeta Horizon', 'Middle Ground']);
 
     // Cards / table display.
-    await page.getByRole('button', { name: 'Display' }).click();
-    const display = page.getByRole('region', { name: 'Display settings' });
-    await display.getByRole('radio', { name: 'Table' }).check();
+    await page.getByRole('button', { name: 'Switch to list view' }).click();
     const table = page.getByRole('table');
     await expect(table).toBeVisible();
     await expect(table).toContainText('Alpha Drift');
@@ -178,7 +176,7 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await expect(table).toContainText('Middle Ground');
     await expect(page.locator('section.cards')).toHaveCount(0);
 
-    await display.getByRole('radio', { name: 'Cards' }).check();
+    await page.getByRole('button', { name: 'Switch to card view' }).click();
     await expect.poll(cardTitles).toEqual(['Alpha Drift', 'Zeta Horizon', 'Middle Ground']);
 
     // Favourites tab.

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import {
   addManualMovie,
   closeEditor,
@@ -18,39 +18,72 @@ const titles = async (page: Page) => {
   return page.locator('main section h3').allTextContents();
 };
 
+const optionsFor = (scope: Page | Locator) => scope.getByRole('button', { name: / options$/ });
+
+async function expectRestore(scope: Page, enabled: boolean) {
+  const options = optionsFor(scope);
+  await options.click();
+  const restore = scope.getByRole('button', { name: 'Restore', exact: true });
+  if (enabled) await expect(restore).toBeEnabled();
+  else await expect(restore).toBeDisabled();
+  await options.press('Escape');
+}
+
 test('arranges independent Explorers and recovers an empty stack after reload', async ({ page }) => {
   const user = uniqueUser('explorer-stack');
   await signUp(page, user);
+  await expect(page.getByRole('button', { name: 'Add your first entry' })).toBeVisible();
+  await expect(page.getByLabel('Search library')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Add Explorer' })).toHaveCount(0);
   await addManualMovie(page, { title: 'Arrival', year: 2016 });
   await addManualMovie(page, { title: 'Dune', year: 2021 });
 
   const original = page.getByRole('region', { name: 'Library', exact: true });
+  await expect(original.getByRole('heading', { name: 'Library', exact: true })).toHaveCount(1);
   const originalSearch = original.getByLabel('Search library');
+  await expect(original.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
+  const originalOptions = optionsFor(original);
+  await originalOptions.press('Enter');
+  await expect(originalOptions).toHaveAttribute('aria-expanded', 'true');
+  await page.keyboard.press('Tab');
+  await expect(original.getByRole('button', { name: 'Save', exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(originalOptions).toBeFocused();
+  await expect(originalOptions).toHaveAttribute('aria-expanded', 'false');
   await originalSearch.fill('Arrival');
+  await originalOptions.click();
   await expect(original.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
   await original.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(original.getByText('View saved')).toBeVisible();
 
   await originalSearch.fill('Dune');
+  await optionsFor(original).click();
   await original.getByRole('button', { name: 'Duplicate Library' }).click();
   const copy = page.getByRole('region', { name: 'Library copy', exact: true });
   await expect(copy.getByLabel('Search library')).toHaveValue('Dune');
+  await optionsFor(copy).click();
   await copy.getByRole('button', { name: 'Restore', exact: true }).click();
   await expect(copy.getByLabel('Search library')).toHaveValue('Arrival');
   await expect(originalSearch).toHaveValue('Dune');
 
+  await optionsFor(copy).click();
   await copy.getByRole('button', { name: 'Rename Library copy' }).click();
   await copy.getByLabel('Explorer name').fill('Films');
   await copy.getByRole('button', { name: 'Rename', exact: true }).click();
   const films = page.getByRole('region', { name: 'Films', exact: true });
+  await optionsFor(films).click();
   await films.getByRole('button', { name: 'Move Films up' }).click();
-  await films.getByRole('button', { name: 'Collapse Films' }).click();
-  await expect(films.getByLabel('Search library')).toBeHidden();
+  const firstExplorer = page.locator('main > section[aria-label]').first();
+  await expect(firstExplorer).toHaveAttribute('aria-label', 'Films');
   await page.reload();
-  await expect(page.getByRole('region', { name: 'Films', exact: true }).getByRole('button', { name: 'Expand Films' })).toBeVisible();
-  await expect(page.locator('main > section[aria-label]').first()).toHaveAttribute('aria-label', 'Films');
-  await page.getByRole('button', { name: 'Remove Films' }).click();
-  await page.getByRole('button', { name: 'Remove Library', exact: true }).click();
+  await expect(firstExplorer).toHaveAttribute('aria-label', 'Films');
+  await expect(films.getByLabel('Search library')).toBeVisible();
+  await expect(films.getByLabel('Search library')).toHaveValue('Arrival');
+  await optionsFor(films).click();
+  await expect(films.getByRole('button', { name: /^(Collapse|Expand) Films$/ })).toHaveCount(0);
+  await films.getByRole('button', { name: 'Remove Films' }).click();
+  await optionsFor(original).click();
+  await original.getByRole('button', { name: 'Remove Library', exact: true }).click();
   await page.reload();
   await expect(page.getByRole('button', { name: 'Add Explorer' })).toBeVisible();
   await page.getByRole('button', { name: 'Add Explorer' }).click();
@@ -123,7 +156,7 @@ test.describe('Media Explorer persistence, Save and Restore', () => {
     const searchInput = page.getByLabel('Search library');
 
     // Working and saved snapshots initialize equally: no Modified indicator, Restore disabled.
-    await expect(restoreBtn).toBeDisabled();
+    await expectRestore(page, false);
     await expect(page.getByText('Modified', { exact: true })).toHaveCount(0);
 
     // Customize search, filters, sort, and table layout -> shows Modified and enables Restore.
@@ -143,22 +176,22 @@ test.describe('Media Explorer persistence, Save and Restore', () => {
     const layoutSave = page.waitForResponse(
       (res) => res.url().endsWith('/api/explorers') && res.request().method() === 'PUT'
     );
-    await page.getByRole('button', { name: 'Display', exact: true }).click();
-    await page.getByRole('radio', { name: 'Table' }).check();
+    await page.getByRole('button', { name: 'Switch to list view' }).click();
     expect((await layoutSave).status()).toBe(200);
 
     await expect(page.getByText('Modified', { exact: true })).toBeVisible();
-    await expect(restoreBtn).toBeEnabled();
+    await expectRestore(page, true);
     await expect.poll(() => titles(page)).toEqual(['Arrival', 'Dune']);
 
     // Save replaces the restore point.
     const saveRes = page.waitForResponse(
       (res) => res.url().endsWith('/api/explorers') && res.request().method() === 'PUT'
     );
+    await optionsFor(page).click();
     await saveBtn.click();
     expect((await saveRes).status()).toBe(200);
     await expect(page.getByText('Modified', { exact: true })).toHaveCount(0);
-    await expect(restoreBtn).toBeDisabled();
+    await expectRestore(page, false);
 
     // Edit working view further (search + sort + layout) -> autosaves working view only.
     const workingSearchRes = page.waitForResponse(
@@ -171,10 +204,10 @@ test.describe('Media Explorer persistence, Save and Restore', () => {
     const workingLayoutRes = page.waitForResponse(
       (res) => res.url().endsWith('/api/explorers') && res.request().method() === 'PUT'
     );
-    await page.getByRole('radio', { name: 'Cards' }).check();
+    await page.getByRole('button', { name: 'Switch to card view' }).click();
     expect((await workingLayoutRes).status()).toBe(200);
     await expect(page.getByText('Modified', { exact: true })).toBeVisible();
-    await expect(restoreBtn).toBeEnabled();
+    await expectRestore(page, true);
 
     // Edit media while working view is modified, and leave editor open before reload to confirm
     // open editors and filters drawer remain transient.
@@ -193,7 +226,7 @@ test.describe('Media Explorer persistence, Save and Restore', () => {
     await expect(page.locator('section.cards')).toHaveCount(1);
     await expect.poll(() => titles(page)).toEqual(['Dune']);
     await expect(page.getByText('Modified', { exact: true })).toBeVisible();
-    await expect(restoreBtn).toBeEnabled();
+    await expectRestore(page, true);
 
     // Fresh device also receives the latest confirmed working view, not the saved view.
     const freshContext = await browser.newContext();
@@ -204,12 +237,13 @@ test.describe('Media Explorer persistence, Save and Restore', () => {
       await expect(fresh.getByLabel('Sort by')).toHaveValue('Title');
       await expect(fresh.locator('section.cards')).toHaveCount(1);
       await expect(fresh.getByText('Modified', { exact: true })).toBeVisible();
-      await expect(fresh.getByRole('button', { name: 'Restore', exact: true })).toBeEnabled();
+      await expectRestore(fresh, true);
 
       // Restore persists a copy of the saved view without undoing the Dune media edit.
       const restoreRes = page.waitForResponse(
         (res) => res.url().endsWith('/api/explorers') && res.request().method() === 'PUT'
       );
+      await optionsFor(page).click();
       await restoreBtn.click();
       expect((await restoreRes).status()).toBe(200);
       await expect(searchInput).toHaveValue('');
@@ -218,7 +252,7 @@ test.describe('Media Explorer persistence, Save and Restore', () => {
       await expect(page.getByRole('table')).toBeVisible();
       await expect.poll(() => titles(page)).toEqual(['Arrival', 'Dune']);
       await expect(page.getByText('Modified', { exact: true })).toHaveCount(0);
-      await expect(restoreBtn).toBeDisabled();
+      await expectRestore(page, false);
 
       // Reload confirms Restore persisted and Dune's status edit was NOT undone.
       await page.reload();
@@ -276,7 +310,9 @@ test.describe('Media Explorer persistence, Save and Restore', () => {
       await searchInput.fill('Dune');
       await received.promise;
       await expect(page.getByText('Saving view…')).toBeVisible();
+      await optionsFor(page).click();
       await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+      await optionsFor(page).press('Escape');
 
       // Release with network abort after server committed -> failed state with Retry save and preserved draft.
       gate.resolve();
@@ -389,6 +425,7 @@ test.describe('Media Explorer persistence, Save and Restore', () => {
     const aliceSave = alicePage.waitForResponse(
       (res) => res.url().endsWith('/api/explorers') && res.request().method() === 'PUT'
     );
+    await optionsFor(alicePage).click();
     await alicePage.getByRole('button', { name: 'Save', exact: true }).click();
     expect((await aliceSave).status()).toBe(200);
 
@@ -407,7 +444,7 @@ test.describe('Media Explorer persistence, Save and Restore', () => {
 
       // Bob starts with an unmodified default Explorer, never sees Alice's search.
       await expect(bobPage.getByLabel('Search library')).toHaveValue('');
-      await expect(bobPage.getByRole('button', { name: 'Restore', exact: true })).toBeDisabled();
+      await expectRestore(bobPage, false);
 
       const bobId = (await getSessionUserId(bobPage))!;
       // Mismatched X-MML-User header is rejected with 401.

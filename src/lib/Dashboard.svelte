@@ -18,7 +18,8 @@
     Play,
     Check,
     Settings,
-    Shield
+    Shield,
+    Ellipsis
   } from '@lucide/svelte';
   import { authClient, loginProvider, type Session } from './auth-client';
   import type { CatalogEntry } from './catalog';
@@ -63,6 +64,11 @@
   let closeAccount: HTMLButtonElement;
   let userMenuOpen = $state(false);
   let userMenuEl: HTMLDivElement | undefined;
+  let explorerMenu = $state.raw<{ id: string; trigger: HTMLButtonElement }>();
+  function closeExplorerMenu() {
+    explorerMenu?.trigger.focus();
+    explorerMenu = undefined;
+  }
   let message = $state('');
   let accountError = $state('');
   let signingOut = $state(false);
@@ -305,10 +311,14 @@
 <svelte:window
   onkeydown={(e) => {
     if (e.key === 'Escape' && userMenuOpen) userMenuOpen = false;
+    if (e.key === 'Escape' && explorerMenu) closeExplorerMenu();
   }}
   onclick={(e) => {
     if (userMenuOpen && userMenuEl && !userMenuEl.contains(e.target as Node)) {
       userMenuOpen = false;
+    }
+    if (explorerMenu && !explorerMenu.trigger.parentElement?.contains(e.target as Node)) {
+      explorerMenu = undefined;
     }
   }}
 />
@@ -470,16 +480,15 @@
         </button>
       </div>
     {:else}<p>Set a movie’s status to Queued to plan what to watch next.</p>{/each}
+  {:else if tab === 'Library' && !library.items.length}
+    <section class="empty">
+      <h2>Start your library</h2>
+      <p>Save movies and TV for later, pick what to watch next and keep a record of every viewing.</p>
+      <button class="primary" onclick={() => openEditor(null)}>
+        <Plus size={18} />Add your first entry
+      </button>
+    </section>
   {:else}
-    {#if tab === 'Library' && !library.items.length}
-      <section class="empty">
-        <h2>Start your library</h2>
-        <p>Save movies and TV for later, pick what to watch next and keep a record of every viewing.</p>
-        <button class="primary" onclick={() => openEditor(null)}>
-          <Plus size={18} />Add your first entry
-        </button>
-      </section>
-    {/if}
     {#if tab === 'Library' && (watching.length || watchingSeries.length)}
       <h2 class="mb-4">Continue watching</h2>
       <div class="watching">
@@ -553,30 +562,58 @@
           {/if}
         </p>
       {/if}
+      {#snippet explorerAction(label: string, action: () => void, disabled: boolean, name = label)}
+        <button
+          type="button"
+          class="dropdown-item"
+          aria-label={name}
+          {disabled}
+          onclick={() => {
+            closeExplorerMenu();
+            action();
+          }}
+        >{label}</button>
+      {/snippet}
       {#each library.explorers as controller, index (controller.id)}
+        {@const layoutBusy = library.layoutPending || library.layoutRetryable}
+        {@const expanded = explorerMenu?.id === controller.id}
         <section aria-label={controller.name} class="mb-6">
           <div class="between mb-4">
-            <strong>{controller.name}</strong>
-            <div class="flex flex-wrap gap-2">
-              <button class="secondary" disabled={library.layoutPending || library.layoutRetryable}
-                aria-label={`${controller.collapsed ? 'Expand' : 'Collapse'} ${controller.name}`}
-                aria-expanded={!controller.collapsed}
-                onclick={() => void library.changeExplorerLayout({ kind: 'collapse', id: controller.id, collapsed: !controller.collapsed })}>
-                {controller.collapsed ? 'Expand' : 'Collapse'}
-              </button>
-              <button class="secondary" disabled={library.layoutPending || library.layoutRetryable}
-                aria-label={`Rename ${controller.name}`}
-                onclick={() => { renaming = controller.id; explorerName = controller.name; }}>Rename</button>
-              <button class="secondary" disabled={library.layoutPending || library.layoutRetryable || controller.pending}
-                aria-label={`Duplicate ${controller.name}`}
-                onclick={() => void library.duplicateExplorer(controller)}>Duplicate</button>
-              <button class="secondary" disabled={library.layoutPending || library.layoutRetryable || index === 0}
-                aria-label={`Move ${controller.name} up`} onclick={() => moveExplorer(index, -1)}>↑</button>
-              <button class="secondary" disabled={library.layoutPending || library.layoutRetryable || index === library.explorers.length - 1}
-                aria-label={`Move ${controller.name} down`} onclick={() => moveExplorer(index, 1)}>↓</button>
-              <button class="secondary" disabled={library.layoutPending || library.layoutRetryable}
-                aria-label={`Remove ${controller.name}`}
-                onclick={() => void library.changeExplorerLayout({ kind: 'remove', id: controller.id })}>Remove</button>
+            <div class="flex flex-wrap items-center gap-2.5">
+              <h2>{controller.name}</h2>
+              {#if controller.modified}<span class="explorer-badge">Modified</span>{/if}
+              {#if controller.pendingAction === 'working' || controller.pendingAction === 'save' || controller.pendingAction === 'restore'}
+                <span class="explorer-status" role="status">
+                  <LoaderCircle class="motion-safe:animate-spin" size={14} />
+                  {controller.pendingAction === 'working' ? 'Saving view…' : controller.pendingAction === 'save' ? 'Saving…' : 'Restoring…'}
+                </span>
+              {:else if controller.statusMessage}
+                <span class="explorer-status" role="status">{controller.statusMessage}</span>
+              {/if}
+            </div>
+            <div class="relative">
+              <button
+                type="button"
+                class="secondary"
+                aria-label={`${controller.name} options`}
+                title="Explorer options"
+                aria-expanded={expanded}
+                onclick={(event) => {
+                  explorerMenu = expanded ? undefined : { id: controller.id, trigger: event.currentTarget };
+                }}
+              ><Ellipsis size={18} /></button>
+              {#if expanded}
+                <div class="dropdown">
+                  {@render explorerAction('Save', () => void controller.save(), controller.pending)}
+                  {@render explorerAction('Restore', () => void controller.restore(), !controller.modified || controller.pending)}
+                  {@render explorerAction('Reset display', () => controller.resetDisplay(), controller.pendingAction === 'restore')}
+                  {@render explorerAction('Rename', () => { renaming = controller.id; explorerName = controller.name; }, layoutBusy, `Rename ${controller.name}`)}
+                  {@render explorerAction('Duplicate', () => void library.duplicateExplorer(controller), layoutBusy || controller.pending, `Duplicate ${controller.name}`)}
+                  {@render explorerAction('Move up', () => moveExplorer(index, -1), layoutBusy || index === 0, `Move ${controller.name} up`)}
+                  {@render explorerAction('Move down', () => moveExplorer(index, 1), layoutBusy || index === library.explorers.length - 1, `Move ${controller.name} down`)}
+                  {@render explorerAction('Remove', () => void library.changeExplorerLayout({ kind: 'remove', id: controller.id }), layoutBusy, `Remove ${controller.name}`)}
+                </div>
+              {/if}
             </div>
           </div>
           {#if renaming === controller.id}
@@ -586,12 +623,10 @@
               <button type="button" class="secondary" onclick={() => renaming = undefined}>Cancel</button>
             </form>
           {/if}
-          <div hidden={controller.collapsed}>
-            {@render explorerView(controller)}
-          </div>
+          {@render explorerView(controller)}
         </section>
       {/each}
-      <button class="secondary" disabled={library.loading || library.layoutPending || library.layoutRetryable}
+      <button class="secondary" disabled={library.layoutPending || library.layoutRetryable}
         onclick={() => void library.addExplorer()}><Plus size={16} />Add Explorer</button>
     {:else}
       {#key tab}
@@ -732,6 +767,22 @@
   }
   .dropdown-item:hover {
     background: var(--surface);
+  }
+  .explorer-badge {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--accent);
+    background: #b4befe1a;
+    border: 1px solid #b4befe3d;
+    border-radius: 999px;
+    padding: 2px 9px;
+  }
+  .explorer-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--muted);
   }
   main.wrap {
     padding: 44px 0 100px;

@@ -90,7 +90,7 @@ describe('Dashboard.svelte', () => {
     const session = makeSession(userId);
     const byId = new Map(items.map((item) => [item.entry.id, item]));
     let explorer: ExplorerInstance = {
-      id: crypto.randomUUID(), name: 'Library', position: 1024, collapsed: false,
+      id: crypto.randomUUID(), name: 'Library', position: 1024,
       working: defaultExplorerConfig(), saved: defaultExplorerConfig(), version: 1,
       updatedAt: '2026-12-19T00:00:00.000Z'
     };
@@ -148,7 +148,12 @@ describe('Dashboard.svelte', () => {
       });
       await vi.waitFor(() => expect(syncButton().disabled).toBe(false));
       expect(screen.queryByText('Loading library…')).toBeNull();
-      if (!items.length) return;
+      if (!items.length) {
+        expect(screen.getByRole('button', { name: 'Add your first entry' })).toBeTruthy();
+        expect(screen.queryByRole('searchbox', { name: 'Search library' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Add Explorer' })).toBeNull();
+        return;
+      }
 
       await fireEvent.click(syncButton());
       await vi.waitFor(() => expect(loadTracking).toHaveBeenCalledTimes(2));
@@ -257,8 +262,7 @@ describe('Dashboard.svelte', () => {
 
     // Display layout switch preserves results and ordering.
     expect(getCardTitles(container)).toEqual(['Alien', 'Blade Runner', 'Zodiac']);
-    await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
-    await fireEvent.click(screen.getByRole('radio', { name: 'Table' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Switch to list view' }));
     const table = screen.getByRole('table');
     expect(
       within(table)
@@ -266,7 +270,7 @@ describe('Dashboard.svelte', () => {
         .map((button) => button.getAttribute('aria-label'))
     ).toEqual(['Open Alien', 'Open Blade Runner', 'Open Zodiac']);
 
-    await fireEvent.click(screen.getByRole('radio', { name: 'Cards' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Switch to card view' }));
     expect(screen.queryByRole('table')).toBeNull();
     expect(getCardTitles(container)).toEqual(['Alien', 'Blade Runner', 'Zodiac']);
   });
@@ -329,8 +333,7 @@ describe('Dashboard.svelte', () => {
       expect(screen.queryByText(volume.title)).toBeNull();
       expect(within(gridGroup).queryByRole('button')).toBeNull();
 
-      await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
-      await fireEvent.click(screen.getByRole('radio', { name: 'Table' }));
+      await fireEvent.click(screen.getByRole('button', { name: 'Switch to list view' }));
       await fireEvent.input(screen.getByRole('searchbox', { name: 'Search library' }), {
         target: { value: first.title }
       });
@@ -467,8 +470,7 @@ describe('Dashboard.svelte', () => {
 
     const results = await screen.findByRole('region', { name: 'Results' });
     await within(results).findByRole('heading', { name: series.title });
-    await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
-    await fireEvent.click(screen.getByRole('radio', { name: 'Table' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Switch to list view' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
     await fireEvent.change(screen.getByLabelText('Filter by tag'), {
       target: { value: 'selected' }
@@ -1037,7 +1039,7 @@ describe('Dashboard.svelte', () => {
         return Response.json({
           revision: 1,
           explorers: [{
-            id: explorerId, name: 'Library', position: 1024, collapsed: false,
+            id: explorerId, name: 'Library', position: 1024,
             working: defaultExplorerConfig(), saved: defaultExplorerConfig(), version: 1,
             updatedAt: '2026-12-19T00:00:00.000Z'
           }]
@@ -1166,8 +1168,7 @@ describe('Dashboard.svelte', () => {
       expect(episodeEditor.getByRole('heading', { name: episode.title })).toBeTruthy();
       await fireEvent.click(episodeEditor.getByRole('button', { name: 'Close' }));
 
-      await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
-      await fireEvent.click(screen.getByRole('radio', { name: 'Table' }));
+      await fireEvent.click(screen.getByRole('button', { name: 'Switch to list view' }));
       await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
       await fireEvent.input(screen.getByRole('searchbox', { name: 'Search library' }), {
         target: { value: '' }
@@ -1667,7 +1668,6 @@ describe('Dashboard.svelte', () => {
       id: crypto.randomUUID(),
       name: 'Library',
       position: 1024,
-      collapsed: false,
       working: defaultExplorerConfig(),
       saved: defaultExplorerConfig(),
       version: 1,
@@ -1702,27 +1702,30 @@ describe('Dashboard.svelte', () => {
     });
 
     await screen.findByText('2 movies');
-    const restoreBtn = screen.getByRole<HTMLButtonElement>('button', { name: 'Restore' });
-    const saveBtn = screen.getByRole<HTMLButtonElement>('button', { name: 'Save' });
-    expect(restoreBtn.disabled).toBe(true);
+    const options = screen.getByRole('button', { name: 'Library options' });
+    const restoreBtn = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Restore' });
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+    await fireEvent.click(options);
+    expect(restoreBtn().disabled).toBe(true);
     expect(screen.queryByText('Modified')).toBeNull();
 
     // Editing layout triggers immediate working autosave and shows Modified.
-    await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
-    await fireEvent.click(screen.getByRole('radio', { name: 'Table' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Switch to list view' }));
+    await fireEvent.click(options);
     await vi.waitFor(() => {
       expect(serverExplorer.working.layout).toBe('table');
-      expect(restoreBtn.disabled).toBe(false);
+      expect(restoreBtn().disabled).toBe(false);
     });
     expect(screen.getByText('Modified')).toBeTruthy();
 
     // Save replaces the restore point and clears Modified.
-    await fireEvent.click(saveBtn);
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await vi.waitFor(() => {
       expect(serverExplorer.saved.layout).toBe('table');
       expect(screen.queryByText('Modified')).toBeNull();
-      expect(restoreBtn.disabled).toBe(true);
     });
+    await fireEvent.click(options);
+    expect(restoreBtn().disabled).toBe(true);
 
     // Failed sort save preserves draft and offers Retry save.
     failNextSave = true;
@@ -1731,9 +1734,10 @@ describe('Dashboard.svelte', () => {
     expect((screen.getByLabelText('Sort by') as HTMLSelectElement).value).toBe('Title');
 
     await fireEvent.click(screen.getByRole('button', { name: 'Retry save' }));
+    await fireEvent.click(options);
     await vi.waitFor(() => {
       expect(serverExplorer.working.sort).toBe('Title');
-      expect(restoreBtn.disabled).toBe(false);
+      expect(restoreBtn().disabled).toBe(false);
     });
     expect(screen.getByText('Modified')).toBeTruthy();
 
@@ -1741,8 +1745,9 @@ describe('Dashboard.svelte', () => {
     const resetBtn = screen.getByRole<HTMLButtonElement>('button', { name: 'Reset display' });
     expect(resetBtn.disabled).toBe(false);
     try {
-      await fireEvent.click(restoreBtn);
-      expect(resetBtn.disabled).toBe(true);
+      await fireEvent.click(restoreBtn());
+      await fireEvent.click(options);
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Reset display' }).disabled).toBe(true);
       expect(serverExplorer.working.sort).toBe('Title');
       expect((screen.getByLabelText('Sort by') as HTMLSelectElement).value).toBe('Title');
       expect(screen.getByText('Modified')).toBeTruthy();
@@ -1755,7 +1760,7 @@ describe('Dashboard.svelte', () => {
       restoreResponse.resolve(Response.json(serverExplorer));
       await vi.waitFor(() => {
         expect(screen.queryByText('Modified')).toBeNull();
-        expect(resetBtn.disabled).toBe(false);
+        expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Reset display' }).disabled).toBe(false);
       });
       expect(serverExplorer.working.sort).toBe('Recent');
       expect(serverExplorer.working.layout).toBe('table');

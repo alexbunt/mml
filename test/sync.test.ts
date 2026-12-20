@@ -3089,13 +3089,12 @@ test.skipIf(!integration)(
         kind: 'reorder', revision: stack.revision, ids: [copyId, original.id]
       }));
       expect(stack.explorers.map((item) => item.id)).toEqual([copyId, original.id]);
-      stack = await json<ExplorerStack>(await putExplorerLayout(alice, {
+      expect((await putExplorerLayout(alice, {
         kind: 'collapse', revision: stack.revision, id: copyId, collapsed: true
-      }));
+      })).status).toBe(400);
       stack = await json<ExplorerStack>(await putExplorerLayout(alice, {
         kind: 'rename', revision: stack.revision, id: copyId, name: 'Renamed'
       }));
-      expect(stack.explorers[0].collapsed).toBe(true);
       expect(stack.explorers[0].name).toBe('Renamed');
       const restored = await json<ExplorerInstance>(await putExplorer(alice, {
         kind: 'restore', id: copyId, version: stack.explorers[0].version

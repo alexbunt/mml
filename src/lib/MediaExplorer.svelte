@@ -6,9 +6,8 @@
     Star,
     Search,
     SlidersHorizontal,
-    LoaderCircle,
-    RotateCcw,
-    Save
+    Grid2X2,
+    List
   } from '@lucide/svelte';
   import { tick, untrack } from 'svelte';
   import {
@@ -67,14 +66,12 @@
     draftFor: (entry: CatalogEntry) => LibraryEntry;
     completeSeries: (series: SeriesEntry) => void;
   } = $props();
-  const instanceId = $props.id();
   let localQuery = $state('');
   let localPriority = $state<ExplorerPriority>('');
   let localStatus = $state<ExplorerStatus>('');
   let localFormat = $state<ExplorerFormat>('');
   let localTag = $state('');
   let filters = $state(false);
-  let display = $state(false);
   let viewport: HTMLDivElement;
   let viewportWidth = $state(0);
   const query = $derived(controller ? controller.working.search : localQuery);
@@ -84,6 +81,7 @@
   const tag = $derived(controller ? controller.working.tag : localTag);
   const currentSort = $derived(controller ? controller.working.sort : sort);
   const isGrid = $derived(controller ? controller.working.layout === 'cards' : grid);
+  const viewAction = $derived(isGrid ? 'Switch to list view' : 'Switch to card view');
   const rollups = $derived(context.rollups);
   const source = $derived(
     favourites ? context.active.filter((item) => item.tracking.favourite) : context.active
@@ -314,14 +312,6 @@
       controller.updateWorking({ layout: cards ? 'cards' : 'table' }, { immediate: true });
     else grid = cards;
   }
-  function resetDisplay() {
-    if (controller)
-      controller.updateWorking(
-        { layout: 'cards', cardSettings: {}, tableSettings: {} },
-        { immediate: true }
-      );
-    else grid = true;
-  }
   function reset() {
     if (controller) controller.resetFilters();
     else {
@@ -391,86 +381,41 @@
   {/if}
 {/snippet}
 
-{#if controller}
-  <div class="explorer-head">
-    <div class="explorer-meta">
-      <h2>{controller.name}</h2>
-      {#if controller.modified}
-        <span class="badge">Modified</span>
-      {/if}
-      {#if controller.pendingAction === 'working'}
-        <span class="status" role="status">
-          <LoaderCircle class="motion-safe:animate-spin" size={14} />Saving view…
-        </span>
-      {:else if controller.pendingAction === 'save'}
-        <span class="status" role="status">
-          <LoaderCircle class="motion-safe:animate-spin" size={14} />Saving…
-        </span>
-      {:else if controller.pendingAction === 'restore'}
-        <span class="status" role="status">
-          <LoaderCircle class="motion-safe:animate-spin" size={14} />Restoring…
-        </span>
-      {:else if controller.statusMessage}
-        <span class="status" role="status">{controller.statusMessage}</span>
-      {/if}
-    </div>
-    <div class="explorer-actions">
+{#if controller?.error}
+  <p role="alert" class="explorer-alert mb-4">
+    {controller.error}
+    {#if controller.retryable}
       <button
         type="button"
-        class="secondary"
-        disabled={!controller.modified || controller.pending}
-        aria-busy={controller.pendingAction === 'restore'}
-        onclick={() => void controller.restore()}
-      >
-        <RotateCcw size={15} />Restore
-      </button>
-      <button
-        type="button"
-        class="secondary"
+        class="link"
         disabled={controller.pending}
-        aria-busy={controller.pendingAction === 'save'}
-        onclick={() => void controller.save()}
+        onclick={() => void controller.retry()}
       >
-        <Save size={15} />Save
+        Retry save
       </button>
-    </div>
-  </div>
-  {#if controller.error}
-    <p role="alert" class="explorer-alert mb-4">
-      {controller.error}
-      {#if controller.retryable}
-        <button
-          type="button"
-          class="link"
-          disabled={controller.pending}
-          onclick={() => void controller.retry()}
-        >
-          Retry save
-        </button>
-      {:else if controller.conflict}
-        <button
-          type="button"
-          class="link"
-          disabled={controller.pending}
-          onclick={() => void controller.applyDraft()}
-        >
-          Keep my draft
-        </button>
-        <button
-          type="button"
-          class="link"
-          disabled={controller.pending}
-          onclick={() => controller.loadLatest()}
-        >
-          Load latest
-        </button>
-      {:else}
-        <button type="button" class="link" onclick={() => controller.dismissError()}>
-          Dismiss
-        </button>
-      {/if}
-    </p>
-  {/if}
+    {:else if controller.conflict}
+      <button
+        type="button"
+        class="link"
+        disabled={controller.pending}
+        onclick={() => void controller.applyDraft()}
+      >
+        Keep my draft
+      </button>
+      <button
+        type="button"
+        class="link"
+        disabled={controller.pending}
+        onclick={() => controller.loadLatest()}
+      >
+        Load latest
+      </button>
+    {:else}
+      <button type="button" class="link" onclick={() => controller.dismissError()}>
+        Dismiss
+      </button>
+    {/if}
+  </p>
 {/if}
 
 <div class="toolbar">
@@ -497,39 +442,18 @@
     {#each explorerSortValues as key (key)}<option value={key}>{key}</option>{/each}
   </select>
   <button
-    class={['secondary', { selected: display }]}
-    aria-expanded={display}
-    onclick={() => (display = !display)}
+    type="button"
+    class="secondary"
+    aria-label={viewAction}
+    title={viewAction}
+    onclick={() => setLayout(!isGrid)}
   >
-    Display
+    <span class="view-icon" aria-hidden="true">
+      <span class={{ current: isGrid }}><Grid2X2 size={18} /></span>
+      <span class={{ current: !isGrid }}><List size={18} /></span>
+    </span>
   </button>
 </div>
-{#if display}
-  <div class="toolbar" role="region" aria-label="Display settings">
-    <fieldset class="layout-options">
-      <legend>Layout</legend>
-      <label>
-        <input
-          type="radio"
-          name="layout-{instanceId}"
-          checked={isGrid}
-          onchange={() => setLayout(true)}
-        /> Cards
-      </label>
-      <label>
-        <input
-          type="radio"
-          name="layout-{instanceId}"
-          checked={!isGrid}
-          onchange={() => setLayout(false)}
-        /> Table
-      </label>
-    </fieldset>
-    <button class="link" disabled={controller?.pendingAction === 'restore'} onclick={resetDisplay}>
-      Reset display
-    </button>
-  </div>
-{/if}
 {#if filters}
   <div class="toolbar">
     <select
@@ -872,37 +796,6 @@
 </div>
 
 <style>
-  .explorer-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 12px;
-    margin-bottom: 14px;
-  }
-  .explorer-meta,
-  .explorer-actions {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 10px;
-  }
-  .badge {
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--accent);
-    background: #b4befe1a;
-    border: 1px solid #b4befe3d;
-    border-radius: 999px;
-    padding: 2px 9px;
-  }
-  .status {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 13px;
-    color: var(--muted);
-  }
   .explorer-alert {
     display: flex;
     align-items: center;
@@ -937,16 +830,22 @@
   .search input {
     padding-left: 42px;
   }
-  .layout-options {
-    display: flex;
-    gap: 12px;
-    align-items: center;
-    border: 0;
-    padding: 0;
+  .view-icon {
+    display: grid;
   }
-  .layout-options legend {
-    float: left;
-    margin-right: 12px;
+  .view-icon > span {
+    grid-area: 1 / 1;
+    opacity: 0;
+    transform: translateY(4px) scale(0.75);
+  }
+  .view-icon > .current {
+    opacity: 1;
+    transform: none;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .view-icon > span {
+      transition: opacity 160ms ease, transform 160ms ease;
+    }
   }
   .results {
     max-height: 70vh;

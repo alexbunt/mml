@@ -52,7 +52,6 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
         userId,
         name: mutation.name,
         position: (explorers.at(-1)?.position ?? 0) + 1024,
-        collapsed: false,
         working: mutation.kind === 'duplicate' ? mutation.working : config,
         saved: source?.saved ?? config,
         version: 1,
@@ -71,8 +70,7 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
       if (!explorers.some((item) => item.id === mutation.id)) return error('Explorer not found.', 404);
       const where = and(eq(mediaExplorers.userId, userId), eq(mediaExplorers.id, mutation.id));
       if (mutation.kind === 'remove') await tx.delete(mediaExplorers).where(where);
-      else if (mutation.kind === 'rename') await tx.update(mediaExplorers).set({ name: mutation.name }).where(where);
-      else await tx.update(mediaExplorers).set({ collapsed: mutation.collapsed }).where(where);
+      else await tx.update(mediaExplorers).set({ name: mutation.name }).where(where);
     }
     await tx.update(explorerLayouts).set({ revision: layout.revision + 1 }).where(eq(explorerLayouts.userId, userId));
     await tx.insert(explorerLayoutMutations).values({ userId, id: key.data, payload });

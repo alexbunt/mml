@@ -51,7 +51,6 @@ export const explorerInstanceSchema = z.strictObject({
   id: uuid,
   name: z.string().trim().min(1).max(120),
   position: z.number().finite(),
-  collapsed: z.boolean(),
   working: explorerConfigSchema,
   saved: explorerConfigSchema,
   version: z.int32().positive(),
@@ -95,7 +94,6 @@ export const explorerLayoutMutationSchema = z.discriminatedUnion('kind', [
     sourceVersion: z.int32().positive(), name: explorerName, working: explorerConfigSchema
   }),
   z.strictObject({ kind: z.literal('rename'), revision: layoutRevision, id: uuid, name: explorerName }),
-  z.strictObject({ kind: z.literal('collapse'), revision: layoutRevision, id: uuid, collapsed: z.boolean() }),
   z.strictObject({ kind: z.literal('remove'), revision: layoutRevision, id: uuid }),
   z.strictObject({ kind: z.literal('reorder'), revision: layoutRevision, ids: z.array(uuid) })
 ]);

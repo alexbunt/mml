@@ -480,7 +480,7 @@ describe('Explorer layout refresh', () => {
   it('ignores a stale layout read after a rename and ignores responses after account teardown', async () => {
     const config = defaultExplorerConfig();
     const source: ExplorerInstance = {
-      id: crypto.randomUUID(), name: 'Library', position: 1024, collapsed: false,
+      id: crypto.randomUUID(), name: 'Library', position: 1024,
       working: config, saved: config, version: 1, updatedAt: '2026-12-19T00:00:00.000Z'
     };
     const stale = Promise.withResolvers<Response>();
@@ -521,7 +521,7 @@ describe('Explorer layout', () => {
     vi.useFakeTimers();
     const config = defaultExplorerConfig();
     const source: ExplorerInstance = {
-      id: crypto.randomUUID(), name: 'Original', position: 1024, collapsed: false,
+      id: crypto.randomUUID(), name: 'Original', position: 1024,
       working: config, saved: { ...config, search: 'saved' }, version: 1,
       updatedAt: '2026-12-19T00:00:00.000Z'
     };
@@ -560,11 +560,11 @@ describe('Explorer layout', () => {
     expect(library.explorers[1].confirmedSaved.search).toBe('saved');
 
     await vi.advanceTimersByTimeAsync(250);
-    original.applyRefresh({ ...source, name: 'Renamed', collapsed: true });
+    original.applyRefresh({ ...source, name: 'Renamed', position: 2048 });
     configResponse.resolve(Response.json({ ...source, version: 2, working: { ...config, search: 'draft' } }));
     await vi.waitFor(() => expect(original.pending).toBe(false));
     expect(original.name).toBe('Renamed');
-    expect(original.collapsed).toBe(true);
+    expect(original.position).toBe(2048);
     original.destroy();
   });
 });
@@ -576,7 +576,6 @@ describe('ExplorerController', () => {
       id: '33333333-3333-4333-8333-333333333333',
       name: 'Library',
       position: 1024,
-      collapsed: false,
       working: { ...config },
       saved: { ...config },
       version: 1,

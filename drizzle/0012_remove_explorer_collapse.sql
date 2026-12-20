@@ -1,0 +1,1 @@
+ALTER TABLE "media_explorers" DROP COLUMN "collapsed";

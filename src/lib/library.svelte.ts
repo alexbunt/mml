@@ -47,7 +47,6 @@ type LayoutAction =
   | { kind: 'add'; id: string; name: string }
   | { kind: 'duplicate'; id: string; sourceId: string; sourceVersion: number; name: string; working: ExplorerInstance['working'] }
   | { kind: 'rename'; id: string; name: string }
-  | { kind: 'collapse'; id: string; collapsed: boolean }
   | { kind: 'remove'; id: string }
   | { kind: 'reorder'; ids: string[] };
 
