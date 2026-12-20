@@ -1,12 +1,12 @@
 import { and, asc, eq, sql } from 'drizzle-orm';
 import {
   cloneExplorerConfig,
-  defaultExplorerConfig,
   explorerInstanceSchema,
   type ExplorerConfig,
   type ExplorerInstance
 } from '../explorer';
 import { db } from './db';
+import { defaultExplorerConfigForOwner } from './explorer-presets';
 import { explorerLayouts, mediaExplorers } from './movie-schema';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -16,7 +16,6 @@ const explorerColumns = {
   name: mediaExplorers.name,
   position: mediaExplorers.position,
   working: mediaExplorers.working,
-  saved: mediaExplorers.saved,
   version: mediaExplorers.version,
   updatedAt: mediaExplorers.updatedAt
 };
@@ -53,18 +52,17 @@ export async function readExplorer(
 
 export async function ensureExplorers(tx: Tx, userId: string): Promise<ExplorerInstance[]> {
   await lockExplorersOwner(tx, userId);
+  const config = await defaultExplorerConfigForOwner(tx, userId);
   const [layout] = await tx.select().from(explorerLayouts).where(eq(explorerLayouts.userId, userId));
   if (layout) return selectExplorers(tx, userId);
   await tx.insert(explorerLayouts).values({ userId });
   const existing = await selectExplorers(tx, userId);
   if (existing.length > 0) return existing;
-  const config = defaultExplorerConfig();
   const initial: ExplorerInstance = {
     id: crypto.randomUUID(),
     name: 'Library',
     position: 1024,
     working: config,
-    saved: cloneExplorerConfig(config),
     version: 1,
     updatedAt: new Date().toISOString()
   };
@@ -76,13 +74,11 @@ export async function updateExplorerConfig(
   tx: Tx,
   userId: string,
   current: ExplorerInstance,
-  working: ExplorerConfig,
-  saved: ExplorerConfig
+  working: ExplorerConfig
 ): Promise<ExplorerInstance> {
   const next: ExplorerInstance = {
     ...current,
     working: cloneExplorerConfig(working),
-    saved: cloneExplorerConfig(saved),
     version: current.version + 1,
     updatedAt: new Date().toISOString()
   };
@@ -90,7 +86,6 @@ export async function updateExplorerConfig(
     .update(mediaExplorers)
     .set({
       working: next.working,
-      saved: next.saved,
       version: next.version,
       updatedAt: next.updatedAt
     })

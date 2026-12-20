@@ -6,9 +6,9 @@ import {
   sortReferences,
   type CatalogEntry
 } from './catalog';
-import { z } from 'zod';
-import { cloneExplorerConfig, explorerInstanceSchema, type ExplorerInstance } from './explorer';
+import { explorerInstanceSchema, explorerStackSchema, type ExplorerInstance, type ExplorerStack } from './explorer';
 import { ExplorerController } from './explorer-store.svelte';
+import { ExplorerPresets } from './explorer-presets.svelte';
 import {
   changeStatus,
   groupLibrary,
@@ -38,14 +38,8 @@ import {
 export type Row = { entryId: string; tracking: Tracking };
 export type PendingRow = Row & { entry: CatalogEntry };
 
-const explorerLayoutSchema = z.object({
-  revision: z.number().int().nonnegative(),
-  explorers: z.array(explorerInstanceSchema)
-});
-type ExplorerLayout = z.infer<typeof explorerLayoutSchema>;
 type LayoutAction =
   | { kind: 'add'; id: string; name: string }
-  | { kind: 'duplicate'; id: string; sourceId: string; sourceVersion: number; name: string; working: ExplorerInstance['working'] }
   | { kind: 'rename'; id: string; name: string }
   | { kind: 'remove'; id: string }
   | { kind: 'reorder'; ids: string[] };
@@ -77,6 +71,8 @@ export class Library {
   rows = $state.raw<Row[]>([]);
   catalog = $state.raw<CatalogEntry[]>([]);
   explorers = $state.raw<ExplorerController[]>([]);
+  explorerScope = $state.raw<NonNullable<ExplorerStack['scope']>>({ hiddenIds: [], aliases: {} });
+  explorerPresets = new ExplorerPresets((path, init) => this.request(path, init));
   ownedEditionIds: ReadonlySet<string> = $state.raw(new Set<string>());
   loading = $state(true);
   syncing = $state(false);
@@ -100,6 +96,11 @@ export class Library {
   }
 
   canonicalIdOf(entryId: string): string {
+    const seen = new Set<string>();
+    while (this.explorerScope.aliases[entryId] && !seen.has(entryId)) {
+      seen.add(entryId);
+      entryId = this.explorerScope.aliases[entryId];
+    }
     return entryId;
   }
 
@@ -155,7 +156,10 @@ export class Library {
 
   start() {
     this.active = true;
-    const focus = () => void this.refresh();
+    const focus = () => {
+      void this.refresh();
+      this.explorerPresets.refreshOnFocus();
+    };
     window.addEventListener('focus', focus);
     void this.refresh();
     return () => {
@@ -175,11 +179,14 @@ export class Library {
     this.layoutPending = false;
     this.layoutRetryable = false;
     this.layoutError = '';
+    this.explorerScope = { hiddenIds: [], aliases: {} };
+    this.explorerPresets.clear();
   }
 
-  private applyLayout(layout: ExplorerLayout) {
+  private applyLayout(layout: ExplorerStack) {
     if (layout.revision < this.layoutRevision) return;
     this.layoutRevision = layout.revision;
+    if (layout.scope) this.explorerScope = layout.scope;
     this.reconcileExplorers(layout.explorers);
   }
 
@@ -190,18 +197,6 @@ export class Library {
 
   addExplorer() {
     return this.changeExplorerLayout({ kind: 'add', id: crypto.randomUUID(), name: 'Explorer' });
-  }
-
-  duplicateExplorer(source: ExplorerController) {
-    if (source.pending) return Promise.resolve();
-    return this.changeExplorerLayout({
-      kind: 'duplicate',
-      id: crypto.randomUUID(),
-      sourceId: source.id,
-      sourceVersion: source.version,
-      name: `${source.name} copy`.slice(0, 120),
-      working: cloneExplorerConfig(source.working)
-    });
   }
 
   retryExplorerLayout() {
@@ -221,7 +216,7 @@ export class Library {
       });
       const data = await res.json().catch(() => null);
       if (!this.active || generation !== this.generation) return;
-      const layout = explorerLayoutSchema.safeParse(data);
+      const layout = explorerStackSchema.safeParse(data);
       if (res.status === 409 && layout.success) {
         this.applyLayout(layout.data);
         this.failedLayout = undefined;
@@ -232,7 +227,7 @@ export class Library {
         this.layoutRetryable = !!this.failedLayout;
         this.layoutError = data?.message || 'Could not change Explorers.';
       } else {
-        this.applyLayout(explorerLayoutSchema.parse(data));
+        this.applyLayout(explorerStackSchema.parse(data));
         this.failedLayout = undefined;
         this.layoutRetryable = false;
       }
@@ -311,15 +306,26 @@ export class Library {
         this.response<CatalogEntry[]>(catalogRes, 'Could not load catalog.'),
         this.response<LibraryEntry[]>(trackingRes, 'Could not load library.'),
         this.response<string[]>(ownershipRes, 'Could not load ownership.'),
-        this.response<ExplorerLayout>(explorersRes, 'Could not load explorer views.')
+        this.response<ExplorerStack>(explorersRes, 'Could not load explorer views.')
       ]);
       if (!this.active || generation !== this.generation || read !== this.readGeneration) return;
-      const entries = new Map(catalog.map((entry) => [entry.id, entry]));
-      for (const item of tracking) entries.set(item.entry.id, item.entry);
-      this.catalog = [...entries.values()];
-      this.rows = tracking.map(({ entry, tracking }) => ({ entryId: entry.id, tracking }));
-      this.ownedEditionIds = new Set(owned);
-      if (!this.layoutPending && !this.failedLayout) this.applyLayout(explorerLayoutSchema.parse(explorers));
+      if (!Array.isArray(catalog)) throw new Error('Could not load catalog.');
+      const rows = tracking.map(({ entry, tracking }) => ({ entryId: entry.id, tracking }));
+      const ownedEditionIds = new Set(owned);
+      const layout = explorerStackSchema.parse(explorers);
+      if (tracking.length) {
+        const indexes = new Map<string, number>();
+        for (let i = 0; i < catalog.length; i++) indexes.set(catalog[i].id, i);
+        for (const { entry } of tracking) {
+          const index = indexes.get(entry.id);
+          if (index !== undefined) catalog[index] = entry;
+        }
+      }
+      this.catalog = catalog;
+      this.rows = rows;
+      this.ownedEditionIds = ownedEditionIds;
+      if (layout.scope) this.explorerScope = layout.scope;
+      if (!this.layoutPending && !this.failedLayout) this.applyLayout(layout);
       this.stale = false;
       if (!this.retryableWrite) this.warning = '';
       if (revalidate) {

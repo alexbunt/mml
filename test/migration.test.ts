@@ -6,7 +6,6 @@ import { drizzle } from 'drizzle-orm/postgres-js';
 import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import postgres from 'postgres';
 import type { CatalogEntry } from '../src/lib/catalog';
-import { defaultExplorerConfig } from '../src/lib/explorer';
 import {
   attachVerifiedReferenceInDb,
   catalogEntryColumns,
@@ -182,13 +181,25 @@ test.skipIf(!integration)(
         await execMigrationFile(sql, 'drizzle/0010_media_explorers.sql');
         await execMigrationFile(sql, 'drizzle/0011_quiet_spectrum.sql');
         const explorerId = crypto.randomUUID();
-        const working = { ...defaultExplorerConfig(), search: 'Perfect Blue' };
-        const saved = defaultExplorerConfig();
+        const saved = {
+          version: 1,
+          search: 'Old restore point',
+          format: '',
+          status: '',
+          priority: '',
+          tag: '',
+          sort: 'Recent',
+          layout: 'cards',
+          cardSettings: {},
+          tableSettings: {}
+        };
+        const working = { ...saved, version: 2, membership: 'tracked', selectedIds: null, search: 'Perfect Blue' };
         await sql`
           INSERT INTO "media_explorers" ("id", "user_id", "name", "position", "collapsed", "working", "saved", "version", "updated_at")
-          VALUES (${explorerId}, ${aliceId}, 'My view', 1024, true, ${sql.json(working)}, ${sql.json(saved)}, 2, ${updatedAt})
+          VALUES (${explorerId}, ${aliceId}, 'My view', 1024, true, ${sql.json({ ...saved, search: 'Perfect Blue' })}, ${sql.json(saved)}, 2, ${updatedAt})
         `;
         await execMigrationFile(sql, 'drizzle/0012_remove_explorer_collapse.sql');
+        await execMigrationFile(sql, 'drizzle/0013_explorer_presets.sql');
         const legacyReceipts = await sql`
           SELECT "payload" FROM "tracking_mutations" WHERE "user_id" = ${aliceId} AND "id" = ${keyA}
         `;
@@ -200,9 +211,9 @@ test.skipIf(!integration)(
 
         // Verify converted data through Drizzle against the new schema.
         const db = drizzle(sql, { schema: { ...authSchema, ...mediaSchema } });
-        expect(await db.select().from(mediaExplorers)).toEqual([{
+        expect(await db.select().from(mediaExplorers) as unknown).toEqual([{
           id: explorerId, userId: aliceId, name: 'My view', position: 1024,
-          working, saved, version: 2, updatedAt
+          working, version: 2, updatedAt
         }]);
 
         const catalogRows = (await db.select(catalogEntryColumns).from(catalog)) as CatalogEntry[];

@@ -10,13 +10,12 @@ import {
 } from './explorer';
 
 export type ExplorerRequester = (path: string, init?: RequestInit) => Promise<Response>;
-export type ExplorerPendingAction = 'working' | 'save' | 'restore' | null;
+export type ExplorerPendingAction = 'working' | null;
 
 type FailedOp = {
-  kind: 'working' | 'save' | 'restore';
   key: string;
   version: number;
-  working?: ExplorerConfig;
+  working: ExplorerConfig;
 };
 
 export class ExplorerController {
@@ -24,8 +23,8 @@ export class ExplorerController {
   name = $state('');
   position = $state(1024);
   working = $state.raw<ExplorerConfig>(defaultExplorerConfig());
+  appliedPresetId = $state<string>();
   confirmedWorking = $state.raw<ExplorerConfig>(defaultExplorerConfig());
-  confirmedSaved = $state.raw<ExplorerConfig>(defaultExplorerConfig());
   version = $state(1);
   updatedAt = $state('');
   pendingAction = $state<ExplorerPendingAction>(null);
@@ -35,7 +34,6 @@ export class ExplorerController {
   statusMessage = $state('');
 
   pending = $derived(this.pendingAction !== null);
-  modified = $derived(!explorerConfigsEqual(this.working, this.confirmedSaved));
   unsavedWorking = $derived(!explorerConfigsEqual(this.working, this.confirmedWorking));
 
   private requester: ExplorerRequester;
@@ -54,7 +52,6 @@ export class ExplorerController {
     this.position = initial.position;
     this.working = cloneExplorerConfig(initial.working);
     this.confirmedWorking = cloneExplorerConfig(initial.working);
-    this.confirmedSaved = cloneExplorerConfig(initial.saved);
     this.version = initial.version;
     this.updatedAt = initial.updatedAt;
   }
@@ -77,7 +74,6 @@ export class ExplorerController {
     const hasDraft = this.hasLocalDraft();
     this.updatedAt = remote.updatedAt;
     this.confirmedWorking = cloneExplorerConfig(remote.working);
-    this.confirmedSaved = cloneExplorerConfig(remote.saved);
 
     if (hasDraft) {
       if (this.conflict) this.version = remote.version;
@@ -96,7 +92,7 @@ export class ExplorerController {
       version: EXPLORER_CONFIG_VERSION
     };
     if (explorerConfigsEqual(next, this.working)) return;
-    this.working = next;
+    this.working = cloneExplorerConfig(next);
     this.editSequence += 1;
     this.statusMessage = '';
     this.clearTimer();
@@ -117,14 +113,16 @@ export class ExplorerController {
     }, this.debounceMs);
   }
 
+  applyPreset(preset: { id: string; config: ExplorerConfig }): void {
+    this.appliedPresetId = preset.id;
+    this.updateWorking(cloneExplorerConfig(preset.config), { immediate: true });
+  }
+
   resetFilters(): void {
     this.updateWorking(
       {
         search: '',
-        format: '',
-        status: '',
-        priority: '',
-        tag: ''
+        filter: { kind: 'group', op: 'all', children: [] }
       },
       { immediate: true }
     );
@@ -137,44 +135,14 @@ export class ExplorerController {
     );
   }
 
-  save(): Promise<void> {
-    if (!this.active || this.pending) return Promise.resolve();
-    this.clearTimer();
-    this.conflict = false;
-    this.failedOp = null;
-    this.retryable = false;
-    this.error = '';
-    this.statusMessage = '';
-    return this.send({ kind: 'save', working: cloneExplorerConfig(this.working) });
-  }
-
-  restore(): Promise<void> {
-    if (!this.active || this.pending || !this.modified) return Promise.resolve();
-    this.clearTimer();
-    this.conflict = false;
-    this.failedOp = null;
-    this.retryable = false;
-    this.error = '';
-    this.statusMessage = '';
-    return this.send({ kind: 'restore' });
-  }
-
   retry(): Promise<void> {
     if (!this.active || this.pending || !this.failedOp) return Promise.resolve();
     this.clearTimer();
     const failed = this.failedOp;
-    if (failed.kind === 'restore') {
-      return this.send({ kind: 'restore' }, { key: failed.key, version: failed.version });
-    }
-    const unchanged =
-      failed.working !== undefined && explorerConfigsEqual(this.working, failed.working);
-    if (unchanged) {
-      return this.send(
-        { kind: failed.kind, working: cloneExplorerConfig(failed.working!) },
-        { key: failed.key, version: failed.version }
-      );
-    }
-    return this.send({ kind: failed.kind, working: cloneExplorerConfig(this.working) });
+    return this.send(
+      { kind: 'working', working: cloneExplorerConfig(failed.working) },
+      { key: failed.key, version: failed.version }
+    );
   }
 
   applyDraft(): Promise<void> {
@@ -219,26 +187,19 @@ export class ExplorerController {
 
   private applyServerSnapshot(remote: ExplorerInstance): void {
     this.confirmedWorking = cloneExplorerConfig(remote.working);
-    this.confirmedSaved = cloneExplorerConfig(remote.saved);
     this.version = remote.version;
     this.updatedAt = remote.updatedAt;
   }
 
   private async send(
-    op:
-      | { kind: 'working'; working: ExplorerConfig }
-      | { kind: 'save'; working: ExplorerConfig }
-      | { kind: 'restore' },
+    op: { kind: 'working'; working: ExplorerConfig },
     replay?: { key: string; version: number }
   ): Promise<void> {
     if (!this.active || this.pending) return;
     const key = replay?.key ?? crypto.randomUUID();
     const version = replay?.version ?? this.version;
-    const body: ExplorerMutation =
-      op.kind === 'restore'
-        ? { kind: 'restore', id: this.id, version }
-        : { kind: op.kind, id: this.id, version, working: op.working };
-    const sentWorking = op.kind === 'restore' ? undefined : cloneExplorerConfig(op.working);
+    const body: ExplorerMutation = { kind: 'working', id: this.id, version, working: op.working };
+    const sentWorking = cloneExplorerConfig(op.working);
     const generation = this.writeGeneration;
     const seqAtSend = this.editSequence;
 
@@ -283,7 +244,7 @@ export class ExplorerController {
           this.failedOp = null;
           this.retryable = false;
         } else {
-          this.failedOp = { kind: op.kind, key, version, working: sentWorking };
+          this.failedOp = { key, version, working: sentWorking };
           this.retryable = true;
         }
         this.error = message;
@@ -299,10 +260,8 @@ export class ExplorerController {
       this.conflict = false;
       this.error = '';
 
-      if (this.editSequence === seqAtSend) {
+      if (this.editSequence === seqAtSend && explorerConfigsEqual(this.working, sentWorking)) {
         this.working = cloneExplorerConfig(confirmed.working);
-        if (op.kind === 'save') this.statusMessage = 'View saved';
-        else if (op.kind === 'restore') this.statusMessage = 'View restored';
       }
     } catch (cause) {
       if (!this.active || generation !== this.writeGeneration) return;
@@ -311,7 +270,7 @@ export class ExplorerController {
           ? cause.status
           : 0;
       if (status === 401) return;
-      this.failedOp = { kind: op.kind, key, version, working: sentWorking };
+      this.failedOp = { key, version, working: sentWorking };
       this.retryable = true;
       this.error = cause instanceof Error && cause.message ? cause.message : 'Could not save view.';
     } finally {

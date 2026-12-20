@@ -92,6 +92,13 @@
       "when": 1797725152738,
       "tag": "0012_remove_explorer_collapse",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797728266114,
+      "tag": "0013_explorer_presets",
+      "breakpoints": true
     }
   ]
 }

@@ -37,7 +37,7 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
       .from(explorerMutations)
       .where(and(eq(explorerMutations.userId, userId), eq(explorerMutations.id, key.data)));
     if (previous) {
-      if (previous.kind !== mutation.kind || previous.payload !== payload)
+      if (previous.payload !== payload)
         return error('Mutation ID already used for a different operation.', 409);
       const existing = await readExplorer(tx, userId, previous.explorerId);
       if (!existing) return error('Explorer not found.', 404);
@@ -48,14 +48,11 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
     if (!current) return error('Explorer not found.', 404);
     if (current.version !== mutation.version) return Response.json(current, { status: 409 });
 
-    const nextWorking = mutation.kind === 'restore' ? current.saved : mutation.working;
-    const nextSaved = mutation.kind === 'save' ? mutation.working : current.saved;
-    const updated = await updateExplorerConfig(tx, userId, current, nextWorking, nextSaved);
+    const updated = await updateExplorerConfig(tx, userId, current, mutation.working);
     await tx.insert(explorerMutations).values({
       userId,
       id: key.data,
       explorerId: current.id,
-      kind: mutation.kind,
       payload
     });
     return Response.json(updated);

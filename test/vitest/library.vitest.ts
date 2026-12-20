@@ -481,7 +481,7 @@ describe('Explorer layout refresh', () => {
     const config = defaultExplorerConfig();
     const source: ExplorerInstance = {
       id: crypto.randomUUID(), name: 'Library', position: 1024,
-      working: config, saved: config, version: 1, updatedAt: '2026-12-19T00:00:00.000Z'
+      working: config, version: 1, updatedAt: '2026-12-19T00:00:00.000Z'
     };
     const stale = Promise.withResolvers<Response>();
     const pending = Promise.withResolvers<Response>();
@@ -517,12 +517,12 @@ describe('Explorer layout refresh', () => {
 });
 
 describe('Explorer layout', () => {
-  it('duplicates a local draft, preserves layout metadata across config responses, and retries a lost layout response', async () => {
+  it('preserves layout metadata across config responses and retries a lost layout response', async () => {
     vi.useFakeTimers();
     const config = defaultExplorerConfig();
     const source: ExplorerInstance = {
       id: crypto.randomUUID(), name: 'Original', position: 1024,
-      working: config, saved: { ...config, search: 'saved' }, version: 1,
+      working: config, version: 1,
       updatedAt: '2026-12-19T00:00:00.000Z'
     };
     const requests: Array<{ key: string | null; body: Record<string, unknown> }> = [];
@@ -536,9 +536,7 @@ describe('Explorer layout', () => {
         requests.push({ key: new Headers(init.headers).get('Idempotency-Key'), body });
         if (lost) {
           lost = false;
-          layout = { revision: 2, explorers: [source, {
-            ...source, id: body.id, name: body.name, working: body.working, position: 2048
-          }] };
+          layout = { revision: 2, explorers: [{ ...source, name: body.name }] };
           throw new TypeError('Lost response');
         }
         return Response.json(layout);
@@ -551,13 +549,12 @@ describe('Explorer layout', () => {
     await library.refresh(false);
     const original = library.explorers[0];
     original.updateWorking({ search: 'draft' });
-    await library.duplicateExplorer(original);
+    await library.changeExplorerLayout({ kind: 'rename', id: source.id, name: 'Renamed' });
     expect(library.layoutRetryable).toBe(true);
-    expect(requests[0].body).toMatchObject({ sourceVersion: 1, working: { search: 'draft' } });
+    expect(requests[0].body).toMatchObject({ kind: 'rename', id: source.id, name: 'Renamed' });
     await library.retryExplorerLayout();
     expect(requests[1]).toEqual(requests[0]);
-    expect(library.explorers[1].working.search).toBe('draft');
-    expect(library.explorers[1].confirmedSaved.search).toBe('saved');
+    expect(library.explorers[0].working.search).toBe('draft');
 
     await vi.advanceTimersByTimeAsync(250);
     original.applyRefresh({ ...source, name: 'Renamed', position: 2048 });
@@ -577,12 +574,26 @@ describe('ExplorerController', () => {
       name: 'Library',
       position: 1024,
       working: { ...config },
-      saved: { ...config },
       version: 1,
       updatedAt: '2026-12-19T00:00:00.000Z',
       ...overrides
     };
   }
+
+  it('copies nested filter and sort edits by value', () => {
+    const controller = new ExplorerController(makeExplorer(), async () => Response.json({}));
+    const filter = {
+      kind: 'group' as const, op: 'all' as const,
+      children: [{ kind: 'predicate' as const, fieldId: 'title', operator: 'contains', value: 'Dune' }]
+    };
+    const sorts = [{ fieldId: 'title', direction: 'asc' as const, missing: 'last' as const }];
+    controller.updateWorking({ filter, sorts });
+    filter.children[0].value = 'Arrival';
+    sorts[0].fieldId = 'rating';
+    expect(controller.working.filter.children[0]).toMatchObject({ value: 'Dune' });
+    expect(controller.working.sorts[0].fieldId).toBe('title');
+    controller.destroy();
+  });
 
   it('coalesces overlapping working edits, ignores stale refreshes, and preserves drafts on focus refresh', async () => {
     vi.useFakeTimers();
@@ -602,9 +613,7 @@ describe('ExplorerController', () => {
       200
     );
 
-    expect(controller.modified).toBe(false);
     controller.updateWorking({ search: 'du' });
-    expect(controller.modified).toBe(true);
     expect(calls).toHaveLength(0);
 
     // Focus refresh during debounce must NOT erase the local draft.
@@ -677,8 +686,7 @@ describe('ExplorerController', () => {
         return Response.json({
           ...base,
           version: 2,
-          working: body.working,
-          saved: body.working
+          working: body.working
         });
       }
       if (attempt === 3) {
@@ -686,8 +694,7 @@ describe('ExplorerController', () => {
           {
             ...base,
             version: 3,
-            working: { ...base.working, search: 'remote' },
-            saved: { ...base.saved, search: 'saved-view' }
+            working: { ...base.working, search: 'remote' }
           },
           { status: 409 }
         );
@@ -695,8 +702,7 @@ describe('ExplorerController', () => {
       return Response.json({
         ...base,
         version: 4,
-        working: body.working,
-        saved: { ...base.saved, search: 'saved-view' }
+        working: body.working
       });
     });
 

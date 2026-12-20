@@ -35,6 +35,7 @@
   import AdminPanel from './AdminPanel.svelte';
   import Editor from './Editor.svelte';
   import MediaExplorer from './MediaExplorer.svelte';
+  import ExplorerPresets from './ExplorerPresets.svelte';
   import { prepareExplorer, type ExplorerSort } from './explorer';
   import type { ExplorerController } from './explorer-store.svelte';
   import {
@@ -65,6 +66,7 @@
   let userMenuOpen = $state(false);
   let userMenuEl: HTMLDivElement | undefined;
   let explorerMenu = $state.raw<{ id: string; trigger: HTMLButtonElement }>();
+  let presetDialog = $state.raw<{ controller: ExplorerController; trigger: HTMLButtonElement }>();
   function closeExplorerMenu() {
     explorerMenu?.trigger.focus();
     explorerMenu = undefined;
@@ -90,6 +92,18 @@
     if (!library.layoutError) renaming = undefined;
   }
   const explorer = $derived(prepareExplorer({ catalog: library.catalog, items: library.items }));
+  const libraryExplorer = $derived.by(() => {
+    const hidden = new Set(library.explorerScope?.hiddenIds ?? []);
+    const aliases = new Map(Object.entries(library.explorerScope?.aliases ?? {}));
+    const visible = (id: string) => !hidden.has(id) && !hidden.has(aliases.get(id) ?? id);
+    const catalog = library.catalog.filter((entry) => visible(entry.id));
+    const permitted = new Set(catalog.map((entry) => entry.id));
+    return prepareExplorer({
+      catalog,
+      items: library.items.filter((item) => visible(item.entry.id) && permitted.has(item.entry.id)),
+      aliases
+    });
+  });
   const rollups = $derived(explorer.rollups);
   const seriesWithNonTvParts = $derived(explorer.nonTvSeries);
   const watching = $derived(
@@ -533,7 +547,7 @@
     {/if}
     {#snippet explorerView(controller?: ExplorerController)}
       <MediaExplorer
-        context={explorer}
+        context={controller ? libraryExplorer : explorer}
         {controller}
         favourites={tab === 'Favourites'}
         pending={library.pending}
@@ -581,11 +595,10 @@
           <div class="between mb-4">
             <div class="flex flex-wrap items-center gap-2.5">
               <h2>{controller.name}</h2>
-              {#if controller.modified}<span class="explorer-badge">Modified</span>{/if}
-              {#if controller.pendingAction === 'working' || controller.pendingAction === 'save' || controller.pendingAction === 'restore'}
+              {#if controller.pendingAction === 'working'}
                 <span class="explorer-status" role="status">
                   <LoaderCircle class="motion-safe:animate-spin" size={14} />
-                  {controller.pendingAction === 'working' ? 'Saving view…' : controller.pendingAction === 'save' ? 'Saving…' : 'Restoring…'}
+                  Saving view…
                 </span>
               {:else if controller.statusMessage}
                 <span class="explorer-status" role="status">{controller.statusMessage}</span>
@@ -604,11 +617,13 @@
               ><Ellipsis size={18} /></button>
               {#if expanded}
                 <div class="dropdown">
-                  {@render explorerAction('Save', () => void controller.save(), controller.pending)}
-                  {@render explorerAction('Restore', () => void controller.restore(), !controller.modified || controller.pending)}
-                  {@render explorerAction('Reset display', () => controller.resetDisplay(), controller.pendingAction === 'restore')}
+                  <button type="button" class="dropdown-item" onclick={() => {
+                    if (!explorerMenu) return;
+                    presetDialog = { controller, trigger: explorerMenu.trigger };
+                    explorerMenu = undefined;
+                  }}>Presets…</button>
+                  {@render explorerAction('Reset display', () => controller.resetDisplay(), false)}
                   {@render explorerAction('Rename', () => { renaming = controller.id; explorerName = controller.name; }, layoutBusy, `Rename ${controller.name}`)}
-                  {@render explorerAction('Duplicate', () => void library.duplicateExplorer(controller), layoutBusy || controller.pending, `Duplicate ${controller.name}`)}
                   {@render explorerAction('Move up', () => moveExplorer(index, -1), layoutBusy || index === 0, `Move ${controller.name} up`)}
                   {@render explorerAction('Move down', () => moveExplorer(index, 1), layoutBusy || index === library.explorers.length - 1, `Move ${controller.name} down`)}
                   {@render explorerAction('Remove', () => void library.changeExplorerLayout({ kind: 'remove', id: controller.id }), layoutBusy, `Remove ${controller.name}`)}
@@ -635,6 +650,13 @@
     {/if}
   {/if}
 </main>
+{#if presetDialog}
+  <ExplorerPresets {library} context={libraryExplorer} controller={presetDialog.controller} close={() => {
+    const trigger = presetDialog?.trigger;
+    presetDialog = undefined;
+    trigger?.focus();
+  }} />
+{/if}
 {#if editing !== undefined || editingUntracked !== null}<Editor
     {library}
     initial={editing ?? null}
@@ -767,15 +789,6 @@
   }
   .dropdown-item:hover {
     background: var(--surface);
-  }
-  .explorer-badge {
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--accent);
-    background: #b4befe1a;
-    border: 1px solid #b4befe3d;
-    border-radius: 999px;
-    padding: 2px 9px;
   }
   .explorer-status {
     display: inline-flex;

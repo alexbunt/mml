@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { RequestHandler } from '@sveltejs/kit';
 import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -14,25 +15,25 @@ import { catalog, catalogMutations, tracking } from '#lib/server/movie-schema.ts
 
 const additionSchema = z.strictObject({ entry: catalogEntrySchema, track: z.boolean() });
 
-async function readCatalogEtag() {
-  const [meta] = await db
-    .select({
-      etag: sql<string>`'W/"catalog-' || count(*) || '-' || coalesce(sum(${catalog.revision}), 0) || '"'`
-    })
-    .from(catalog);
-  return meta?.etag ?? 'W/"catalog-0-0"';
-}
-
 export const GET: RequestHandler = async ({ request }) => {
-  const match = request.headers.get('If-None-Match');
-  if (match) {
-    const etag = await readCatalogEtag();
-    if (match === etag) return new Response(null, { status: 304, headers: { etag } });
-  }
   const rows = await db
     .select({ entry: catalogEntryColumns, revision: catalog.revision })
-    .from(catalog);
-  const etag = `W/"catalog-${rows.length}-${rows.reduce((sum, row) => sum + row.revision, 0)}"`;
+    .from(catalog)
+    .where(sql`${catalog.id} not in (
+      with recursive blocked_entries(id) as (
+        select id from catalog where blocked
+        union
+        select child.id from catalog child
+        join blocked_entries parent on child.parent_id = parent.id
+      )
+      select id from blocked_entries
+    )`)
+    .orderBy(catalog.id);
+  const hash = createHash('sha256');
+  for (const row of rows) hash.update(`${row.entry.id}:${row.revision}\n`);
+  const etag = `W/"catalog-${hash.digest('hex')}"`;
+  if (request.headers.get('If-None-Match') === etag)
+    return new Response(null, { status: 304, headers: { etag } });
   return Response.json(
     rows.map((row) => row.entry as CatalogEntry),
     { headers: { etag } }

@@ -51,6 +51,20 @@ A user’s assessment of a **Catalog entry**, shareable through their **Profile*
 **Notes**:
 A user’s private remarks about a **Catalog entry**, never shared through their **Profile**.
 
+### Explorers
+
+**Explorer**:
+A named view of media in a user’s dashboard. Its name is independent of any **Explorer preset** it uses.
+
+**Explorer preset**:
+A named snapshot of which media an **Explorer** shows and how it displays them, independent of the Explorer’s name and position. Applying it copies the settings without creating a link; user-created presets are private.
+
+**Default Explorer preset**:
+The **Explorer preset** used to configure a newly created **Explorer**. It starts as Tracked and can be changed by the user.
+
+**Starter presets**:
+Tracked, All, and Untracked: the **Explorer presets** every user starts with. They can be renamed or deleted like any other preset.
+
 ### Collections & Visibility
 
 **Collection**:

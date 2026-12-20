@@ -6,7 +6,7 @@ import {
   type PartEntry,
   type ProviderReference
 } from '../src/lib/catalog';
-import { defaultExplorerConfig, type ExplorerInstance, type ExplorerStack } from '../src/lib/explorer';
+import { defaultExplorerConfig, explorerConfigSchema, type ExplorerConfig, type ExplorerInstance, type ExplorerStack, type ExplorerPresetState } from '../src/lib/explorer';
 import {
   attachVerifiedReferenceInDb,
   findCatalogClaims,
@@ -20,6 +20,7 @@ import {
   catalog,
   catalogMutations,
   explorerMutations,
+  explorerPresets,
   fetchJobs,
   fetchProviders,
   mediaExplorers,
@@ -146,6 +147,23 @@ function getExplorerLayout(account: Account) {
 
 function putExplorerLayout(account: Account, body: unknown, key = crypto.randomUUID()) {
   return fetch(`${origin}/api/explorers/layout`, {
+    method: 'PUT',
+    headers: {
+      cookie: account.cookie, origin, 'Content-Type': 'application/json',
+      'X-MML-User': account.id, 'Idempotency-Key': key
+    },
+    body: JSON.stringify(body)
+  });
+}
+
+function getPresets(account: Account) {
+  return fetch(`${origin}/api/explorers/presets`, {
+    headers: { cookie: account.cookie, 'X-MML-User': account.id }
+  });
+}
+
+function putPreset(account: Account, body: unknown, key = crypto.randomUUID()) {
+  return fetch(`${origin}/api/explorers/presets`, {
     method: 'PUT',
     headers: {
       cookie: account.cookie, origin, 'Content-Type': 'application/json',
@@ -2844,7 +2862,7 @@ test.skipIf(!integration)(
 );
 
 test.skipIf(!integration)(
-  'media explorers initialize equally, isolate accounts, enforce versions, and handle replay-safe working/save/restore',
+  'media explorers initialize equally, isolate accounts, enforce versions, and replay working changes safely',
   async () => {
     const [alice, bob] = await Promise.all([registerUser(), registerUser()]);
     try {
@@ -2859,7 +2877,6 @@ test.skipIf(!integration)(
       expect(initial.name).toBe('Library');
       expect(initial.version).toBe(1);
       expect(initial.working).toEqual(defaultExplorerConfig());
-      expect(initial.saved).toEqual(defaultExplorerConfig());
 
       const bobList = await json<ExplorerInstance[]>(await getExplorers(bob));
       expect(bobList).toHaveLength(1);
@@ -2868,20 +2885,24 @@ test.skipIf(!integration)(
       const { library: aliceMovie } = await save(alice, entry('Explorer test film', 2026), true);
       expect(aliceMovie).not.toBeNull();
 
-      // Lost response on Save -> idempotent replay returns same confirmed state.
+      // Lost response on a working update -> idempotent replay returns confirmed state.
       const savedConfig = {
         ...defaultExplorerConfig(),
         search: 'arrival',
-        format: 'movie' as const,
-        status: 'in-progress' as const,
-        priority: 'high' as const,
-        tag: 'sci-fi',
-        sort: 'Rating' as const,
+        filter: {
+          kind: 'group' as const, op: 'all' as const, children: [
+            { kind: 'predicate' as const, fieldId: 'format', operator: 'eq', value: 'movie' },
+            { kind: 'predicate' as const, fieldId: 'status', operator: 'eq', value: 'in-progress' },
+            { kind: 'predicate' as const, fieldId: 'priority', operator: 'eq', value: 'high' },
+            { kind: 'predicate' as const, fieldId: 'tag', operator: 'contains', value: 'sci-fi' }
+          ]
+        },
+        sorts: [{ fieldId: 'rating', direction: 'desc' as const, missing: 'last' as const }],
         layout: 'table' as const
       };
       const saveKey = crypto.randomUUID();
       const savePayload = {
-        kind: 'save' as const,
+        kind: 'working' as const,
         id: initial.id,
         version: initial.version,
         working: savedConfig
@@ -2895,13 +2916,12 @@ test.skipIf(!integration)(
       );
       expect(replayedSave.version).toBe(2);
       expect(replayedSave.working).toEqual(savedConfig);
-      expect(replayedSave.saved).toEqual(savedConfig);
 
-      // Edit working view only -> saved snapshot stays at savedConfig.
+      // A newer working edit survives replay of the earlier update.
       const editedWorking = {
         ...savedConfig,
         search: 'dune',
-        sort: 'Title' as const,
+        sorts: [{ fieldId: 'title', direction: 'asc' as const, missing: 'last' as const }],
         layout: 'cards' as const
       };
       const afterWorking = await json<ExplorerInstance>(
@@ -2914,9 +2934,8 @@ test.skipIf(!integration)(
       );
       expect(afterWorking.version).toBe(3);
       expect(afterWorking.working).toEqual(editedWorking);
-      expect(afterWorking.saved).toEqual(savedConfig);
 
-      // Replaying old Save receipt must NOT overwrite the newer working edit!
+      // Replaying the old receipt must not overwrite the newer working edit.
       expect(await json<ExplorerInstance>(await putExplorer(alice, savePayload, saveKey))).toEqual(
         afterWorking
       );
@@ -2944,7 +2963,6 @@ test.skipIf(!integration)(
       );
       expect(staleConflict).toEqual(afterWorking);
 
-      // Edit movie tracking, then Restore explorer -> restores saved view without undoing tracking edit.
       const updatedTracking = await json<LibraryEntry>(
         await mutate('tracking', alice, {
           ...aliceMovie!.tracking,
@@ -2952,16 +2970,6 @@ test.skipIf(!integration)(
           status: 'completed'
         })
       );
-      const restored = await json<ExplorerInstance>(
-        await putExplorer(alice, {
-          kind: 'restore',
-          id: initial.id,
-          version: afterWorking.version
-        })
-      );
-      expect(restored.version).toBe(4);
-      expect(restored.working).toEqual(savedConfig);
-      expect(restored.saved).toEqual(savedConfig);
       expect(await json<LibraryEntry[]>(await get('tracking', alice))).toEqual([updatedTracking]);
 
       // Reject malformed configurations, unknown keys, wrong versions, and invalid keys.
@@ -2969,22 +2977,22 @@ test.skipIf(!integration)(
         {
           kind: 'working',
           id: initial.id,
-          version: restored.version,
-          working: { ...savedConfig, version: 2 }
+          version: afterWorking.version,
+          working: { ...savedConfig, version: 1 }
         },
         {
           kind: 'working',
           id: initial.id,
-          version: restored.version,
+          version: afterWorking.version,
           working: { ...savedConfig, extra: 1 }
         },
         {
           kind: 'working',
           id: initial.id,
-          version: restored.version,
+          version: afterWorking.version,
           working: { ...savedConfig, layout: 'grid' }
         },
-        { kind: 'restore', id: initial.id, version: restored.version, working: savedConfig },
+        { kind: 'restore', id: initial.id, version: afterWorking.version, working: savedConfig },
         { kind: 'working', id: initial.id, version: 0, working: savedConfig }
       ]) {
         expect((await putExplorer(alice, bad)).status).toBe(400);
@@ -2993,7 +3001,7 @@ test.skipIf(!integration)(
         (
           await putExplorer(
             alice,
-            { kind: 'restore', id: initial.id, version: restored.version },
+            { kind: 'working', id: initial.id, version: afterWorking.version, working: savedConfig },
             'not-a-uuid'
           )
         ).status
@@ -3005,12 +3013,12 @@ test.skipIf(!integration)(
           await putExplorer(bob, {
             kind: 'working',
             id: initial.id,
-            version: restored.version,
+            version: afterWorking.version,
             working: { ...defaultExplorerConfig(), search: 'bob-attack' }
           })
         ).status
       ).toBe(404);
-      expect(await json<ExplorerInstance[]>(await getExplorers(alice))).toEqual([restored]);
+      expect(await json<ExplorerInstance[]>(await getExplorers(alice))).toEqual([afterWorking]);
       expect(await json<ExplorerInstance[]>(await getExplorers(bob))).toEqual(bobList);
 
       for (const account of [
@@ -3023,9 +3031,10 @@ test.skipIf(!integration)(
         expect(
           (
             await putExplorer(account, {
-              kind: 'restore',
+              kind: 'working',
               id: initial.id,
-              version: restored.version
+              version: afterWorking.version,
+              working: savedConfig
             })
           ).status
         ).toBe(401);
@@ -3048,39 +3057,225 @@ test.skipIf(!integration)(
   20000
 );
 
+test.skipIf(!integration)('legacy Explorer and preset snapshots migrate on read and write', async () => {
+  const account = await registerUser();
+  try {
+    const [instance] = await json<ExplorerInstance[]>(await getExplorers(account));
+    const state = await json<ExplorerPresetState>(await getPresets(account));
+    const preset = state.presets.find((item) => item.id === state.defaultId)!;
+    const legacy = {
+      version: 2, membership: 'all', selectedIds: [crypto.randomUUID()], search: 'legacy',
+      format: 'movie', status: 'queued', priority: 'high', tag: 'classic',
+      sort: 'Rating', layout: 'table', cardSettings: {}, tableSettings: {}
+    };
+    const migrated = explorerConfigSchema.parse(legacy);
+    await db.update(mediaExplorers).set({ working: legacy as unknown as ExplorerConfig })
+      .where(eq(mediaExplorers.id, instance.id));
+    await db.update(explorerPresets).set({ config: legacy as unknown as ExplorerConfig })
+      .where(eq(explorerPresets.id, preset.id));
+
+    const [loaded] = await json<ExplorerInstance[]>(await getExplorers(account));
+    expect(loaded.working).toEqual(migrated);
+    expect((await json<ExplorerPresetState>(await getPresets(account))).presets
+      .find((item) => item.id === preset.id)?.config).toEqual(migrated);
+
+    const stack = await json<ExplorerStack>(await getExplorerLayout(account));
+    const newId = crypto.randomUUID();
+    const added = await json<ExplorerStack>(await putExplorerLayout(account, {
+      kind: 'add', id: newId, name: 'Migrated default', revision: stack.revision
+    }));
+    expect(added.explorers.find((item) => item.id === newId)?.working).toEqual(migrated);
+
+    const updated = await json<ExplorerInstance>(await putExplorer(account, {
+      kind: 'working', id: instance.id, version: loaded.version, working: legacy
+    }));
+    expect(updated.working).toEqual(migrated);
+    const [stored] = await db.select().from(mediaExplorers).where(eq(mediaExplorers.id, instance.id));
+    expect(stored.working).toEqual(migrated);
+    const saved = await json<ExplorerPresetState>(await putPreset(account, {
+      kind: 'overwrite', id: preset.id, config: legacy, revision: state.revision
+    }));
+    expect(saved.presets.find((item) => item.id === preset.id)?.config).toEqual(migrated);
+    const [storedPreset] = await db.select().from(explorerPresets).where(eq(explorerPresets.id, preset.id));
+    expect(storedPreset.config).toEqual(migrated);
+  } finally {
+    await db.delete(user).where(eq(user.id, account.id));
+  }
+}, 20000);
+
 test.skipIf(!integration)(
-  'Explorer layout revisions preserve drafts, isolate accounts, and replay without undoing later changes',
+  'Explorer presets are private, normalized, revisioned and replay-safe',
+  async () => {
+    const [alice, bob] = await Promise.all([registerUser(), registerUser()]);
+    try {
+      let state = await json<ExplorerPresetState>(await getPresets(alice));
+      const bobInitial = await json<ExplorerPresetState>(await getPresets(bob));
+      expect(state.presets.map((preset) => preset.title).sort()).toEqual(['All', 'Tracked', 'Untracked']);
+      const tracked = state.presets.find((preset) => preset.title === 'Tracked')!;
+      expect(state.defaultId).toBe(tracked.id);
+      expect(tracked.config).toEqual(defaultExplorerConfig());
+
+      for (const account of [
+        { id: '', cookie: '' },
+        { id: alice.id, cookie: '' },
+        { id: '', cookie: alice.cookie },
+        { id: bob.id, cookie: alice.cookie }
+      ]) {
+        expect((await getPresets(account)).status).toBe(401);
+        expect((await putPreset(account, {
+          kind: 'remove', id: tracked.id, revision: state.revision
+        })).status).toBe(401);
+      }
+      expect((await putPreset(bob, {
+        kind: 'remove', id: tracked.id, revision: bobInitial.revision
+      })).status).toBe(404);
+
+      const id = crypto.randomUUID();
+      const config = {
+        ...defaultExplorerConfig(), membership: 'all' as const,
+        selectedIds: [crypto.randomUUID()], search: 'Dune', layout: 'table' as const
+      };
+      const create = { kind: 'create', id, title: '  Dune views  ', config, revision: state.revision };
+      const createKey = crypto.randomUUID();
+      const lost = await putPreset(alice, create, createKey);
+      expect(lost.status).toBe(200);
+      await lost.body?.cancel();
+      state = await json<ExplorerPresetState>(await getPresets(alice));
+      expect(state.presets.find((preset) => preset.id === id)).toEqual({ id, title: 'Dune views', config });
+
+      const collision = await putPreset(alice, {
+        kind: 'create', id: crypto.randomUUID(), title: ' dUnE VIEWS ',
+        config: defaultExplorerConfig(), revision: state.revision
+      });
+      expect(collision.status).toBe(409);
+      expect(await json<ExplorerPresetState>(await getPresets(alice))).toEqual(state);
+      expect((await putPreset(alice, {
+        kind: 'rename', id: tracked.id, title: ' DUNE VIEWS ', revision: state.revision
+      })).status).toBe(409);
+      expect((await putPreset(alice, {
+        kind: 'create', id: crypto.randomUUID(), title: '   ', config, revision: state.revision
+      })).status).toBe(400);
+
+      const staleRevision = state.revision;
+      state = await json<ExplorerPresetState>(await putPreset(alice, {
+        kind: 'default', id, revision: state.revision
+      }));
+      expect(state.defaultId).toBe(id);
+      const staleOverwrite = await json<ExplorerPresetState>(await putPreset(alice, {
+        kind: 'overwrite', id, config: defaultExplorerConfig(), revision: staleRevision
+      }), 409);
+      expect(staleOverwrite).toEqual(state);
+      expect(staleOverwrite.presets.find((preset) => preset.id === id)?.config).toEqual(config);
+
+      const revisedConfig = { ...config, search: 'Arrival' };
+      const overwrite = { kind: 'overwrite', id, config: revisedConfig, revision: state.revision };
+      const overwriteKey = crypto.randomUUID();
+      const lostOverwrite = await putPreset(alice, overwrite, overwriteKey);
+      expect(lostOverwrite.status).toBe(200);
+      await lostOverwrite.body?.cancel();
+      state = await json<ExplorerPresetState>(await getPresets(alice));
+      expect(state.defaultId).toBe(id);
+      expect(state.presets.find((preset) => preset.id === id)).toEqual({
+        id, title: 'Dune views', config: revisedConfig
+      });
+      state = await json<ExplorerPresetState>(await putPreset(alice, {
+        kind: 'rename', id, title: 'New title', revision: state.revision
+      }));
+      expect(await json<ExplorerPresetState>(await putPreset(alice, overwrite, overwriteKey))).toEqual(state);
+      expect(state.presets.find((preset) => preset.id === id)?.title).toBe('New title');
+      const beforeAdd = await json<ExplorerStack>(await getExplorerLayout(alice));
+      const newExplorerId = crypto.randomUUID();
+      const withNew = await json<ExplorerStack>(await putExplorerLayout(alice, {
+        kind: 'add', id: newExplorerId, name: 'New view', revision: beforeAdd.revision
+      }));
+      expect(withNew.explorers.find((explorer) => explorer.id === newExplorerId)?.working).toEqual(revisedConfig);
+      expect(withNew.explorers[0].working).toEqual(beforeAdd.explorers[0].working);
+      expect(await json<ExplorerPresetState>(await putPreset(alice, create, createKey))).toEqual(state);
+      expect((await putPreset(alice, { ...create, title: 'Changed' }, createKey)).status).toBe(409);
+      expect(await json<ExplorerPresetState>(await getPresets(bob))).toEqual(bobInitial);
+
+      const competingRevision = state.revision;
+      const competing = await Promise.all([
+        putPreset(alice, { kind: 'default', id: tracked.id, revision: competingRevision }),
+        putPreset(alice, { kind: 'remove', id, revision: competingRevision })
+      ]);
+      expect(competing.map((response) => response.status).sort()).toEqual([200, 409]);
+      state = await json<ExplorerPresetState>(await getPresets(alice));
+      if (state.presets.some((preset) => preset.id === id)) {
+        state = await json<ExplorerPresetState>(await putPreset(alice, {
+          kind: 'remove', id, revision: state.revision
+        }));
+      }
+      expect(state.defaultId).toBe(tracked.id);
+      expect(state.presets.some((preset) => preset.id === id)).toBe(false);
+
+      state = await json<ExplorerPresetState>(await putPreset(alice, {
+        kind: 'remove', id: tracked.id, revision: state.revision
+      }));
+      expect(state.defaultId).toBeNull();
+      const stack = await json<ExplorerStack>(await getExplorerLayout(alice));
+      const newId = crypto.randomUUID();
+      const added = await json<ExplorerStack>(await putExplorerLayout(alice, {
+        kind: 'add', id: newId, name: 'Factory', revision: stack.revision
+      }));
+      expect(added.explorers.find((explorer) => explorer.id === newId)?.working).toEqual(defaultExplorerConfig());
+    } finally {
+      await db.delete(user).where(eq(user.id, alice.id));
+      await db.delete(user).where(eq(user.id, bob.id));
+    }
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  'concurrent preset titles cannot overwrite one another',
+  async () => {
+    const account = await registerUser();
+    try {
+      const initial = await json<ExplorerPresetState>(await getPresets(account));
+      const create = (title: string) => ({
+        kind: 'create', id: crypto.randomUUID(), title,
+        config: defaultExplorerConfig(), revision: initial.revision
+      });
+      const responses = await Promise.all([
+        putPreset(account, create('  Shared title ')),
+        putPreset(account, create('SHARED TITLE'))
+      ]);
+      expect(responses.map((response) => response.status).sort()).toEqual([200, 409]);
+      const state = await json<ExplorerPresetState>(await getPresets(account));
+      expect(state.presets.filter((preset) => preset.title.toLowerCase() === 'shared title')).toHaveLength(1);
+    } finally {
+      await db.delete(user).where(eq(user.id, account.id));
+    }
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  'Explorer layout revisions preserve working views, isolate accounts, and replay without undoing later changes',
   async () => {
     const [alice, bob] = await Promise.all([registerUser(), registerUser()]);
     try {
       let stack = await json<ExplorerStack>(await getExplorerLayout(alice));
       const original = stack.explorers[0];
       const other = await json<ExplorerStack>(await getExplorerLayout(bob));
-      const saved = { ...defaultExplorerConfig(), search: 'saved' };
+      const draft = { ...defaultExplorerConfig(), search: 'working draft' };
       const savedSource = await json<ExplorerInstance>(await putExplorer(alice, {
-        kind: 'save', id: original.id, version: original.version, working: saved
+        kind: 'working', id: original.id, version: original.version, working: draft
       }));
-      const draft = { ...saved, search: 'unsaved draft' };
       const copyId = crypto.randomUUID();
-      const duplicate = {
-        kind: 'duplicate', revision: stack.revision, id: copyId, sourceId: original.id,
-        sourceVersion: savedSource.version, name: 'Copy', working: draft
-      };
-      const duplicateKey = crypto.randomUUID();
-      stack = await json<ExplorerStack>(await putExplorerLayout(alice, duplicate, duplicateKey));
-      expect(stack.explorers[1].working).toEqual(draft);
-      expect(stack.explorers[1].saved).toEqual(saved);
+      const add = { kind: 'add', revision: stack.revision, id: copyId, name: 'Second' };
+      const addKey = crypto.randomUUID();
+      stack = await json<ExplorerStack>(await putExplorerLayout(alice, add, addKey));
+      expect(stack.explorers[0].working).toEqual(draft);
       const stale = await json<ExplorerStack>(await putExplorerLayout(alice, {
-        kind: 'rename', revision: duplicate.revision, id: original.id, name: 'Stale'
+        kind: 'rename', revision: add.revision, id: original.id, name: 'Stale'
       }), 409);
       expect(stale).toEqual(stack);
-      expect((await putExplorerLayout(alice, { ...duplicate, name: 'Changed' }, duplicateKey)).status).toBe(409);
+      expect((await putExplorerLayout(alice, { ...add, name: 'Changed' }, addKey)).status).toBe(409);
       expect((await putExplorerLayout(bob, {
         kind: 'remove', revision: other.revision, id: original.id
       })).status).toBe(404);
-      expect((await putExplorerLayout(alice, {
-        ...duplicate, revision: stack.revision, id: crypto.randomUUID(), sourceVersion: 1
-      })).status).toBe(409);
       expect((await putExplorerLayout(alice, {
         kind: 'reorder', revision: stack.revision, ids: [original.id, original.id]
       })).status).toBe(400);
@@ -3096,23 +3291,18 @@ test.skipIf(!integration)(
         kind: 'rename', revision: stack.revision, id: copyId, name: 'Renamed'
       }));
       expect(stack.explorers[0].name).toBe('Renamed');
-      const restored = await json<ExplorerInstance>(await putExplorer(alice, {
-        kind: 'restore', id: copyId, version: stack.explorers[0].version
-      }));
-      expect(restored.working).toEqual(saved);
       const unchanged = (await json<ExplorerInstance[]>(await getExplorers(alice)))[1];
       expect(unchanged.working).toEqual(savedSource.working);
-      expect(unchanged.saved).toEqual(savedSource.saved);
       expect(unchanged.version).toBe(savedSource.version);
       stack = await json<ExplorerStack>(await putExplorerLayout(alice, {
         kind: 'remove', revision: stack.revision, id: copyId
       }));
-      expect(await json<ExplorerStack>(await putExplorerLayout(alice, duplicate, duplicateKey))).toEqual(stack);
+      expect(await json<ExplorerStack>(await putExplorerLayout(alice, add, addKey))).toEqual(stack);
       stack = await json<ExplorerStack>(await putExplorerLayout(alice, {
         kind: 'remove', revision: stack.revision, id: original.id
       }));
       expect(stack.explorers).toEqual([]);
-      expect(await json<ExplorerStack>(await getExplorerLayout(alice))).toEqual(stack);
+      expect(await json<ExplorerStack>(await getExplorerLayout(alice))).toMatchObject(stack);
       expect(await json<ExplorerInstance[]>(await getExplorers(alice))).toEqual([]);
       expect(await json<ExplorerStack>(await getExplorerLayout(bob))).toEqual(other);
       const newId = crypto.randomUUID();

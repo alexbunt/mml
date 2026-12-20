@@ -2,8 +2,10 @@ import { createHash } from 'node:crypto';
 import type { RequestHandler } from '@sveltejs/kit';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { defaultExplorerConfig, explorerLayoutMutationSchema } from '#lib/explorer.ts';
+import { explorerLayoutMutationSchema } from '#lib/explorer.ts';
+import { readExplorerScope } from '#lib/server/catalog-visibility.ts';
 import { db } from '#lib/server/db.ts';
+import { defaultExplorerConfigForOwner } from '#lib/server/explorer-presets.ts';
 import { ensureExplorers, selectExplorers } from '#lib/server/explorers.ts';
 import { explorerLayoutMutations, explorerLayouts, mediaExplorers } from '#lib/server/movie-schema.ts';
 
@@ -15,7 +17,8 @@ export const GET: RequestHandler = async ({ locals }) => {
   return db.transaction(async (tx) => {
     const explorers = await ensureExplorers(tx, userId);
     const [layout] = await tx.select().from(explorerLayouts).where(eq(explorerLayouts.userId, userId));
-    return Response.json({ revision: layout.revision, explorers });
+    const scope = await readExplorerScope(tx, userId);
+    return Response.json({ revision: layout.revision, explorers, scope });
   });
 };
 
@@ -41,19 +44,14 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
     }
     if (mutation.revision !== layout.revision) return Response.json(current, { status: 409 });
 
-    if (mutation.kind === 'add' || mutation.kind === 'duplicate') {
-      const source = mutation.kind === 'duplicate' ? explorers.find((item) => item.id === mutation.sourceId) : undefined;
-      if (mutation.kind === 'duplicate' && !source) return error('Explorer not found.', 404);
-      if (mutation.kind === 'duplicate' && source!.version !== mutation.sourceVersion)
-        return Response.json(current, { status: 409 });
-      const config = defaultExplorerConfig();
+    if (mutation.kind === 'add') {
+      const config = await defaultExplorerConfigForOwner(tx, userId);
       const [inserted] = await tx.insert(mediaExplorers).values({
         id: mutation.id,
         userId,
         name: mutation.name,
         position: (explorers.at(-1)?.position ?? 0) + 1024,
-        working: mutation.kind === 'duplicate' ? mutation.working : config,
-        saved: source?.saved ?? config,
+        working: config,
         version: 1,
         updatedAt: new Date().toISOString()
       }).onConflictDoNothing().returning({ id: mediaExplorers.id });
