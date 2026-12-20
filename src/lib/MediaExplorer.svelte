@@ -86,6 +86,11 @@
   });
   const activeFilter = $derived(controller?.working.filter ?? localFilter);
   const activeSorts = $derived(controller?.working.sorts ?? sorts);
+  const canReset = $derived(
+    controller
+      ? controller.changedFromPreset
+      : !!(localQuery || localFilter.children.length || localFilter.op !== 'all')
+  );
   const quickFields = $derived(context.fields.filter((field) => field.quick));
   function quickRules(field: ExplorerField) {
     return activeFilter.children.filter(
@@ -371,14 +376,16 @@
   }
   function setQuick(field: ExplorerField, value: string) {
     const [existing] = quickRules(field);
-    const children = activeFilter.children.filter((node) => node !== existing);
-    if (value)
-      children.push({
+    const children = [...activeFilter.children];
+    const index = existing ? children.indexOf(existing) : children.length;
+    if (value) {
+      children[index] = {
         kind: 'predicate',
         fieldId: field.id,
         operator: field.operators[0].id,
         value: field.type === 'boolean' ? value === 'true' : value
-      });
+      };
+    } else children.splice(index, 1);
     updateFilter({ ...activeFilter, children });
   }
   function updateSorts(next: ExplorerSortRule[]) {
@@ -515,11 +522,11 @@
   </label>
   <button
     type="button"
-    class={['secondary', { selected: !!(filters || activeFilter.children.length) }]}
+    class={['secondary', { selected: filters || canReset }]}
     aria-expanded={filters}
     onclick={() => (filters = !filters)}
   >
-    <SlidersHorizontal size={16} aria-hidden="true" />Filters{#if activeFilter.children.length}<span
+    <SlidersHorizontal size={16} aria-hidden="true" />Filters{#if canReset}<span
         class="filter-dot"
         aria-hidden="true"
       ></span>{/if}
@@ -570,9 +577,13 @@
             {/each}
           </select>
         {/each}
-        <button type="button" class="reset-btn" onclick={reset} disabled={controller?.resetting}>
-          <RotateCcw size={13} aria-hidden="true" />{controller?.resetting ? 'Resetting…' : 'Reset'}
-        </button>
+        {#if canReset}
+          <button type="button" class="reset-btn" onclick={reset} disabled={controller?.resetting}>
+            <RotateCcw size={13} aria-hidden="true" />{controller?.resetting
+              ? 'Resetting…'
+              : 'Reset'}
+          </button>
+        {/if}
       </div>
     </div>
     {#if controller?.resetError}<p role="alert">{controller.resetError}</p>{/if}

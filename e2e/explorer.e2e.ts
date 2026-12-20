@@ -219,6 +219,12 @@ test.describe('Media Explorer persistence and presets', () => {
     await copy.getByRole('button', { name: 'Filters' }).click();
     await expect(copy.getByLabel('Sort field')).toHaveValue('title');
     await expect(copy.getByLabel('Filter by tracked')).toHaveValue('true');
+    await expect(copy.locator('.filter-dot')).toHaveCount(0);
+    await expect(copy.getByRole('button', { name: 'Reset', exact: true })).toHaveCount(0);
+    await copy.getByLabel('Filter by tracked').selectOption('false');
+    await expect(copy.locator('.filter-dot')).toBeVisible();
+    await copy.getByLabel('Filter by tracked').selectOption('true');
+    await expect(copy.locator('.filter-dot')).toHaveCount(0);
     await expect(library.getByLabel('Search library')).toHaveValue('Dune');
     const copySave = page.waitForResponse(
       (res) =>
@@ -239,10 +245,12 @@ test.describe('Media Explorer persistence and presets', () => {
       await signIn(fresh, user);
       const freshCopy = fresh.getByRole('region', { name: 'Explorer', exact: true });
       await expect(freshCopy.getByLabel('Search library')).toHaveValue('Arrival');
+      await expect(freshCopy.locator('.filter-dot')).toBeVisible();
       await freshCopy.getByRole('button', { name: 'Filters' }).click();
       await freshCopy.getByLabel('Filter by tag').selectOption('drama');
       await freshCopy.getByRole('button', { name: 'Reset' }).click();
       await expect(freshCopy.getByLabel('Search library')).toHaveValue('');
+      await expect(freshCopy.locator('.filter-dot')).toHaveCount(0);
       await expect(freshCopy.getByRole('button', { name: 'Open Moonlight' })).toHaveCount(0);
       await expect(freshCopy.getByRole('button', { name: 'Open Dune' })).toBeVisible();
       await expect(freshCopy.getByRole('table')).toBeVisible();
@@ -399,6 +407,8 @@ test.describe('Media Explorer persistence and presets', () => {
       await fresh.getByRole('button', { name: 'Add Explorer' }).click();
       await added.getByRole('button', { name: 'Filters' }).click();
       await expect(added.getByLabel('Filter by tracked')).toHaveValue('');
+      await expect(added.locator('.filter-dot')).toHaveCount(0);
+      await expect(added.getByRole('button', { name: 'Reset', exact: true })).toHaveCount(0);
       dialog = await presets(added, fresh);
       await expect(dialog.getByRole('button', { name: 'Apply Tracked' })).toHaveCount(0);
     } finally {

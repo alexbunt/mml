@@ -702,16 +702,12 @@ describe('ExplorerController', () => {
     const calls: Array<{ key: string; body: Record<string, unknown> }> = [];
     const base = makeExplorer();
 
-    const controller = new ExplorerController(
-      base,
-      async (_path, init) => {
-        const key = new Headers(init?.headers).get('Idempotency-Key') ?? '';
-        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-        calls.push({ key, body });
-        return calls.length === 1 ? firstGate.promise : secondGate.promise;
-      },
-      200
-    );
+    const controller = new ExplorerController(base, async (_path, init) => {
+      const key = new Headers(init?.headers).get('Idempotency-Key') ?? '';
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      calls.push({ key, body });
+      return calls.length === 1 ? firstGate.promise : secondGate.promise;
+    });
 
     controller.updateWorking({ search: 'du' });
     expect(calls).toHaveLength(0);
@@ -724,7 +720,7 @@ describe('ExplorerController', () => {
     });
     expect(controller.working.search).toBe('du');
 
-    await vi.advanceTimersByTimeAsync(200);
+    await vi.runOnlyPendingTimersAsync();
     expect(calls).toHaveLength(1);
     expect(controller.pending).toBe(true);
     expect(controller.pendingAction).toBe('working');

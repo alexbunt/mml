@@ -11,13 +11,6 @@ type PresetAction<T = ExplorerPresetMutation> = T extends ExplorerPresetMutation
 
 type Operation = { key: string; body: ExplorerPresetMutation };
 
-export async function loadExplorerPresets(request: ExplorerRequester) {
-  const response = await request('explorers/presets');
-  const data = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(data?.message || 'Could not load presets.');
-  return explorerPresetStateSchema.parse(data);
-}
-
 export function selectedPreset(state: ExplorerPresetState, id?: string) {
   return (
     state.presets.find((preset) => preset.id === id) ??
@@ -35,7 +28,6 @@ export class ExplorerPresets {
 
   private generation = 0;
   private readGeneration = 0;
-  private used = false;
   private failed: Operation | null = null;
 
   constructor(private requester: ExplorerRequester) {}
@@ -43,7 +35,6 @@ export class ExplorerPresets {
   clear(): void {
     ++this.generation;
     ++this.readGeneration;
-    this.used = false;
     this.failed = null;
     this.state = null;
     this.pending = false;
@@ -52,20 +43,19 @@ export class ExplorerPresets {
     this.retryable = false;
   }
 
-  refreshOnFocus(): void {
-    if (this.used) void this.refresh();
-  }
-
-  async refresh(): Promise<void> {
-    this.used = true;
+  async refresh() {
     const generation = this.generation;
     const read = ++this.readGeneration;
     this.loading = true;
     try {
-      const state = await loadExplorerPresets(this.requester);
+      const response = await this.requester('explorers/presets');
+      const data = await response.json().catch(() => null);
       if (generation !== this.generation || read !== this.readGeneration) return;
+      if (!response.ok) throw new Error(data?.message || 'Could not load presets.');
+      const state = explorerPresetStateSchema.parse(data);
       if (!this.state || state.revision >= this.state.revision) this.state = state;
       if (!this.failed && !this.pending) this.error = '';
+      return this.state;
     } catch (error) {
       if (generation === this.generation && read === this.readGeneration) {
         this.error = error instanceof Error ? error.message : 'Could not load presets.';
@@ -76,7 +66,6 @@ export class ExplorerPresets {
   }
 
   mutate(action: PresetAction, expectedRevision?: number): Promise<boolean> {
-    this.used = true;
     if (this.pending || this.failed || !this.state) return Promise.resolve(false);
     const body = {
       ...action,

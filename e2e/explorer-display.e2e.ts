@@ -60,6 +60,36 @@ test('empty and small results remain usable across display changes and reset', a
     .toEqual(['Display Alpha', 'Display Beta']);
 });
 
+test('shows the Filters dot and Reset only while settings differ from the preset', async ({
+  page
+}) => {
+  await signUp(page, uniqueUser('display-changes'));
+  await addManualMovie(page, { title: 'Change indicator' });
+  const filters = page.getByRole('button', { name: 'Filters', exact: true });
+  const dot = filters.locator('.filter-dot');
+  const reset = page.getByRole('button', { name: 'Reset', exact: true });
+  await filters.click();
+  const tracked = page.getByLabel('Filter by tracked');
+  await expect(tracked).toHaveValue('true');
+  await expect(dot).toHaveCount(0);
+  await expect(reset).toHaveCount(0);
+
+  await tracked.selectOption('');
+  await expect(dot).toBeVisible();
+  await expect(reset).toBeVisible();
+  await tracked.selectOption('true');
+  await expect(dot).toHaveCount(0);
+  await expect(reset).toHaveCount(0);
+
+  await page.getByLabel('Sort field').selectOption('title');
+  await expect(dot).toBeVisible();
+  await reset.click();
+  await expect(dot).toHaveCount(0);
+  await filters.click();
+  await expect(page.getByLabel('Sort field')).toHaveValue('recent');
+  await expect(reset).toHaveCount(0);
+});
+
 test('uses favourite, tracked and runtime across rules, sorts and table columns', async ({
   page
 }) => {
