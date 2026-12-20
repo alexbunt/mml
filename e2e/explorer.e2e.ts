@@ -38,7 +38,9 @@ function presetRow(dialog: Locator, title: string) {
   return dialog
     .getByRole('list', { name: 'Saved presets' })
     .getByRole('listitem')
-    .filter({ has: dialog.getByRole('button', { name: `Actions for ${title}`, exact: true }) });
+    .filter({
+      has: dialog.page().getByRole('button', { name: `Actions for ${title}`, exact: true })
+    });
 }
 
 async function presetAction(dialog: Locator, title: string, action: string) {

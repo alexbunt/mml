@@ -348,80 +348,79 @@
                     <X size={17} />
                   </button>
                 </div>
-              {:else}
-                <div class="preset-meta">
-                  <strong>{preset.title}</strong>
-                  {#if active}<span class="badge active">Selected</span>{/if}
-                  {#if isDefault}<span class="badge">Default</span>{/if}
-                </div>
-                <div class="menu-anchor">
-                  <button
-                    class="icon"
-                    type="button"
-                    aria-label={`Actions for ${preset.title}`}
-                    title="Preset actions"
-                    aria-haspopup="menu"
-                    aria-expanded={menuOpen}
-                    onclick={(event) => toggleMenu(preset, event.currentTarget)}
-                  >
-                    <Ellipsis size={17} />
-                  </button>
-                  {#if menuOpen && menu}
-                    <div
-                      class="row-menu"
-                      role="menu"
-                      aria-label={`${preset.title} actions`}
-                      style={menu.style}
-                    >
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class="menu-item"
-                        onclick={() => void show({ kind: 'details', id: preset.id }, menu?.trigger)}
-                      >
-                        View settings
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class="menu-item"
-                        disabled={busy}
-                        onclick={() => reviewOverwrite(preset, menu?.trigger)}
-                      >
-                        Update with current view
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class="menu-item"
-                        disabled={busy}
-                        onclick={() =>
-                          void show({ kind: 'rename', id: preset.id }, menu?.trigger, preset.title)}
-                      >
-                        Rename
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class="menu-item"
-                        disabled={busy || isDefault}
-                        onclick={() => void change('default', preset.id)}
-                      >
-                        Set as default
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class="menu-item danger"
-                        disabled={busy}
-                        onclick={() => void change('remove', preset.id)}
-                      >
-                        Delete
-                      </button>
-                    </div>
-                  {/if}
-                </div>
               {/if}
+              <div class="preset-meta" hidden={editingName}>
+                <strong>{preset.title}</strong>
+                {#if active}<span class="badge active">Selected</span>{/if}
+                {#if isDefault}<span class="badge">Default</span>{/if}
+              </div>
+              <div class="menu-anchor" hidden={editingName}>
+                <button
+                  class="icon"
+                  type="button"
+                  aria-label={`Actions for ${preset.title}`}
+                  title="Preset actions"
+                  aria-haspopup="menu"
+                  aria-expanded={menuOpen}
+                  onclick={(event) => toggleMenu(preset, event.currentTarget)}
+                >
+                  <Ellipsis size={17} />
+                </button>
+                {#if menuOpen && menu}
+                  <div
+                    class="row-menu"
+                    role="menu"
+                    aria-label={`${preset.title} actions`}
+                    style={menu.style}
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="menu-item"
+                      onclick={() => void show({ kind: 'details', id: preset.id }, menu?.trigger)}
+                    >
+                      View settings
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="menu-item"
+                      disabled={busy}
+                      onclick={() => reviewOverwrite(preset, menu?.trigger)}
+                    >
+                      Update with current view
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="menu-item"
+                      disabled={busy}
+                      onclick={() =>
+                        void show({ kind: 'rename', id: preset.id }, menu?.trigger, preset.title)}
+                    >
+                      Rename
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="menu-item"
+                      disabled={busy || isDefault}
+                      onclick={() => void change('default', preset.id)}
+                    >
+                      Set as default
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="menu-item danger"
+                      disabled={busy}
+                      onclick={() => void change('remove', preset.id)}
+                    >
+                      Delete
+                    </button>
+                  </div>
+                {/if}
+              </div>
             </li>
           {:else}
             <li class="preset-empty">No presets yet.</li>
@@ -650,6 +649,8 @@
   .save-new {
     gap: 5px;
   }
+  .preset-meta[hidden],
+  .menu-anchor[hidden],
   .save-new[hidden] {
     display: none;
   }

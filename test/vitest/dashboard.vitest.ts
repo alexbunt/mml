@@ -1984,7 +1984,20 @@ describe('Dashboard.svelte', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Manage…' }));
     const manageDialog = within(screen.getByRole('dialog', { name: 'Manage presets' }));
     expect(manageDialog.queryByRole('button', { name: /^Apply / })).toBeNull();
-    await fireEvent.click(manageDialog.getByRole('button', { name: 'Actions for Only untracked' }));
+    const onlyUntrackedActions = manageDialog.getByRole('button', {
+      name: 'Actions for Only untracked'
+    });
+    await fireEvent.click(onlyUntrackedActions);
+    await fireEvent.click(
+      within(manageDialog.getByRole('menu', { name: 'Only untracked actions' })).getByRole(
+        'menuitem',
+        { name: 'Rename' }
+      )
+    );
+    const renameInput = manageDialog.getByRole('textbox', { name: 'Preset title' });
+    await fireEvent.keyDown(renameInput, { key: 'Escape' });
+    await vi.waitFor(() => expect(document.activeElement).toBe(onlyUntrackedActions));
+    await fireEvent.click(onlyUntrackedActions);
     const rowMenu = within(manageDialog.getByRole('menu', { name: 'Only untracked actions' }));
     await fireEvent.click(rowMenu.getByRole('menuitem', { name: 'Delete' }));
     await vi.waitFor(() =>
