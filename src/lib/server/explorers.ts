@@ -2,7 +2,7 @@ import { and, asc, eq, sql } from 'drizzle-orm';
 import {
   cloneExplorerConfig,
   explorerInstanceSchema,
-  type ExplorerConfig,
+  type ExplorerWorking,
   type ExplorerInstance
 } from '../explorer';
 import { db } from './db';
@@ -77,7 +77,7 @@ export async function updateExplorerConfig(
   tx: Tx,
   userId: string,
   current: ExplorerInstance,
-  working: ExplorerConfig
+  working: ExplorerWorking
 ): Promise<ExplorerInstance> {
   const next: ExplorerInstance = {
     ...current,

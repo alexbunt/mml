@@ -6,8 +6,10 @@ import {
   explorerInstanceSchema,
   type ExplorerConfig,
   type ExplorerInstance,
-  type ExplorerMutation
+  type ExplorerMutation,
+  type ExplorerWorking
 } from './explorer';
+import { ExplorerPresets, selectedPreset } from './explorer-presets.svelte';
 
 export type ExplorerRequester = (path: string, init?: RequestInit) => Promise<Response>;
 export type ExplorerPendingAction = 'working' | null;
@@ -15,16 +17,28 @@ export type ExplorerPendingAction = 'working' | null;
 type FailedOp = {
   key: string;
   version: number;
-  working: ExplorerConfig;
+  working: ExplorerWorking;
 };
 
 export class ExplorerController {
   readonly id: string;
   name = $state('');
   position = $state(1024);
-  working = $state.raw<ExplorerConfig>(defaultExplorerConfig());
-  appliedPresetId = $state<string>();
-  confirmedWorking = $state.raw<ExplorerConfig>(defaultExplorerConfig());
+  working = $state.raw<ExplorerWorking>(defaultExplorerConfig());
+  confirmedWorking = $state.raw<ExplorerWorking>(defaultExplorerConfig());
+  resetting = $state(false);
+  resetError = $state('');
+  settings = $derived.by(() => {
+    const config = { ...this.working };
+    delete config.appliedPresetId;
+    return config;
+  });
+  changedFromPreset = $derived.by(() => {
+    const state = this.presets.state;
+    if (!state) return false;
+    const preset = selectedPreset(state, this.working.appliedPresetId);
+    return !explorerConfigsEqual(this.settings, preset?.config ?? defaultExplorerConfig(null));
+  });
   version = $state(1);
   updatedAt = $state('');
   pendingAction = $state<ExplorerPendingAction>(null);
@@ -42,12 +56,13 @@ export class ExplorerController {
   private failedOp: FailedOp | null = null;
   private writeGeneration = 0;
   private editSequence = 0;
-  private debounceMs: number;
-
-  constructor(initial: ExplorerInstance, requester: ExplorerRequester, debounceMs = 250) {
+  constructor(
+    initial: ExplorerInstance,
+    requester: ExplorerRequester,
+    private presets = new ExplorerPresets(requester)
+  ) {
     this.id = initial.id;
     this.requester = requester;
-    this.debounceMs = debounceMs;
     this.name = initial.name;
     this.position = initial.position;
     this.working = cloneExplorerConfig(initial.working);
@@ -84,13 +99,15 @@ export class ExplorerController {
     this.working = cloneExplorerConfig(remote.working);
   }
 
-  updateWorking(patch: Partial<ExplorerConfig>, options?: { immediate?: boolean }): void {
+  updateWorking(patch: Partial<ExplorerWorking>, options?: { immediate?: boolean }): void {
     if (!this.active) return;
-    const next: ExplorerConfig = {
+    this.resetError = '';
+    const next: ExplorerWorking = {
       ...this.working,
       ...patch,
       version: EXPLORER_CONFIG_VERSION
     };
+    if (!next.appliedPresetId) delete next.appliedPresetId;
     if (explorerConfigsEqual(next, this.working)) return;
     this.working = cloneExplorerConfig(next);
     this.editSequence += 1;
@@ -110,22 +127,36 @@ export class ExplorerController {
       if (!explorerConfigsEqual(this.working, this.confirmedWorking)) {
         void this.send({ kind: 'working', working: cloneExplorerConfig(this.working) });
       }
-    }, this.debounceMs);
+    }, 250);
   }
 
   applyPreset(preset: { id: string; config: ExplorerConfig }): void {
-    this.appliedPresetId = preset.id;
-    this.updateWorking(cloneExplorerConfig(preset.config), { immediate: true });
+    this.updateWorking({ ...preset.config, appliedPresetId: preset.id }, { immediate: true });
   }
 
-  resetFilters(): void {
-    this.updateWorking(
-      {
-        search: '',
-        filter: { kind: 'group', op: 'all', children: [] }
-      },
-      { immediate: true }
-    );
+  async resetFilters(): Promise<boolean> {
+    if (this.resetting) return false;
+    const working = this.working;
+    this.resetting = true;
+    this.resetError = '';
+    try {
+      const state = await this.presets.refresh();
+      if (!this.active || !explorerConfigsEqual(working, this.working)) return false;
+      if (!state) {
+        this.resetError = 'Could not load presets. Your view is unchanged. Try Reset again.';
+        return false;
+      }
+      const preset = selectedPreset(state, working.appliedPresetId);
+      if (preset) this.applyPreset(preset);
+      else
+        this.updateWorking(
+          { ...defaultExplorerConfig(null), appliedPresetId: undefined },
+          { immediate: true }
+        );
+      return true;
+    } finally {
+      this.resetting = false;
+    }
   }
 
   resetDisplay(): void {
@@ -192,7 +223,7 @@ export class ExplorerController {
   }
 
   private async send(
-    op: { kind: 'working'; working: ExplorerConfig },
+    op: { kind: 'working'; working: ExplorerWorking },
     replay?: { key: string; version: number }
   ): Promise<void> {
     if (!this.active || this.pending) return;

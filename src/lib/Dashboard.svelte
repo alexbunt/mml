@@ -36,7 +36,7 @@
   import Editor from './Editor.svelte';
   import MediaExplorer from './MediaExplorer.svelte';
   import ExplorerPresets from './ExplorerPresets.svelte';
-  import { prepareExplorer, type ExplorerSort } from './explorer';
+  import { defaultExplorerConfig, prepareExplorer } from './explorer';
   import type { ExplorerController } from './explorer-store.svelte';
   import {
     changeStatus,
@@ -57,7 +57,7 @@
     ['History', History]
   ] as const;
   let tab = $state('Library');
-  let sort = $state<ExplorerSort>('Recent');
+  let sorts = $state.raw(defaultExplorerConfig().sorts);
   let grid = $state(true);
   let editing = $state.raw<LibraryEntry | null | undefined>();
   let editingUntracked = $state.raw<Extract<
@@ -572,7 +572,7 @@
         {controller}
         favourites={tab === 'Favourites'}
         pending={library.pending}
-        bind:sort
+        bind:sorts
         bind:grid
         {seriesWithNonTvParts}
         {displayStatus}

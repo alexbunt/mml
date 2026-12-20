@@ -2901,7 +2901,11 @@ test.skipIf(!integration)(
       const initial = firstList[0];
       expect(initial.name).toBe('Library');
       expect(initial.version).toBe(1);
-      expect(initial.working).toEqual(defaultExplorerConfig());
+      const initialPresets = await json<ExplorerPresetState>(await getPresets(alice));
+      expect(initial.working).toEqual({
+        ...defaultExplorerConfig(),
+        appliedPresetId: initialPresets.defaultId!
+      });
 
       const bobList = await json<ExplorerInstance[]>(await getExplorers(bob));
       expect(bobList).toHaveLength(1);
@@ -3139,7 +3143,10 @@ test.skipIf(!integration)(
           revision: stack.revision
         })
       );
-      expect(added.explorers.find((item) => item.id === newId)?.working).toEqual(migrated);
+      expect(added.explorers.find((item) => item.id === newId)?.working).toEqual({
+        ...migrated,
+        appliedPresetId: preset.id
+      });
 
       const updated = await json<ExplorerInstance>(
         await putExplorer(account, {
@@ -3221,8 +3228,7 @@ test.skipIf(!integration)(
 
       const id = crypto.randomUUID();
       const config = {
-        ...defaultExplorerConfig(),
-        membership: 'all' as const,
+        ...defaultExplorerConfig(null),
         selectedIds: [crypto.randomUUID()],
         search: 'Dune',
         layout: 'table' as const
@@ -3332,9 +3338,10 @@ test.skipIf(!integration)(
           revision: beforeAdd.revision
         })
       );
-      expect(withNew.explorers.find((explorer) => explorer.id === newExplorerId)?.working).toEqual(
-        revisedConfig
-      );
+      expect(withNew.explorers.find((explorer) => explorer.id === newExplorerId)?.working).toEqual({
+        ...revisedConfig,
+        appliedPresetId: id
+      });
       expect(withNew.explorers[0].working).toEqual(beforeAdd.explorers[0].working);
       expect(await json<ExplorerPresetState>(await putPreset(alice, create, createKey))).toEqual(
         state
@@ -3379,9 +3386,11 @@ test.skipIf(!integration)(
           revision: stack.revision
         })
       );
-      expect(added.explorers.find((explorer) => explorer.id === newId)?.working).toEqual(
-        defaultExplorerConfig()
-      );
+      const all = state.presets.find((preset) => preset.title === 'All')!;
+      expect(added.explorers.find((explorer) => explorer.id === newId)?.working).toEqual({
+        ...all.config,
+        appliedPresetId: all.id
+      });
     } finally {
       await db.delete(user).where(eq(user.id, alice.id));
       await db.delete(user).where(eq(user.id, bob.id));

@@ -1,20 +1,22 @@
 <script lang="ts">
   import { Plus, X } from '@lucide/svelte';
-  import { explorerFields, type ExplorerFilterGroup, type ExplorerFilterNode } from './explorer';
+  import type { ExplorerField, ExplorerFilterGroup, ExplorerFilterNode } from './explorer';
   import ExplorerFilterGroupEditor from './ExplorerFilterGroup.svelte';
 
   let {
     group,
+    fields,
     onchange,
     nested = false,
     onremove
   }: {
     group: ExplorerFilterGroup;
+    fields: readonly ExplorerField[];
     onchange: (group: ExplorerFilterGroup) => void;
     nested?: boolean;
     onremove?: () => void;
   } = $props();
-  const fields = explorerFields.filter((field) => field.operators.length);
+  const filterableFields = $derived(fields.filter((field) => field.operators.length));
 
   function updateChild(index: number, child: ExplorerFilterNode) {
     onchange({ ...group, children: group.children.map((item, i) => (i === index ? child : item)) });
@@ -23,7 +25,8 @@
     onchange({ ...group, children: group.children.filter((_, i) => i !== index) });
   }
   function addRule() {
-    const field = fields[0];
+    const field = filterableFields[0];
+    if (!field) return;
     const operator = field.operators[0];
     onchange({
       ...group,
@@ -44,7 +47,7 @@
       children: [...group.children, { kind: 'group', op: 'all', children: [] }]
     });
   }
-  function defaultValue(field: (typeof explorerFields)[number], type: string) {
+  function defaultValue(field: ExplorerField, type: string) {
     if (type === 'none') return null;
     if (type === 'number') return 0;
     if (type === 'boolean') return false;
@@ -69,7 +72,7 @@
       </select>
     </label>
     <div class="group-actions">
-      <button type="button" class="chip-btn" onclick={addRule}>
+      <button type="button" class="chip-btn" onclick={addRule} disabled={!filterableFields.length}>
         <Plus size={14} aria-hidden="true" />Add rule
       </button>
       <button type="button" class="chip-btn" onclick={addGroup}>
@@ -95,12 +98,13 @@
           {#if child.kind === 'group'}
             <ExplorerFilterGroupEditor
               group={child}
+              {fields}
               nested={true}
               onchange={(value) => updateChild(index, value)}
               onremove={() => removeChild(index)}
             />
           {:else}
-            {@const field = explorerFields.find((item) => item.id === child.fieldId)}
+            {@const field = fields.find((item) => item.id === child.fieldId)}
             {@const operator = field?.operators.find((item) => item.id === child.operator)}
             {#if !field || !operator}
               <p role="alert" class="rule-error">
@@ -112,7 +116,7 @@
                 aria-label="Field"
                 value={child.fieldId}
                 onchange={(event) => {
-                  const next = explorerFields.find((item) => item.id === event.currentTarget.value);
+                  const next = fields.find((item) => item.id === event.currentTarget.value);
                   if (!next || !next.operators.length) return;
                   const op = next.operators[0];
                   updateChild(index, {
@@ -126,7 +130,9 @@
                 {#if !field}<option value={child.fieldId}>
                     Unknown field: {child.fieldId}
                   </option>{/if}
-                {#each fields as item (item.id)}<option value={item.id}>{item.label}</option>{/each}
+                {#each filterableFields as item (item.id)}<option value={item.id}>
+                    {item.label}
+                  </option>{/each}
               </select>
               <select
                 aria-label="Operator"
@@ -151,6 +157,7 @@
               {#if operator?.valueType === 'number'}
                 <input
                   type="number"
+                  step="any"
                   aria-label="Value"
                   class="value-number"
                   value={typeof child.value === 'number' ? child.value : ''}
@@ -158,6 +165,31 @@
                     if (event.currentTarget.value !== '')
                       updateChild(index, { ...child, value: event.currentTarget.valueAsNumber });
                   }}
+                />
+              {:else if operator?.valueType === 'boolean'}
+                <select
+                  aria-label="Value"
+                  value={String(child.value)}
+                  onchange={(event) =>
+                    updateChild(index, { ...child, value: event.currentTarget.value === 'true' })}
+                >
+                  <option value="true">True</option>
+                  <option value="false">False</option>
+                </select>
+              {:else if operator?.valueType === 'strings'}
+                <input
+                  aria-label="Values, comma separated"
+                  class="value-text"
+                  placeholder="Values, comma separated"
+                  value={Array.isArray(child.value) ? child.value.join(', ') : ''}
+                  onchange={(event) =>
+                    updateChild(index, {
+                      ...child,
+                      value: event.currentTarget.value
+                        .split(',')
+                        .map((value) => value.trim())
+                        .filter(Boolean)
+                    })}
                 />
               {:else if operator?.valueType === 'string' && field?.options}
                 <select
@@ -180,6 +212,7 @@
                   aria-label="Value"
                   class="value-text"
                   placeholder="Value"
+                  maxlength="200"
                   value={typeof child.value === 'string' ? child.value : ''}
                   oninput={(event) =>
                     updateChild(index, { ...child, value: event.currentTarget.value })}

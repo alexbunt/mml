@@ -89,11 +89,12 @@ describe('Dashboard.svelte', () => {
     const userId = `dash-${crypto.randomUUID()}`;
     const session = makeSession(userId);
     const byId = new Map(items.map((item) => [item.entry.id, item]));
+    const presetId = crypto.randomUUID();
     let explorer: ExplorerInstance = {
       id: crypto.randomUUID(),
       name: 'Library',
       position: 1024,
-      working: defaultExplorerConfig(),
+      working: { ...defaultExplorerConfig(), appliedPresetId: presetId },
       version: 1,
       updatedAt: '2026-12-19T00:00:00.000Z'
     };
@@ -101,6 +102,12 @@ describe('Dashboard.svelte', () => {
       const path = String(input);
       const custom = extra?.(path, init);
       if (custom) return custom;
+      if (path === '/api/explorers/presets')
+        return Response.json({
+          revision: 1,
+          defaultId: presetId,
+          presets: [{ id: presetId, title: 'Tracked', config: defaultExplorerConfig() }]
+        });
       if (path === '/api/explorers/layout')
         return Response.json({ revision: 1, explorers: [explorer] });
       if (path === '/api/explorers' && init?.method === 'PUT') {
@@ -219,16 +226,17 @@ describe('Dashboard.svelte', () => {
     expect(getCardTitles(container)).toEqual(['Alien', 'Blade Runner', 'Zodiac']);
 
     // Sort by Rating (highest first, unrated last).
-    const sortSelect = screen.getByLabelText('Sort by') as HTMLSelectElement;
-    await fireEvent.change(sortSelect, { target: { value: 'Rating' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    const sortSelect = screen.getByLabelText('Sort field');
+    await fireEvent.change(sortSelect, { target: { value: 'rating' } });
     expect(getCardTitles(container)).toEqual(['Blade Runner', 'Zodiac', 'Alien']);
 
     // Sort by Priority (urgent -> high -> normal -> low).
-    await fireEvent.change(sortSelect, { target: { value: 'Priority' } });
+    await fireEvent.change(sortSelect, { target: { value: 'priority' } });
     expect(getCardTitles(container)).toEqual(['Alien', 'Blade Runner', 'Zodiac']);
 
     // Sort by Title (alphabetical).
-    await fireEvent.change(sortSelect, { target: { value: 'Title' } });
+    await fireEvent.change(sortSelect, { target: { value: 'title' } });
     expect(getCardTitles(container)).toEqual(['Alien', 'Blade Runner', 'Zodiac']);
 
     // Search filter (case-insensitive, trimmed).
@@ -240,8 +248,7 @@ describe('Dashboard.svelte', () => {
     await fireEvent.input(searchInput, { target: { value: '' } });
     expect(screen.getByText('3 movies')).toBeTruthy();
 
-    // Open Filters toolbar and filter by status, priority, and tag.
-    await fireEvent.click(screen.getByRole('button', { name: /Filters/i }));
+    // Filter by status, priority, and tag.
     await fireEvent.change(screen.getByLabelText('Filter by tag'), { target: { value: 'sci-fi' } });
     expect(screen.getByText('2 movies')).toBeTruthy();
     expect(getCardTitles(container)).toEqual(['Alien', 'Blade Runner']);
@@ -258,9 +265,9 @@ describe('Dashboard.svelte', () => {
     expect(screen.getByText('0 movies')).toBeTruthy();
     expect(screen.getByText('No matching movies.')).toBeTruthy();
 
-    // Reset clears all filters and closes filter panel.
+    // Reset restores the applied preset, including its sort order.
     await fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
-    expect(screen.getByText('3 movies')).toBeTruthy();
+    await screen.findByText('3 movies');
     expect(screen.queryByLabelText('Filter by status')).toBeNull();
 
     // Display layout switch preserves results and ordering.
@@ -446,7 +453,7 @@ describe('Dashboard.svelte', () => {
       target: { value: 'high' }
     });
     await fireEvent.change(screen.getByLabelText('Filter by tag'), { target: { value: 'drama' } });
-    await fireEvent.change(screen.getByLabelText('Sort by'), { target: { value: 'Title' } });
+    await fireEvent.change(screen.getByLabelText('Sort field'), { target: { value: 'title' } });
     expect(getCardTitles(container)).toEqual(['Next episode', 'Pilot']);
     await fireEvent.input(screen.getByLabelText('Search library'), { target: { value: 'pilot' } });
     expect(getCardTitles(container)).toEqual(['Pilot']);
@@ -770,15 +777,16 @@ describe('Dashboard.svelte', () => {
     expect(getCardTitles(container)).toEqual(['Example Show']);
 
     // Switching to All shows top-level works only — no seasons or episodes.
-    const trackingSelect = screen.getByLabelText('Tracking') as HTMLSelectElement;
-    await fireEvent.change(trackingSelect, { target: { value: 'all' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    const trackingSelect = screen.getByLabelText('Filter by tracked');
+    await fireEvent.change(trackingSelect, { target: { value: '' } });
     expect(getCardTitles(container)).toEqual(['Example Show', 'Untracked Show', 'Untracked Film']);
     expect(screen.queryByText(first.title)).toBeNull();
     expect(screen.queryByText(second.title)).toBeNull();
     expect(screen.queryByText(otherEpisode.title)).toBeNull();
 
     // Switching to Untracked shows only untracked top-level works (zero overlap with tracked series).
-    await fireEvent.change(trackingSelect, { target: { value: 'untracked' } });
+    await fireEvent.change(trackingSelect, { target: { value: 'false' } });
     expect(getCardTitles(container)).toEqual(['Untracked Show', 'Untracked Film']);
     expect(
       within(screen.getByRole('region', { name: 'Library' })).queryByText(series.title)
@@ -1280,8 +1288,9 @@ describe('Dashboard.svelte', () => {
       await fireEvent.click(seasonEditor.getByRole('button', { name: 'Close' }));
 
       await fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+      const restored = await screen.findByRole('button', { name: /Severance.*TV/ });
       expect(screen.queryByRole('button', { name: /Season 2/ })).toBeNull();
-      await fireEvent.click(screen.getByRole('button', { name: 'Open Severance' }));
+      await fireEvent.click(restored);
       expect(await screen.findByRole('dialog', { name: 'Edit TV series' })).toBeTruthy();
     }
   );
@@ -1801,10 +1810,11 @@ describe('Dashboard.svelte', () => {
     await vi.waitFor(() => expect(serverExplorer.working.layout).toBe('table'));
 
     // Failed sort save preserves draft and offers Retry save.
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
     failNextSave = true;
-    await fireEvent.change(screen.getByLabelText('Sort by'), { target: { value: 'Title' } });
+    await fireEvent.change(screen.getByLabelText('Sort field'), { target: { value: 'title' } });
     await screen.findByRole('button', { name: 'Retry save' });
-    expect((screen.getByLabelText('Sort by') as HTMLSelectElement).value).toBe('Title');
+    expect((screen.getByLabelText('Sort field') as HTMLSelectElement).value).toBe('title');
 
     await fireEvent.click(screen.getByRole('button', { name: 'Retry save' }));
     await vi.waitFor(() =>

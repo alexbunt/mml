@@ -11,6 +11,14 @@ type PresetAction<T = ExplorerPresetMutation> = T extends ExplorerPresetMutation
 
 type Operation = { key: string; body: ExplorerPresetMutation };
 
+export function selectedPreset(state: ExplorerPresetState, id?: string) {
+  return (
+    state.presets.find((preset) => preset.id === id) ??
+    state.presets.find((preset) => preset.id === state.defaultId) ??
+    state.presets[0]
+  );
+}
+
 export class ExplorerPresets {
   state = $state.raw<ExplorerPresetState | null>(null);
   pending = $state(false);
@@ -20,7 +28,6 @@ export class ExplorerPresets {
 
   private generation = 0;
   private readGeneration = 0;
-  private used = false;
   private failed: Operation | null = null;
 
   constructor(private requester: ExplorerRequester) {}
@@ -28,7 +35,6 @@ export class ExplorerPresets {
   clear(): void {
     ++this.generation;
     ++this.readGeneration;
-    this.used = false;
     this.failed = null;
     this.state = null;
     this.pending = false;
@@ -37,12 +43,7 @@ export class ExplorerPresets {
     this.retryable = false;
   }
 
-  refreshOnFocus(): void {
-    if (this.used) void this.refresh();
-  }
-
-  async refresh(): Promise<void> {
-    this.used = true;
+  async refresh() {
     const generation = this.generation;
     const read = ++this.readGeneration;
     this.loading = true;
@@ -54,6 +55,7 @@ export class ExplorerPresets {
       const state = explorerPresetStateSchema.parse(data);
       if (!this.state || state.revision >= this.state.revision) this.state = state;
       if (!this.failed && !this.pending) this.error = '';
+      return this.state;
     } catch (error) {
       if (generation === this.generation && read === this.readGeneration) {
         this.error = error instanceof Error ? error.message : 'Could not load presets.';
@@ -64,7 +66,6 @@ export class ExplorerPresets {
   }
 
   mutate(action: PresetAction, expectedRevision?: number): Promise<boolean> {
-    this.used = true;
     if (this.pending || this.failed || !this.state) return Promise.resolve(false);
     const body = {
       ...action,

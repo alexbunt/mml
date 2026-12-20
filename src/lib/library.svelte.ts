@@ -167,12 +167,9 @@ export class Library {
 
   start() {
     this.active = true;
-    const focus = () => {
-      void this.refresh();
-      this.explorerPresets.refreshOnFocus();
-    };
+    const focus = () => void this.refresh();
     window.addEventListener('focus', focus);
-    void this.refresh();
+    focus();
     return () => {
       this.active = false;
       ++this.generation;
@@ -268,7 +265,11 @@ export class Library {
       if (controller) {
         controller.applyRefresh(parsed);
       } else {
-        controller = new ExplorerController(parsed, (path, init) => this.request(path, init));
+        controller = new ExplorerController(
+          parsed,
+          (path, init) => this.request(path, init),
+          this.explorerPresets
+        );
         this.explorerMap.set(parsed.id, controller);
       }
       next.push(controller);
@@ -309,6 +310,7 @@ export class Library {
   }
 
   async refresh(revalidate = true): Promise<void> {
+    if (revalidate) void this.explorerPresets.refresh();
     const read = ++this.readGeneration;
     const generation = this.generation;
     this.syncing = true;

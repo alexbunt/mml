@@ -1,7 +1,10 @@
 import { z } from 'zod';
 import { isPart, type CatalogEntry } from './catalog';
+import { discoverLeaves, readLeaf, type Scalar } from './explorer-fields';
 import {
+  genericStatusLabels,
   groupLibrary,
+  movieStatusLabels,
   priorities,
   type LibraryEntry,
   type Tracking,
@@ -9,28 +12,13 @@ import {
 } from './tracking';
 import { seriesRollup } from './tv';
 
-export const EXPLORER_CONFIG_VERSION = 3 as const;
+export const EXPLORER_CONFIG_VERSION = 4 as const;
 
-export const explorerSortValues = ['Recent', 'Rating', 'Priority', 'Title'] as const;
-export type ExplorerSort = (typeof explorerSortValues)[number];
-
-export const explorerFormatValues = ['', 'movie', 'tv'] as const;
-export type ExplorerFormat = (typeof explorerFormatValues)[number];
-
-export const explorerStatusValues = [
-  '',
-  'caught-up',
-  'backlog',
-  'queued',
-  'in-progress',
-  'on-hold',
-  'dropped',
-  'completed'
-] as const;
-export type ExplorerStatus = (typeof explorerStatusValues)[number];
-
-export const explorerPriorityValues = ['', 'urgent', 'high', 'normal', 'low'] as const;
-export type ExplorerPriority = (typeof explorerPriorityValues)[number];
+// Version 2 stored fixed controls instead of field IDs.
+const explorerSortValues = ['Recent', 'Rating', 'Priority', 'Title'] as const;
+const explorerFormatValues = ['', 'movie', 'tv'] as const;
+const explorerStatusValues = ['', 'caught-up', ...Object.keys(genericStatusLabels)] as const;
+const explorerPriorityValues = ['', ...Object.keys(priorities)] as const;
 
 export const explorerLayoutValues = ['cards', 'table'] as const;
 export type ExplorerLayout = (typeof explorerLayoutValues)[number];
@@ -41,37 +29,41 @@ const stringOperators = [
   { id: 'eq', label: 'is', valueType: 'string' },
   { id: 'neq', label: 'is not', valueType: 'string' }
 ] as const;
+const booleanOperators = [
+  { id: 'eq', label: 'is', valueType: 'boolean' },
+  { id: 'neq', label: 'is not', valueType: 'boolean' }
+] as const;
 const containsOperators = [
   { id: 'contains', label: 'contains', valueType: 'string' },
   { id: 'not_contains', label: 'does not contain', valueType: 'string' }
 ] as const;
-const numberOperators = [
-  ...['eq', 'neq', 'gt', 'gte', 'lt', 'lte'].map((id) => ({
-    id,
-    label: (
-      {
-        eq: 'is',
-        neq: 'is not',
-        gt: 'greater than',
-        gte: 'at least',
-        lt: 'less than',
-        lte: 'at most'
-      } as Record<string, string>
-    )[id],
-    valueType: 'number' as const
+const orderedOperators = [
+  { id: 'gt', label: 'greater than' },
+  { id: 'gte', label: 'at least' },
+  { id: 'lt', label: 'less than' },
+  { id: 'lte', label: 'at most' }
+];
+const numberOperators = [...stringOperators, ...orderedOperators].map((op) => ({
+  ...op,
+  valueType: 'number' as const
+}));
+const textOperators = [...containsOperators, ...stringOperators];
+const dateOperators = [
+  ...textOperators,
+  ...orderedOperators.map((op) => ({
+    ...op,
+    valueType: 'string' as const
   }))
 ];
-const options = (values: readonly string[]) =>
-  values.filter(Boolean).map((value) => ({ value, label: value }));
+type Option = { value: string; label: string };
 export type ExplorerFieldContext = {
   entry: CatalogEntry;
   tracking: Tracking | null;
   rollups: ExplorerContext['rollups'];
   childRollupStatus: ExplorerContext['childRollupStatus'];
   library: boolean;
-  index: number;
 };
-export type ExplorerFieldValue = string | number | boolean | readonly string[] | null;
+export type ExplorerFieldValue = Scalar | Scalar[] | null;
 export type ExplorerField = {
   id: string;
   label: string;
@@ -83,83 +75,135 @@ export type ExplorerField = {
     matches?: (actual: ExplorerFieldValue, value: ExplorerFilterPredicate['value']) => boolean;
   }[];
   sortable: boolean;
-  options?: readonly { value: string; label: string }[];
+  options?: readonly Option[];
+  quick?: readonly Option[];
+  present?: boolean;
+  unit?: string;
   getValue: (context: ExplorerFieldContext) => ExplorerFieldValue;
-  getSortValue?: (context: ExplorerFieldContext) => string | number | null;
+  getSortValue?: (context: ExplorerFieldContext) => string | number | boolean | null;
 };
+// Existing presets use these short IDs. New leaves keep their full, source-qualified path.
+const savedIds = new Map(
+  Object.entries({
+    'catalog.title': 'title',
+    'catalog.format': 'format',
+    'tracking.status': 'status',
+    'tracking.priority': 'priority',
+    'tracking.tags': 'tag',
+    'tracking.rating': 'rating',
+    'tracking.favourite': 'favourite',
+    'tracking.updatedAt': 'recent'
+  })
+);
 const priorityOrder = Object.keys(priorities);
-export const explorerFields: readonly ExplorerField[] = [
-  {
-    id: 'format',
-    label: 'Format',
-    type: 'string',
-    operators: stringOperators,
-    sortable: false,
-    options: options(explorerFormatValues),
-    getValue: ({ entry }) =>
-      entry.format === 'movie'
-        ? 'movie'
-        : ['season', 'episode', 'series'].includes(entry.format)
-          ? 'tv'
-          : entry.format
-  },
-  {
-    id: 'status',
-    label: 'Status',
-    type: 'string',
-    operators: stringOperators,
-    sortable: false,
-    options: options(explorerStatusValues),
-    getValue: ({ entry, tracking, rollups, childRollupStatus, library }) => {
-      if (!tracking) return null;
-      const primary = rollups.get(entry.id)?.status ?? tracking.status;
-      const derived = library ? childRollupStatus.get(entry.id) : undefined;
-      return derived && derived !== primary ? [primary, derived] : [primary];
-    }
-  },
-  {
-    id: 'priority',
-    label: 'Priority',
-    type: 'string',
-    operators: stringOperators,
-    sortable: true,
-    options: options(explorerPriorityValues),
-    getValue: ({ tracking }) => tracking?.priority ?? null,
-    getSortValue: ({ tracking }) => (tracking ? priorityOrder.indexOf(tracking.priority) : null)
-  },
-  {
-    id: 'tag',
-    label: 'Tag',
-    type: 'string',
-    operators: containsOperators,
-    sortable: false,
-    getValue: ({ tracking }) => tracking?.tags ?? null
-  },
-  {
-    id: 'title',
-    label: 'Title',
-    type: 'string',
-    operators: [...containsOperators, ...stringOperators],
-    sortable: true,
-    getValue: ({ entry }) => entry.title
-  },
-  {
-    id: 'rating',
-    label: 'Rating',
-    type: 'number',
-    operators: numberOperators,
-    sortable: true,
-    getValue: ({ tracking }) => tracking?.rating ?? null
-  },
-  {
-    id: 'recent',
-    label: 'Recent',
-    type: 'date',
-    operators: [],
-    sortable: true,
-    getValue: ({ index }) => -index
-  }
+const booleanChoices = [
+  { value: 'true', label: 'Yes' },
+  { value: 'false', label: 'No' }
 ];
+const humanize = (name: string) =>
+  name
+    .replace(/[._-]/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/^./, (s) => s.toUpperCase());
+const options = (labels: Record<string, string>) =>
+  Object.entries(labels).map(([value, label]) => ({ value, label }));
+
+function discoverExplorerFields(catalog: readonly CatalogEntry[], items: readonly LibraryEntry[]) {
+  const fields: ExplorerField[] = [];
+  const { leaves, present } = discoverLeaves(catalog, items);
+  for (const [key, { type, multiple, choices }] of leaves) {
+    const [source, ...path] = key.split('.');
+    const id = savedIds.get(key) ?? key;
+    const field: ExplorerField = {
+      id,
+      label: humanize(id === key ? path.join('.') : id),
+      present: present.has(key),
+      type,
+      operators:
+        type === 'boolean'
+          ? booleanOperators
+          : type === 'number'
+            ? numberOperators
+            : type === 'date'
+              ? dateOperators
+              : choices
+                ? stringOperators
+                : multiple
+                  ? containsOperators
+                  : textOperators,
+      sortable: true,
+      options: choices && Array.from(choices, (value) => ({ value, label: humanize(value) })),
+      getValue: ({ entry, tracking }) => readLeaf(source === 'catalog' ? entry : tracking, path)
+    };
+    if (id === 'format') {
+      field.options = [...field.options!, { value: 'tv', label: 'TV' }];
+      field.operators = stringOperators.map((op) => ({
+        ...op,
+        matches: (actual, value) => {
+          const match =
+            value === 'tv'
+              ? actual === 'series' || actual === 'season' || actual === 'episode'
+              : actual === value;
+          return op.id === 'eq' ? match : !match;
+        }
+      }));
+    } else if (id === 'status') {
+      const labels = catalog.some((entry) => entry.format !== 'movie')
+        ? genericStatusLabels
+        : movieStatusLabels;
+      field.options = options({ ...labels, 'caught-up': 'Caught up' });
+      field.getValue = ({ entry, tracking, rollups, childRollupStatus, library }) => {
+        if (!tracking) return null;
+        const primary = rollups.get(entry.id)?.status ?? tracking.status;
+        const derived = library && childRollupStatus.get(entry.id);
+        return derived && derived !== primary ? [primary, derived] : primary;
+      };
+    } else if (id === 'priority') {
+      field.options = options(priorities);
+      field.getSortValue = ({ tracking }) =>
+        tracking ? priorityOrder.indexOf(tracking.priority) : null;
+    } else if (key === 'tracking.progress.minutes') field.unit = ' min';
+    else if (key === 'tracking.progress.pages') field.unit = ' pages';
+    else if (key === 'tracking.progress.percentage') field.unit = '%';
+
+    if (path.length === 1) {
+      if (type === 'boolean') field.quick = booleanChoices;
+      else if (field.options) field.quick = field.options;
+      else if (multiple && type === 'string') {
+        const values = new Set<string>();
+        const collect = (row: CatalogEntry | Tracking) => {
+          const list = Reflect.get(row, path[0]);
+          if (Array.isArray(list))
+            for (const value of list) {
+              if (typeof value === 'string' && value.length <= 200) values.add(value);
+            }
+        };
+        if (source === 'catalog') for (const entry of catalog) collect(entry);
+        else for (const { tracking } of items) collect(tracking);
+        if (values.size) field.quick = [...values].sort().map((value) => ({ value, label: value }));
+      }
+    }
+    fields.push(field);
+  }
+  fields.push({
+    id: 'tracked',
+    label: 'Tracked',
+    type: 'boolean',
+    operators: booleanOperators,
+    sortable: true,
+    quick: booleanChoices,
+    present: true,
+    getValue: ({ tracking }) => tracking !== null
+  });
+  const labels = new Set<string>();
+  for (const field of fields) {
+    if (labels.has(field.label)) field.label += ` (${field.id})`;
+    labels.add(field.label);
+  }
+  return fields;
+}
+
+export const explorerFields: readonly ExplorerField[] = discoverExplorerFields([], []);
 
 export type ExplorerFilterPredicate = {
   kind: 'predicate';
@@ -218,28 +262,32 @@ const filterGroupSchema: z.ZodType<ExplorerFilterGroup> = z.strictObject({
   op: z.enum(['all', 'any', 'none']),
   children: z.array(filterNodeSchema).max(100)
 });
-const boundedFilterSchema = z
-  .unknown()
-  .refine((value) => {
-    const pending: Array<{ value: unknown; depth: number }> = [{ value, depth: 1 }];
-    let count = 0;
-    while (pending.length) {
-      const current = pending.pop()!;
-      if (++count > 100 || current.depth > 8) return false;
-      if (
-        current.value &&
-        typeof current.value === 'object' &&
-        'children' in current.value &&
-        Array.isArray(current.value.children)
-      ) {
-        if (current.value.children.length > 100) return false;
-        for (const child of current.value.children)
-          pending.push({ value: child, depth: current.depth + 1 });
+function boundedFilter(maxNodes: number, maxDepth: number) {
+  return z
+    .unknown()
+    .refine((value) => {
+      const pending: Array<{ value: unknown; depth: number }> = [{ value, depth: 1 }];
+      let count = 0;
+      while (pending.length) {
+        const current = pending.pop()!;
+        if (++count > maxNodes || current.depth > maxDepth) return false;
+        if (
+          current.value &&
+          typeof current.value === 'object' &&
+          'children' in current.value &&
+          Array.isArray(current.value.children)
+        ) {
+          if (current.value.children.length > 100) return false;
+          for (const child of current.value.children)
+            pending.push({ value: child, depth: current.depth + 1 });
+        }
       }
-    }
-    return true;
-  }, 'Filter exceeds maximum depth or size.')
-  .pipe(filterGroupSchema);
+      return true;
+    }, 'Filter exceeds maximum depth or size.')
+    .pipe(filterGroupSchema);
+}
+// A full v3 tree may gain an outer AND group and one tracking predicate.
+const boundedFilterSchema = boundedFilter(102, 9);
 const sortRuleSchema = z.strictObject({
   fieldId: z.string().min(1).max(100),
   direction: z.enum(['asc', 'desc']),
@@ -261,9 +309,8 @@ export const explorerConfigV2Schema = z.strictObject({
   tableSettings: z.strictObject({})
 });
 
-const explorerConfigV3Schema = z.strictObject({
+const explorerConfigV4Schema = z.strictObject({
   version: z.literal(EXPLORER_CONFIG_VERSION),
-  membership: z.enum(['tracked', 'all', 'untracked']),
   selectedIds: z.array(uuid).nullable(),
   search: z.string().max(200),
   filter: boundedFilterSchema,
@@ -273,7 +320,13 @@ const explorerConfigV3Schema = z.strictObject({
   tableSettings: z.strictObject({})
 });
 
-export type ExplorerConfig = z.infer<typeof explorerConfigV3Schema>;
+export type ExplorerConfig = z.infer<typeof explorerConfigV4Schema>;
+
+const explorerConfigV3Schema = explorerConfigV4Schema.extend({
+  version: z.literal(3),
+  membership: explorerConfigV2Schema.shape.membership,
+  filter: boundedFilter(100, 8)
+});
 
 function legacySort(sort: string): ExplorerSortRule {
   switch (sort) {
@@ -288,40 +341,74 @@ function legacySort(sort: string): ExplorerSortRule {
   }
 }
 
-export const explorerConfigSchema = z.union([
-  explorerConfigV3Schema,
-  explorerConfigV2Schema.transform(
-    ({ format, status, priority, tag, sort, ...config }): ExplorerConfig => ({
-      ...config,
-      version: EXPLORER_CONFIG_VERSION,
-      filter: {
-        kind: 'group',
-        op: 'all',
-        children: [
-          ...(format
-            ? [{ kind: 'predicate' as const, fieldId: 'format', operator: 'eq', value: format }]
-            : []),
-          ...(status
-            ? [{ kind: 'predicate' as const, fieldId: 'status', operator: 'eq', value: status }]
-            : []),
-          ...(priority
-            ? [{ kind: 'predicate' as const, fieldId: 'priority', operator: 'eq', value: priority }]
-            : []),
-          ...(tag
-            ? [{ kind: 'predicate' as const, fieldId: 'tag', operator: 'contains', value: tag }]
-            : [])
-        ]
-      },
-      sorts: [legacySort(sort)]
-    })
+function legacyFilter({ format, status, priority, tag }: ExplorerFilters): ExplorerFilterGroup {
+  const children: ExplorerFilterPredicate[] = [];
+  for (const [fieldId, value] of Object.entries({ format, status, priority, tag })) {
+    if (value)
+      children.push({
+        kind: 'predicate',
+        fieldId,
+        operator: fieldId === 'tag' ? 'contains' : 'eq',
+        value
+      });
+  }
+  return { kind: 'group', op: 'all', children };
+}
+
+function withTracking(filter: ExplorerFilterGroup, tracked: boolean | null): ExplorerFilterGroup {
+  if (tracked === null) return filter;
+  const children = filter.op === 'all' ? filter.children : [filter];
+  if (
+    children.some(
+      (node) =>
+        node.kind === 'predicate' &&
+        node.fieldId === 'tracked' &&
+        node.operator === 'eq' &&
+        node.value === tracked
+    )
   )
+    return filter;
+  return {
+    kind: 'group',
+    op: 'all',
+    children: [
+      { kind: 'predicate', fieldId: 'tracked', operator: 'eq', value: tracked },
+      ...children
+    ]
+  };
+}
+
+const legacyConfig = z.union([
+  explorerConfigV3Schema,
+  explorerConfigV2Schema.transform(({ format, status, priority, tag, sort, ...config }) => ({
+    ...config,
+    filter: legacyFilter({ format, status, priority, tag }),
+    sorts: [legacySort(sort)]
+  }))
 ]);
+
+const migratedConfig = legacyConfig.transform(
+  ({ membership, filter, ...config }): ExplorerConfig => ({
+    ...config,
+    version: EXPLORER_CONFIG_VERSION,
+    filter: withTracking(filter, membership === 'all' ? null : membership === 'tracked')
+  })
+);
+
+export const explorerConfigSchema = z.union([explorerConfigV4Schema, migratedConfig]);
+
+// Only working views carry the reset target. A saved preset never references another preset.
+const explorerWorkingSchema = z.union([
+  explorerConfigV4Schema.extend({ appliedPresetId: uuid.optional() }),
+  migratedConfig
+]);
+export type ExplorerWorking = ExplorerConfig & { appliedPresetId?: string };
 
 export const explorerInstanceSchema = z.strictObject({
   id: uuid,
   name: z.string().trim().min(1).max(120),
   position: z.number().finite(),
-  working: explorerConfigSchema,
+  working: explorerWorkingSchema,
   version: z.int32().positive(),
   updatedAt: z.iso.datetime()
 });
@@ -332,7 +419,7 @@ export const explorerMutationSchema = z.discriminatedUnion('kind', [
     kind: z.literal('working'),
     id: uuid,
     version: z.int32().positive(),
-    working: explorerConfigSchema
+    working: explorerWorkingSchema
   })
 ]);
 export type ExplorerMutation = z.infer<typeof explorerMutationSchema>;
@@ -400,13 +487,12 @@ export const explorerPresetMutationSchema = z.discriminatedUnion('kind', [
 ]);
 export type ExplorerPresetMutation = z.infer<typeof explorerPresetMutationSchema>;
 
-export function defaultExplorerConfig(): ExplorerConfig {
+export function defaultExplorerConfig(tracked: boolean | null = true): ExplorerConfig {
   return {
     version: EXPLORER_CONFIG_VERSION,
-    membership: 'tracked',
     selectedIds: null,
     search: '',
-    filter: { kind: 'group', op: 'all', children: [] },
+    filter: withTracking({ kind: 'group', op: 'all', children: [] }, tracked),
     sorts: [legacySort('Recent')],
     layout: 'cards',
     cardSettings: {},
@@ -414,8 +500,8 @@ export function defaultExplorerConfig(): ExplorerConfig {
   };
 }
 
-export function cloneExplorerConfig(config: ExplorerConfig): ExplorerConfig {
-  return explorerConfigSchema.parse(config);
+export function cloneExplorerConfig(config: ExplorerWorking): ExplorerWorking {
+  return explorerWorkingSchema.parse(config);
 }
 
 function deepEqual(a: unknown, b: unknown): boolean {
@@ -440,7 +526,6 @@ export function explorerConfigsEqual(a: ExplorerConfig, b: ExplorerConfig): bool
 export function explorerConfigToFilters(config: ExplorerConfig): ExplorerFilters {
   return {
     term: config.search,
-    membership: config.membership,
     selectedIds: config.selectedIds,
     filter: config.filter,
     sorts: config.sorts
@@ -449,7 +534,6 @@ export function explorerConfigToFilters(config: ExplorerConfig): ExplorerFilters
 
 export type ExplorerFilters = {
   term?: string;
-  membership?: 'tracked' | 'all' | 'untracked';
   selectedIds?: readonly string[] | null;
   status?: string;
   priority?: string;
@@ -531,8 +615,48 @@ export function prepareExplorer({
     rollups,
     nonTvSeries,
     childRollupStatus,
-    trackedRootIds
+    trackedRootIds,
+    fields: discoverExplorerFields(catalog, active)
   };
+}
+
+function compare(actual: Scalar, operator: string, value: Scalar): boolean {
+  switch (operator) {
+    case 'eq':
+      return actual === value;
+    case 'neq':
+      return actual !== value;
+    case 'contains':
+      return String(actual).toLowerCase().includes(String(value).toLowerCase());
+    case 'not_contains':
+      return !String(actual).toLowerCase().includes(String(value).toLowerCase());
+    case 'gt':
+      return actual > value;
+    case 'gte':
+      return actual >= value;
+    case 'lt':
+      return actual < value;
+    case 'lte':
+      return actual <= value;
+    default:
+      return false;
+  }
+}
+
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+function compareValues(left: Scalar | Scalar[], right: Scalar | Scalar[]): number {
+  if (Array.isArray(left) || Array.isArray(right)) {
+    const a = Array.isArray(left) ? left : [left];
+    const b = Array.isArray(right) ? right : [right];
+    for (let i = 0; i < Math.min(a.length, b.length); i++) {
+      const order = compareValues(a[i], b[i]);
+      if (order) return order;
+    }
+    return a.length - b.length;
+  }
+  return typeof left === 'string' && typeof right === 'string'
+    ? collator.compare(left, right)
+    : Number(left) - Number(right);
 }
 
 export function queryExplorer(
@@ -551,26 +675,18 @@ export function queryExplorer(
       }
   )
 ) {
-  const { filters = {}, scopeIds, library = true, fields = explorerFields } = options;
-  const { catalog, active, aliases, groups, rollups, childRollupStatus, trackedRootIds } =
-    'context' in options ? options.context : prepareExplorer(options);
+  const { filters = {}, scopeIds, library = true } = options;
+  const context = 'context' in options ? options.context : prepareExplorer(options);
+  const { catalog, active, aliases, groups, rollups, childRollupStatus, trackedRootIds } = context;
+  const fields = options.fields ?? context.fields;
   const term = (filters.term ?? '').trim().toLowerCase();
-  const membership = filters.membership ?? 'tracked';
   const selection =
     filters.selectedIds == null
       ? null
       : resolveExplorerSelection(filters.selectedIds, catalog, aliases).ids;
   const explicitEntries = selection !== null || scopeIds !== undefined;
   const tracked = new Map(active.map((item) => [item.entry.id, item]));
-  const untrackedCatalog = catalog
-    .filter((entry) =>
-      explicitEntries ? !tracked.has(entry.id) : !isPart(entry) && !trackedRootIds.has(entry.id)
-    )
-    .map((entry) => ({ entry, tracking: null }));
-  const candidates: Array<{ entry: CatalogEntry; tracking: Tracking | null }> =
-    membership === 'tracked'
-      ? [...active]
-      : [...(membership === 'all' ? active : []), ...untrackedCatalog];
+  type Candidate = { entry: CatalogEntry; tracking: Tracking | null };
   const fieldMap = new Map(fields.map((field) => [field.id, field]));
   const validNode = (node: ExplorerFilterNode): boolean => {
     if (node.kind === 'group') return node.children.every(validNode);
@@ -584,23 +700,21 @@ export function queryExplorer(
         !!field.operators.find((operator) => operator.id === node.operator)?.matches)
     );
   };
+  const filter = filters.filter ?? legacyFilter(filters);
   const sorts = filters.sorts ?? (filters.sort ? [legacySort(filters.sort)] : []);
   const valid =
-    (!filters.filter ||
-      (boundedFilterSchema.safeParse(filters.filter).success && validNode(filters.filter))) &&
+    boundedFilterSchema.safeParse(filter).success &&
+    validNode(filter) &&
     sorts.length <= 20 &&
     sorts.every(
       (sort) => sortRuleSchema.safeParse(sort).success && fieldMap.get(sort.fieldId)?.sortable
     );
-  type Candidate = (typeof candidates)[number];
-  const recentOrder = new Map(candidates.map((candidate, index) => [candidate.entry.id, index]));
   const fieldContext = ({ entry, tracking }: Candidate): ExplorerFieldContext => ({
     entry,
     tracking,
     rollups,
     childRollupStatus,
-    library,
-    index: recentOrder.get(entry.id)!
+    library
   });
   const matchesNode = (node: ExplorerFilterNode, candidate: Candidate): boolean => {
     if (node.kind === 'group') {
@@ -614,97 +728,68 @@ export function queryExplorer(
     const operator = field.operators.find((item) => item.id === node.operator)!;
     if (operator.matches) return operator.matches(actual, value);
     if (actual === null) return false;
-    switch (node.operator) {
-      case 'eq':
-        return Array.isArray(actual) ? actual.includes(value as string) : actual === value;
-      case 'neq':
-        return Array.isArray(actual) ? !actual.includes(value as string) : actual !== value;
-      case 'contains':
-        return Array.isArray(actual)
-          ? actual.includes(value as string)
-          : typeof actual === 'string' &&
-              actual.toLowerCase().includes((value as string).toLowerCase());
-      case 'not_contains':
-        return Array.isArray(actual)
-          ? !actual.includes(value as string)
-          : typeof actual === 'string' &&
-              !actual.toLowerCase().includes((value as string).toLowerCase());
-      case 'gt':
-        return (actual as number) > (value as number);
-      case 'gte':
-        return (actual as number) >= (value as number);
-      case 'lt':
-        return (actual as number) < (value as number);
-      case 'lte':
-        return (actual as number) <= (value as number);
-      default:
-        return false;
+    if (Array.isArray(actual)) {
+      if (node.operator === 'neq' || node.operator === 'not_contains')
+        return !actual.includes(value as Scalar);
+      if (node.operator === 'contains' || node.operator === 'eq')
+        return actual.includes(value as Scalar);
+      return actual.some((item) => compare(item, node.operator, value as Scalar));
     }
+    return compare(actual, node.operator, value as Scalar);
   };
-  const matches = candidates.filter(
-    ({ entry, tracking }) =>
-      valid &&
-      (!scopeIds || scopeIds.has(entry.id)) &&
-      (!selection || selection.has(entry.id)) &&
-      (!filters.format ||
-        (filters.format === 'movie'
-          ? entry.format === 'movie'
-          : entry.format === 'season' ||
-            entry.format === 'episode' ||
-            entry.format === 'series')) &&
-      (!filters.status ||
-        (tracking !== null &&
-          ((rollups.get(entry.id)?.status ?? tracking.status) === filters.status ||
-            (library && childRollupStatus.get(entry.id) === filters.status)))) &&
-      (!filters.priority || tracking?.priority === filters.priority) &&
-      (!filters.tag || tracking?.tags.includes(filters.tag)) &&
-      entry.title.toLowerCase().includes(term) &&
-      (!filters.filter || matchesNode(filters.filter, { entry, tracking }))
-  );
-  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-  const sortValue = (candidate: Candidate, fieldId: string): string | number | null => {
-    const field = fieldMap.get(fieldId)!;
-    const context = fieldContext(candidate);
-    const value = field.getSortValue ? field.getSortValue(context) : field.getValue(context);
-    return typeof value === 'string' || typeof value === 'number' ? value : null;
-  };
-  if (valid && sorts.length)
+  const matches: Candidate[] = [];
+  function consider(entry: CatalogEntry, item?: LibraryEntry) {
+    if (
+      (scopeIds && !scopeIds.has(entry.id)) ||
+      (selection && !selection.has(entry.id)) ||
+      (term && !entry.title.toLowerCase().includes(term))
+    )
+      return;
+    const candidate = item ?? { entry, tracking: null };
+    if (matchesNode(filter, candidate)) matches.push(candidate);
+  }
+  if (valid) {
+    for (const item of active) consider(item.entry, item);
+    for (const entry of catalog) {
+      if (
+        explicitEntries ? !tracked.has(entry.id) : !isPart(entry) && !trackedRootIds.has(entry.id)
+      )
+        consider(entry);
+    }
+  }
+  if (valid && sorts.length) {
+    const rules = sorts.map((sort) => {
+      const field = fieldMap.get(sort.fieldId)!;
+      const read = field.getSortValue ?? field.getValue;
+      return { ...sort, read };
+    });
+    const byRecent = sorts.some((sort) => sort.fieldId === 'recent');
     matches.sort((a, b) => {
-      for (const sort of sorts) {
-        const left = sortValue(a, sort.fieldId);
-        const right = sortValue(b, sort.fieldId);
-        if (left === null || right === null) {
-          if (left !== right) return (left === null ? 1 : -1) * (sort.missing === 'last' ? 1 : -1);
+      for (const sort of rules) {
+        const left = sort.read(fieldContext(a));
+        const right = sort.read(fieldContext(b));
+        const leftMissing = left === null || (Array.isArray(left) && !left.length);
+        const rightMissing = right === null || (Array.isArray(right) && !right.length);
+        if (leftMissing || rightMissing) {
+          if (leftMissing !== rightMissing)
+            return (leftMissing ? 1 : -1) * (sort.missing === 'last' ? 1 : -1);
           continue;
         }
-        const result =
-          typeof left === 'string' && typeof right === 'string'
-            ? collator.compare(left, right)
-            : (left as number) - (right as number);
+        const result = compareValues(left, right);
         if (result) return sort.direction === 'asc' ? result : -result;
       }
-      return sorts.some((sort) => sort.fieldId === 'recent')
-        ? 0
-        : a.entry.id < b.entry.id
-          ? -1
-          : a.entry.id > b.entry.id
-            ? 1
-            : 0;
+      return byRecent ? 0 : a.entry.id < b.entry.id ? -1 : a.entry.id > b.entry.id ? 1 : 0;
     });
+  }
   const unchanged =
     valid &&
-    fields === explorerFields &&
-    membership === 'tracked' &&
+    (fields === context.fields || fields === explorerFields) &&
     !scopeIds &&
     !selection &&
     !term &&
-    !filters.format &&
-    !filters.status &&
-    !filters.priority &&
-    !filters.tag &&
-    (!filters.filter || (filters.filter.op === 'all' && filters.filter.children.length === 0)) &&
-    (sorts.length === 0 ||
-      (sorts.length === 1 && sorts[0].fieldId === 'recent' && sorts[0].direction === 'desc'));
+    filter.op === 'all' &&
+    filter.children.length === 0 &&
+    sorts.length === 0;
   const rows = unchanged
     ? active
     : matches.flatMap(({ entry, tracking }) => (tracking ? [tracked.get(entry.id)!] : []));

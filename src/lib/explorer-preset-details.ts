@@ -1,20 +1,16 @@
-import {
-  explorerFields,
-  resolveExplorerSelection,
-  type ExplorerConfig,
-  type ExplorerContext
-} from './explorer';
+import { resolveExplorerSelection, type ExplorerConfig, type ExplorerContext } from './explorer';
 
 function describeFilter(
-  node: ExplorerConfig['filter'] | ExplorerConfig['filter']['children'][number]
+  node: ExplorerConfig['filter'] | ExplorerConfig['filter']['children'][number],
+  fields: ExplorerContext['fields']
 ): string {
   if (node.kind === 'predicate') {
-    const field = explorerFields.find((item) => item.id === node.fieldId);
+    const field = fields.find((item) => item.id === node.fieldId);
     const operator = field?.operators.find((item) => item.id === node.operator);
     return `${field?.label ?? node.fieldId} ${operator?.label ?? node.operator} ${Array.isArray(node.value) ? node.value.join(', ') : String(node.value)}`;
   }
   if (!node.children.length) return `${node.op.toUpperCase()} (empty)`;
-  return `${node.op.toUpperCase()} (${node.children.map(describeFilter).join(', ')})`;
+  return `${node.op.toUpperCase()} (${node.children.map((child) => describeFilter(child, fields)).join(', ')})`;
 }
 
 export function presetSettings(
@@ -41,13 +37,8 @@ export function presetSettings(
 
   return [
     { key: 'search', label: 'Search', value: config.search || 'No search' },
-    {
-      key: 'membership',
-      label: 'Tracking',
-      value: { tracked: 'Tracked', all: 'All', untracked: 'Untracked' }[config.membership]
-    },
     { key: 'selectedIds', label: 'Catalog entries', value: entries },
-    { key: 'filter', label: 'Filters', value: describeFilter(config.filter) },
+    { key: 'filter', label: 'Filters', value: describeFilter(config.filter, context.fields) },
     {
       key: 'sorts',
       label: 'Sort',
@@ -55,7 +46,7 @@ export function presetSettings(
         config.sorts
           .map(
             (sort) =>
-              `${explorerFields.find((field) => field.id === sort.fieldId)?.label ?? sort.fieldId} ${sort.direction} (missing ${sort.missing})`
+              `${context.fields.find((field) => field.id === sort.fieldId)?.label ?? sort.fieldId} ${sort.direction} (missing ${sort.missing})`
           )
           .join(', ') || 'None'
     },
