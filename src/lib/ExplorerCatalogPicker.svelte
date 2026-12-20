@@ -58,12 +58,22 @@
   });
 </script>
 
-<button class="secondary" type="button" onclick={openPicker}> Select Catalog entries </button>
-{#if selection?.unavailableCount}
-  <span>
-    {selection.unavailableCount} unavailable selection{selection.unavailableCount === 1 ? '' : 's'}
+<div class="entries-bar">
+  <button class="chip-btn" type="button" onclick={openPicker}>Select Catalog entries</button>
+  <span class="summary">
+    {selection === null ? 'All permitted entries' : `${selection.ids.size} selected`}
   </span>
-{/if}
+  {#if selection?.unavailableCount}
+    <span class="unavailable">
+      {selection.unavailableCount} unavailable selection{selection.unavailableCount === 1
+        ? ''
+        : 's'}
+    </span>
+  {/if}
+  {#if selectedIds !== null}
+    <button type="button" class="clear-btn" onclick={() => onchange(null)}>Clear</button>
+  {/if}
+</div>
 <dialog
   bind:this={dialog}
   aria-label="Select Catalog entries"
@@ -117,6 +127,53 @@
 </dialog>
 
 <style>
+  .entries-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .chip-btn {
+    min-height: 30px;
+    padding: 4px 10px;
+    gap: 5px;
+    font-size: 12.5px;
+    font-weight: 600;
+    border-radius: 7px;
+    background: var(--surface);
+    color: var(--text);
+  }
+  .chip-btn:hover:enabled {
+    background: #45475a;
+  }
+  .summary {
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .unavailable {
+    font-size: 13px;
+    color: var(--red);
+  }
+  .clear-btn {
+    margin-left: auto;
+    min-height: 30px;
+    padding: 4px 9px;
+    font-size: 12.5px;
+    font-weight: 600;
+    border-radius: 7px;
+    color: var(--muted);
+    background: transparent;
+  }
+  .clear-btn:hover:enabled {
+    color: var(--text);
+    background: var(--surface);
+  }
+  @media (max-width: 640px) {
+    .clear-btn {
+      margin-left: 0;
+    }
+  }
   dialog {
     max-width: 40rem;
     width: calc(100% - 2rem);

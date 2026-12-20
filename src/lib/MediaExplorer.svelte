@@ -29,6 +29,8 @@
   import { groupLibrary } from './tracking';
   import ExplorerCatalogPicker from './ExplorerCatalogPicker.svelte';
   import ExplorerFilterGroupEditor from './ExplorerFilterGroup.svelte';
+  import type { PresetDialogMode } from './ExplorerPresets.svelte';
+  import { selectedPreset, type ExplorerPresets } from './explorer-presets.svelte';
   import {
     defaultExplorerConfig,
     queryExplorer,
@@ -42,6 +44,8 @@
   let {
     context,
     controller,
+    presets,
+    openPresets,
     favourites = false,
     pending = false,
     sorts = $bindable<ExplorerSortRule[]>(defaultExplorerConfig().sorts),
@@ -58,6 +62,12 @@
   }: {
     context: ExplorerContext;
     controller?: ExplorerController;
+    presets?: ExplorerPresets;
+    openPresets?: (
+      mode: PresetDialogMode,
+      trigger: HTMLButtonElement,
+      fallback?: HTMLElement
+    ) => void;
     favourites?: boolean;
     pending?: boolean;
     sorts?: ExplorerSortRule[];
@@ -75,9 +85,17 @@
   let localQuery = $state('');
   let localFilter = $state.raw(defaultExplorerConfig(null).filter);
   let filters = $state(false);
+  let managePresetsButton = $state<HTMLButtonElement>();
   let viewport: HTMLDivElement;
   let viewportWidth = $state(0);
   const query = $derived(controller ? controller.working.search : localQuery);
+  const presetList = $derived(presets?.state?.presets ?? []);
+  const activePreset = $derived(
+    controller && presets?.state
+      ? selectedPreset(presets.state, controller.working.appliedPresetId)
+      : undefined
+  );
+  const presetBusy = $derived(Boolean(presets?.pending || presets?.retryable));
   const sortableFields = $derived(context.fields.filter((field) => field.sortable));
   const tableFields = $derived.by(() => {
     const visible = context.fields.filter((field) => field.present);
@@ -531,14 +549,6 @@
         aria-hidden="true"
       ></span>{/if}
   </button>
-  {#if controller}
-    <ExplorerCatalogPicker
-      {context}
-      selectedIds={controller.working.selectedIds}
-      {partContext}
-      onchange={(selectedIds) => controller.updateWorking({ selectedIds }, { immediate: true })}
-    />
-  {/if}
   <button
     type="button"
     class="secondary"
@@ -554,7 +564,86 @@
 </div>
 {#if filters}
   <div class="filter-panel">
-    <div class="filter-section">
+    {#if controller}
+      <div class="filter-section">
+        <span class="section-label" aria-hidden="true">Preset</span>
+        <div class="quick-bar">
+          <select
+            aria-label="Preset"
+            value={activePreset?.id ?? ''}
+            disabled={!presetList.length}
+            onchange={(event) => {
+              const next = presetList.find((preset) => preset.id === event.currentTarget.value);
+              if (next) controller.applyPreset(next);
+            }}
+          >
+            {#if !presetList.length}
+              <option value="">{presets?.loading ? 'Loading presets…' : 'No presets'}</option>
+            {:else}
+              {#each presetList as preset (preset.id)}
+                <option value={preset.id}>
+                  {preset.title}{preset.id === activePreset?.id && controller.changedFromPreset
+                    ? ' (modified)'
+                    : ''}
+                </option>
+              {/each}
+            {/if}
+          </select>
+          {#if controller.changedFromPreset}
+            {#if activePreset}
+              <button
+                type="button"
+                class="chip-btn"
+                disabled={presetBusy}
+                onclick={(event) =>
+                  openPresets?.(
+                    { kind: 'overwrite', id: activePreset.id },
+                    event.currentTarget,
+                    managePresetsButton
+                  )}
+              >
+                Update
+              </button>
+            {/if}
+            <button
+              type="button"
+              class="chip-btn"
+              disabled={presetBusy}
+              onclick={(event) =>
+                openPresets?.({ kind: 'new' }, event.currentTarget, managePresetsButton)}
+            >
+              Save as…
+            </button>
+          {/if}
+          <button
+            type="button"
+            class="chip-btn"
+            bind:this={managePresetsButton}
+            onclick={(event) => openPresets?.({ kind: 'manage' }, event.currentTarget)}
+          >
+            Manage…
+          </button>
+          {#if canReset}
+            <button type="button" class="reset-btn" onclick={reset} disabled={controller.resetting}>
+              <RotateCcw size={13} aria-hidden="true" />{controller.resetting
+                ? 'Resetting…'
+                : 'Reset'}
+            </button>
+          {/if}
+        </div>
+      </div>
+      {#if controller.resetError}<p role="alert">{controller.resetError}</p>{/if}
+      <div class="filter-section divided">
+        <span class="section-label" aria-hidden="true">Entries</span>
+        <ExplorerCatalogPicker
+          {context}
+          selectedIds={controller.working.selectedIds}
+          {partContext}
+          onchange={(selectedIds) => controller.updateWorking({ selectedIds }, { immediate: true })}
+        />
+      </div>
+    {/if}
+    <div class={['filter-section', { divided: !!controller }]}>
       <span class="section-label" aria-hidden="true">Quick</span>
       <div class="quick-bar">
         {#each quickFields as field (field.id)}
@@ -577,16 +666,13 @@
             {/each}
           </select>
         {/each}
-        {#if canReset}
-          <button type="button" class="reset-btn" onclick={reset} disabled={controller?.resetting}>
-            <RotateCcw size={13} aria-hidden="true" />{controller?.resetting
-              ? 'Resetting…'
-              : 'Reset'}
+        {#if !controller && canReset}
+          <button type="button" class="reset-btn" onclick={reset}>
+            <RotateCcw size={13} aria-hidden="true" />Reset
           </button>
         {/if}
       </div>
     </div>
-    {#if controller?.resetError}<p role="alert">{controller.resetError}</p>{/if}
     <div class="filter-section divided">
       <span class="section-label" aria-hidden="true">Rules</span>
       <ExplorerFilterGroupEditor
@@ -1095,7 +1181,7 @@
   }
   .filter-section {
     display: grid;
-    grid-template-columns: 48px minmax(0, 1fr);
+    grid-template-columns: 56px minmax(0, 1fr);
     align-items: start;
     gap: 8px 12px;
   }

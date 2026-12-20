@@ -1,5 +1,10 @@
+<script module lang="ts">
+  export type PresetDialogMode =
+    { kind: 'manage' } | { kind: 'new' } | { kind: 'overwrite'; id: string };
+</script>
+
 <script lang="ts">
-  import { ArrowLeft, Check, Download, Info, Pencil, Save, Star, Trash2, X } from '@lucide/svelte';
+  import { ArrowLeft, Check, Ellipsis, Plus, X } from '@lucide/svelte';
   import { onMount, tick } from 'svelte';
   import type { Library } from './library.svelte';
   import type { ExplorerController } from './explorer-store.svelte';
@@ -12,29 +17,40 @@
     | { kind: 'new' }
     | { kind: 'rename' | 'details'; id: string }
     | { kind: 'overwrite'; preset: Preset; revision: number; config: ExplorerConfig };
+  type RowMenu = {
+    id: string;
+    trigger: HTMLButtonElement;
+    style: string;
+  };
 
   let {
     library,
     controller,
     context,
+    initial = { kind: 'manage' },
     close
   }: {
     library: Library;
     controller: ExplorerController;
     context: ExplorerContext;
+    initial?: PresetDialogMode;
     close: () => void;
   } = $props();
+
   const presets = $derived(library.explorerPresets);
   const busy = $derived(presets.pending || presets.retryable);
+  const standalone = $derived(initial.kind !== 'manage');
   let dialog: HTMLDialogElement;
   let panelHeading = $state<HTMLHeadingElement>();
   let nameInput = $state<HTMLInputElement>();
   const renameFormId = $props.id();
   let opener: HTMLButtonElement | undefined;
   let panel = $state.raw<Panel | null>(null);
+  let menu = $state.raw<RowMenu | null>(null);
   let name = $state('');
   let validation = $state('');
   let message = $state('');
+
   const rows = $derived(presets.state?.presets ?? []);
   const selectedId = $derived(
     presets.state && selectedPreset(presets.state, controller.working.appliedPresetId)?.id
@@ -43,6 +59,13 @@
     const current = panel;
     return current?.kind === 'details' ? rows.find(({ id }) => id === current.id) : undefined;
   });
+  const dialogLabel = $derived(
+    initial.kind === 'new'
+      ? 'Save preset'
+      : initial.kind === 'overwrite'
+        ? 'Update preset'
+        : 'Manage presets'
+  );
   const changes = $derived.by(() => {
     if (panel?.kind !== 'overwrite') return [];
     const before = panel.preset.config;
@@ -57,10 +80,58 @@
 
   onMount(() => {
     dialog.showModal();
-    void presets.refresh();
+    void (async () => {
+      if (initial.kind === 'new') {
+        panel = { kind: 'new' };
+        await tick();
+        nameInput?.focus();
+      } else if (initial.kind === 'overwrite') {
+        const state = presets.state ?? (await presets.refresh());
+        const target = state?.presets.find((preset) => preset.id === initial.id);
+        if (state && target) {
+          panel = {
+            kind: 'overwrite',
+            preset: target,
+            revision: state.revision,
+            config: controller.settings
+          };
+          await tick();
+          panelHeading?.focus();
+        }
+      }
+      if (initial.kind !== 'overwrite' || presets.state) void presets.refresh();
+    })();
   });
 
-  async function show(next: Panel, trigger: HTMLButtonElement, initialName = '') {
+  function computeMenuStyle(trigger: HTMLButtonElement): string {
+    const rect = trigger.getBoundingClientRect();
+    if (!rect.width && !rect.height) return '';
+    const right = Math.max(8, window.innerWidth - rect.right);
+    const spaceBelow = window.innerHeight - rect.bottom;
+    if (spaceBelow < 220 && rect.top > spaceBelow) {
+      const bottom = Math.max(8, window.innerHeight - rect.top + 4);
+      return `position: fixed; right: ${right}px; bottom: ${bottom}px; top: auto;`;
+    }
+    const top = Math.min(window.innerHeight - 16, rect.bottom + 4);
+    return `position: fixed; right: ${right}px; top: ${top}px; bottom: auto;`;
+  }
+
+  function toggleMenu(preset: Preset, trigger: HTMLButtonElement) {
+    if (menu?.id === preset.id) {
+      menu = null;
+      return;
+    }
+    menu = { id: preset.id, trigger, style: computeMenuStyle(trigger) };
+  }
+
+  function closeMenu(restoreFocus = false) {
+    const trigger = menu?.trigger;
+    menu = null;
+    if (restoreFocus) trigger?.focus();
+  }
+
+  async function show(next: Panel, trigger?: HTMLButtonElement, initialName = '') {
+    menu = null;
     opener = trigger;
     name = initialName;
     validation = '';
@@ -74,20 +145,41 @@
   }
 
   async function dismiss() {
+    if (standalone) {
+      dialog.close();
+      return;
+    }
     panel = null;
     await tick();
     opener?.focus();
   }
 
-  function cancelName(event: KeyboardEvent) {
-    if (event.key === 'Escape' && !presets.pending) {
+  function handleCancel(event: Event) {
+    if (menu) {
+      event.preventDefault();
+      closeMenu(true);
+      return;
+    }
+    if (!standalone && panel && !presets.pending) {
       event.preventDefault();
       void dismiss();
     }
   }
 
+  function cancelName(event: KeyboardEvent) {
+    if (event.key === 'Escape' && !presets.pending) {
+      event.preventDefault();
+      event.stopPropagation();
+      void dismiss();
+    }
+  }
+
   function saved(text: string) {
-    dismiss();
+    if (standalone) {
+      dialog.close();
+      return;
+    }
+    void dismiss();
     message = text;
   }
 
@@ -111,7 +203,7 @@
     }
   }
 
-  function reviewOverwrite(preset: Preset, trigger: HTMLButtonElement) {
+  function reviewOverwrite(preset: Preset, trigger?: HTMLButtonElement) {
     if (presets.state)
       void show(
         {
@@ -127,7 +219,7 @@
   async function overwrite() {
     const current = panel;
     if (current?.kind !== 'overwrite' || busy || changes.length === 0) return;
-    dismiss();
+    if (!standalone) void dismiss();
     if (
       await presets.mutate(
         { kind: 'overwrite', id: current.preset.id, config: current.config },
@@ -139,6 +231,7 @@
   }
 
   async function change(kind: 'remove' | 'default', id: string) {
+    menu = null;
     message = '';
     if (await presets.mutate({ kind, id })) {
       if (panel?.kind === 'details' && panel.id === id && kind === 'remove') panel = null;
@@ -152,14 +245,28 @@
   }
 </script>
 
-<dialog bind:this={dialog} aria-label="Explorer presets" onclose={close}>
+<dialog
+  bind:this={dialog}
+  aria-label={dialogLabel}
+  oncancel={handleCancel}
+  onclose={close}
+  onclick={(event) => {
+    if (
+      menu &&
+      !(event.target as Element | null)?.closest('.row-menu') &&
+      !menu.trigger.contains(event.target as Node)
+    ) {
+      closeMenu();
+    }
+  }}
+>
   <div class="heading">
     {#if inspected}
       <button class="secondary" type="button" onclick={dismiss}>
         <ArrowLeft size={17} />Back to presets
       </button>
     {:else}
-      <h2>Explorer presets</h2>
+      <h2>{dialogLabel}</h2>
     {/if}
     <button type="button" class="secondary" onclick={() => dialog.close()}>Close</button>
   </div>
@@ -189,184 +296,198 @@
   {/if}
   {#if message}<p role="status">{message}</p>{/if}
 
-  <div hidden={!!inspected}>
-    {#if presets.state}
-      <table class="presets" aria-label="Saved presets">
-        <thead><tr><th scope="col">Preset</th><th scope="col">Actions</th></tr></thead>
-        <tbody>
+  {#if !standalone}
+    <div hidden={!!inspected}>
+      {#if presets.state}
+        <ul class="preset-list" aria-label="Saved presets">
           {#each rows as preset (preset.id)}
             {@const active = selectedId === preset.id}
             {@const isDefault = presets.state?.defaultId === preset.id}
             {@const editingName = panel?.kind === 'rename' && panel.id === preset.id}
-            <tr class={{ selected: active }}>
-              <th scope="row">
-                {#if editingName}
-                  <form
-                    id={renameFormId}
-                    onsubmit={(event) => {
-                      event.preventDefault();
-                      void saveName();
-                    }}
-                  >
-                    <input
-                      aria-label="Preset title"
-                      maxlength="120"
-                      required
-                      bind:this={nameInput}
-                      bind:value={name}
-                      oninput={() => (validation = '')}
-                      onkeydown={cancelName}
-                    />
-                    {#if validation}<p role="alert">{validation}</p>{/if}
-                  </form>
-                {:else}
-                  <strong>{preset.title}</strong>
-                  {#if active}<span class="badge">Selected</span>{/if}
-                  {#if isDefault}<span class="badge">Default</span>{/if}
-                {/if}
-              </th>
-              <td>
-                {#if editingName}
-                  <div class="actions icons">
-                    <button
-                      class="icon"
-                      type="submit"
-                      form={renameFormId}
-                      aria-label="Save name"
-                      title="Save name"
-                      disabled={busy || !name.trim()}
-                    >
-                      <Check size={17} />
-                    </button>
-                    <button
-                      class="icon"
-                      type="button"
-                      aria-label="Cancel rename"
-                      title="Cancel rename"
-                      disabled={presets.pending}
-                      onclick={dismiss}
-                    >
-                      <X size={17} />
-                    </button>
-                  </div>
-                {/if}
-                <div class="actions icons" hidden={editingName}>
-                  <button
-                    class="icon"
-                    type="button"
-                    aria-label={`Apply ${preset.title}`}
-                    title="Apply"
-                    onclick={() => {
-                      controller.applyPreset(preset);
-                      dialog.close();
-                    }}
-                  >
-                    <Download size={17} />
-                  </button>
-                  <button
-                    class="icon"
-                    type="button"
-                    aria-label={`View ${preset.title} settings`}
-                    title="View settings"
-                    onclick={(event) =>
-                      void show({ kind: 'details', id: preset.id }, event.currentTarget)}
-                  >
-                    <Info size={17} />
-                  </button>
-                  <button
-                    class="icon"
-                    type="button"
-                    aria-label={`Rename ${preset.title}`}
-                    title="Rename"
-                    disabled={busy}
-                    onclick={(event) =>
-                      void show(
-                        { kind: 'rename', id: preset.id },
-                        event.currentTarget,
-                        preset.title
-                      )}
-                  >
-                    <Pencil size={17} />
-                  </button>
-                  <button
-                    class="icon"
-                    type="button"
-                    aria-label={`Overwrite ${preset.title}`}
-                    title="Save current settings over this preset"
-                    disabled={busy}
-                    onclick={(event) => reviewOverwrite(preset, event.currentTarget)}
-                  >
-                    <Save size={17} />
-                  </button>
-                  <button
-                    class="icon"
-                    type="button"
-                    aria-label={`Set ${preset.title} as default`}
-                    title={isDefault ? 'Default preset' : 'Set as default'}
-                    disabled={busy || isDefault}
-                    onclick={() => void change('default', preset.id)}
-                  >
-                    <Star size={17} fill={isDefault ? 'currentColor' : 'none'} />
-                  </button>
-                  <button
-                    class="icon"
-                    type="button"
-                    aria-label={`Delete ${preset.title}`}
-                    title="Delete"
-                    disabled={busy}
-                    onclick={() => void change('remove', preset.id)}
-                  >
-                    <Trash2 size={17} />
-                  </button>
-                </div>
-              </td>
-            </tr>
-          {:else}
-            <tr><td colspan="2">No presets yet.</td></tr>
-          {/each}
-        </tbody>
-        <tfoot>
-          <tr>
-            <td colspan="2">
-              <button
-                class="link save-new"
-                type="button"
-                hidden={panel?.kind === 'new'}
-                disabled={busy}
-                onclick={(event) => void show({ kind: 'new' }, event.currentTarget)}
-              >
-                Save current view as…
-              </button>
-              {#if panel?.kind === 'new'}
+            {@const menuOpen = menu?.id === preset.id}
+            <li class={['preset-row', { selected: active }]}>
+              {#if editingName}
                 <form
-                  class="name-form"
-                  aria-label="Save new preset"
+                  id={renameFormId}
+                  class="rename-form"
                   onsubmit={(event) => {
                     event.preventDefault();
                     void saveName();
                   }}
                 >
-                  <label>
-                    Preset title <input
-                      maxlength="120"
-                      required
-                      bind:this={nameInput}
-                      bind:value={name}
-                      oninput={() => (validation = '')}
-                      onkeydown={cancelName}
-                    />
-                  </label>
-                  <button class="primary" disabled={busy || !name.trim()}>Save</button>
-                  <button class="secondary" type="button" onclick={dismiss}>Cancel</button>
+                  <input
+                    aria-label="Preset title"
+                    maxlength="120"
+                    required
+                    bind:this={nameInput}
+                    bind:value={name}
+                    oninput={() => (validation = '')}
+                    onkeydown={cancelName}
+                  />
                   {#if validation}<p role="alert">{validation}</p>{/if}
                 </form>
+                <div class="actions">
+                  <button
+                    class="icon"
+                    type="submit"
+                    form={renameFormId}
+                    aria-label="Save name"
+                    title="Save name"
+                    disabled={busy || !name.trim()}
+                  >
+                    <Check size={17} />
+                  </button>
+                  <button
+                    class="icon"
+                    type="button"
+                    aria-label="Cancel rename"
+                    title="Cancel rename"
+                    disabled={presets.pending}
+                    onclick={dismiss}
+                  >
+                    <X size={17} />
+                  </button>
+                </div>
+              {:else}
+                <div class="preset-meta">
+                  <strong>{preset.title}</strong>
+                  {#if active}<span class="badge active">Selected</span>{/if}
+                  {#if isDefault}<span class="badge">Default</span>{/if}
+                </div>
+                <div class="menu-anchor">
+                  <button
+                    class="icon"
+                    type="button"
+                    aria-label={`Actions for ${preset.title}`}
+                    title="Preset actions"
+                    aria-haspopup="menu"
+                    aria-expanded={menuOpen}
+                    onclick={(event) => toggleMenu(preset, event.currentTarget)}
+                  >
+                    <Ellipsis size={17} />
+                  </button>
+                  {#if menuOpen && menu}
+                    <div
+                      class="row-menu"
+                      role="menu"
+                      aria-label={`${preset.title} actions`}
+                      style={menu.style}
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="menu-item"
+                        onclick={() => void show({ kind: 'details', id: preset.id }, menu?.trigger)}
+                      >
+                        View settings
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="menu-item"
+                        disabled={busy}
+                        onclick={() => reviewOverwrite(preset, menu?.trigger)}
+                      >
+                        Update with current view
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="menu-item"
+                        disabled={busy}
+                        onclick={() =>
+                          void show({ kind: 'rename', id: preset.id }, menu?.trigger, preset.title)}
+                      >
+                        Rename
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="menu-item"
+                        disabled={busy || isDefault}
+                        onclick={() => void change('default', preset.id)}
+                      >
+                        Set as default
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="menu-item danger"
+                        disabled={busy}
+                        onclick={() => void change('remove', preset.id)}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  {/if}
+                </div>
               {/if}
-            </td>
-          </tr>
-        </tfoot>
-      </table>
-    {/if}
-  </div>
+            </li>
+          {:else}
+            <li class="preset-empty">No presets yet.</li>
+          {/each}
+        </ul>
+        <div class="list-footer">
+          <button
+            class="link save-new"
+            type="button"
+            hidden={panel?.kind === 'new'}
+            disabled={busy}
+            onclick={(event) => void show({ kind: 'new' }, event.currentTarget)}
+          >
+            <Plus size={15} aria-hidden="true" />Save current view as…
+          </button>
+          {#if panel?.kind === 'new'}
+            <form
+              class="name-form"
+              aria-label="Save new preset"
+              onsubmit={(event) => {
+                event.preventDefault();
+                void saveName();
+              }}
+            >
+              <label>
+                Preset title <input
+                  maxlength="120"
+                  required
+                  bind:this={nameInput}
+                  bind:value={name}
+                  oninput={() => (validation = '')}
+                  onkeydown={cancelName}
+                />
+              </label>
+              <button class="primary" disabled={busy || !name.trim()}>Save</button>
+              <button class="secondary" type="button" onclick={dismiss}>Cancel</button>
+              {#if validation}<p role="alert">{validation}</p>{/if}
+            </form>
+          {/if}
+        </div>
+      {/if}
+    </div>
+  {:else if panel?.kind === 'new'}
+    <form
+      class="name-form standalone-form"
+      aria-label="Save new preset"
+      onsubmit={(event) => {
+        event.preventDefault();
+        void saveName();
+      }}
+    >
+      <label>
+        Preset title <input
+          maxlength="120"
+          required
+          bind:this={nameInput}
+          bind:value={name}
+          oninput={() => (validation = '')}
+          onkeydown={cancelName}
+        />
+      </label>
+      <button class="primary" disabled={busy || !name.trim()}>Save</button>
+      <button class="secondary" type="button" onclick={dismiss}>Cancel</button>
+      {#if validation}<p role="alert">{validation}</p>{/if}
+    </form>
+  {/if}
 
   {#if inspected}
     <section class="panel" aria-label={`Settings for ${inspected.title}`}>
@@ -419,7 +540,7 @@
 
 <style>
   dialog {
-    width: min(42rem, calc(100vw - 2rem));
+    width: min(36rem, calc(100vw - 2rem));
     max-height: calc(100vh - 2rem);
     overflow: auto;
   }
@@ -438,29 +559,120 @@
     align-items: end;
     flex-wrap: wrap;
   }
+  .standalone-form {
+    margin-block-start: 1rem;
+  }
   .name-form label {
     flex: 1 1 12rem;
   }
   .name-form [role='alert'] {
     flex-basis: 100%;
   }
-  tfoot td {
+  .preset-list {
+    list-style: none;
+    margin: 1rem 0 0;
+    padding: 0;
+  }
+  .preset-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.55rem 0.6rem;
+    border-radius: 9px;
+    border-bottom: 1px solid var(--line);
+  }
+  .preset-row:last-child {
     border-bottom: 0;
   }
-  .presets input {
+  .preset-row.selected {
+    background: var(--surface);
+  }
+  .preset-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.45rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .preset-empty {
+    padding: 0.75rem 0.6rem;
+    color: var(--muted);
+  }
+  .rename-form {
+    flex: 1;
+    min-width: 0;
+  }
+  .rename-form input {
     width: 100%;
     min-width: 0;
   }
-  .icons {
-    justify-content: flex-end;
-    gap: 0;
+  .menu-anchor {
+    position: relative;
+    flex-shrink: 0;
   }
-  .icons[hidden],
+  .row-menu {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 4px);
+    min-width: 210px;
+    padding: 6px;
+    border-radius: 12px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    box-shadow: 0 12px 28px #00000066;
+    display: grid;
+    gap: 2px;
+    z-index: 40;
+  }
+  .menu-item {
+    width: 100%;
+    justify-content: flex-start;
+    padding: 8px 10px;
+    border-radius: 8px;
+    font-size: 13.5px;
+    color: var(--text);
+  }
+  .menu-item:hover:enabled {
+    background: var(--surface);
+  }
+  .menu-item.danger {
+    color: var(--red);
+  }
+  .menu-item.danger:hover:enabled {
+    background: #f38ba818;
+  }
+  .list-footer {
+    margin-block-start: 0.75rem;
+    padding: 0.25rem 0.4rem 0;
+  }
+  .save-new {
+    gap: 5px;
+  }
   .save-new[hidden] {
     display: none;
   }
-  .icons button {
-    width: clamp(28px, 7vw, 36px);
+  .badge {
+    display: inline-block;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .badge.active {
+    color: var(--accent);
+  }
+  .panel {
+    margin-block-start: 1rem;
+    padding: 1rem;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+  }
+  .panel h3 {
+    margin: 0 0 0.5rem;
+  }
+  .panel-actions {
+    margin-block-start: 0.75rem;
   }
   table {
     width: 100%;
@@ -471,42 +683,12 @@
   td {
     padding: 0.5rem;
     text-align: start;
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--line);
     overflow-wrap: anywhere;
   }
   th[scope='col'] {
     color: var(--muted);
     font-size: 0.85rem;
-  }
-  .presets th:last-child {
-    text-align: end;
-  }
-  .presets td {
-    width: 1%;
-  }
-  tr.selected {
-    background: var(--surface);
-  }
-  .badge {
-    display: inline-block;
-    font-size: 0.75rem;
-    color: var(--muted);
-    margin-inline-start: 0.4rem;
-  }
-  .selected .badge:first-of-type {
-    color: var(--accent);
-  }
-  .panel {
-    margin-block-start: 1rem;
-    padding: 1rem;
-    border: 1px solid var(--border);
-    border-radius: 9px;
-  }
-  .panel h3 {
-    margin: 0 0 0.5rem;
-  }
-  .panel-actions {
-    margin-block-start: 0.75rem;
   }
   dl {
     display: grid;
