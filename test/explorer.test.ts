@@ -385,3 +385,59 @@ test('preset and stack schemas validate strict contracts', () => {
     revision: 1, explorers: [], scope: { hiddenIds: [], aliases: {}, extra: true }
   }).success).toBe(false);
 });
+
+test('All and Untracked exclude structural parts by default and partition top-level works cleanly', () => {
+  const showTracked = trackEntry(show, 1);
+  const epWatched = trackEntry(first, 2);
+  epWatched.tracking.status = 'completed';
+  epWatched.tracking.deleted = true;
+  const untrackedShow: CatalogEntry = { ...fields(10, 'Catalog Show'), format: 'series', metadata: {} };
+  const untrackedSeason: CatalogEntry = {
+    ...fields(11, 'Catalog Season 1'),
+    format: 'season',
+    metadata: { parentId: untrackedShow.id, number: 1, episodeCount: 1 }
+  };
+  const untrackedEp: CatalogEntry = {
+    ...fields(12, 'Catalog Ep 1'),
+    format: 'episode',
+    metadata: { parentId: untrackedSeason.id, number: 1 }
+  };
+  const untrackedEpWatched = trackEntry(untrackedEp, 3);
+  untrackedEpWatched.tracking.status = 'completed';
+  untrackedEpWatched.tracking.deleted = true;
+  const fullCatalog = [...catalog, untrackedShow, untrackedSeason, untrackedEp];
+  const context = prepareExplorer({
+    catalog: fullCatalog,
+    items: [showTracked],
+    records: [showTracked, epWatched, untrackedEpWatched]
+  });
+
+  // Tracked: only the tracked series (with rolled-up episode consumption from deleted: true record).
+  const trackedRes = queryExplorer({ context, filters: { membership: 'tracked' } });
+  expect(trackedRes.matches.map((m) => m.entry.id)).toEqual([show.id]);
+  expect(trackedRes.rollups.get(show.id)).toMatchObject({ watched: 1, total: 2, status: 'in-progress' });
+
+  // Filtering Tracked by derived in-progress status matches the series!
+  const inProgress = queryExplorer({
+    context,
+    filters: { membership: 'tracked', status: 'in-progress' }
+  });
+  expect(inProgress.matches.map((m) => m.entry.id)).toEqual([show.id]);
+
+  // Untracked: only untracked top-level works (movie + untrackedShow), zero seasons/episodes, no overlap!
+  const untrackedRes = queryExplorer({ context, filters: { membership: 'untracked' } });
+  expect(untrackedRes.matches.map((m) => m.entry.id)).toEqual([movie.id, untrackedShow.id]);
+  // Even untracked series retain consumption roll-up counts from deleted: true episodes.
+  expect(untrackedRes.rollups.get(untrackedShow.id)).toMatchObject({ watched: 1, total: 1 });
+
+  // All: tracked works + untracked top-level works, zero seasons/episodes!
+  const allRes = queryExplorer({ context, filters: { membership: 'all' } });
+  expect(allRes.matches.map((m) => m.entry.id)).toEqual([show.id, movie.id, untrackedShow.id]);
+
+  // Explicit selectedIds still allows targeting individual episodes.
+  const exactEp = queryExplorer({
+    context,
+    filters: { membership: 'untracked', selectedIds: [first.id, untrackedEp.id] }
+  });
+  expect(exactEp.matches.map((m) => m.entry.id)).toEqual([first.id, untrackedEp.id]);
+});

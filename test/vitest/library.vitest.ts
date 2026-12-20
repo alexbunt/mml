@@ -3,7 +3,7 @@ import type { CatalogEntry } from '../../src/lib/catalog';
 import { defaultExplorerConfig, type ExplorerInstance } from '../../src/lib/explorer';
 import { ExplorerController } from '../../src/lib/explorer-store.svelte';
 import { Library } from '../../src/lib/library.svelte';
-import { newTracking, trackEntry } from '../../src/lib/tracking';
+import { newTracking, trackEntry, type Tracking } from '../../src/lib/tracking';
 import { isMediaRefreshStale } from '../../src/lib/tv';
 
 const entry: CatalogEntry = {
@@ -104,7 +104,7 @@ describe('Movie refresh', () => {
 
 describe('Season watch status', () => {
   it.each(['episode', 'up-to', 'season'] as const)(
-    'updates season status atomically for %s',
+    'records episode consumption and auto-tracks the parent series atomically for %s',
     async (action) => {
       const season: CatalogEntry = {
         ...series,
@@ -122,11 +122,14 @@ describe('Season watch status', () => {
       };
       const library = new Library('user-a');
       library.catalog = [series, season, episode];
+      const bodies: Array<Record<string, unknown>> = [];
       const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
         const body = JSON.parse(String(init?.body));
-        const entries = [season, episode];
+        bodies.push(body);
+        const entries = [series, season, episode];
+        const written = [...body.items, ...(body.seriesTracking ? [body.seriesTracking] : [])];
         return Response.json(
-          [...body.items, body.seasonTracking].map((tracking) => ({
+          written.map((tracking) => ({
             entry: entries.find((entry) => entry.id === tracking.entryId),
             tracking: { ...tracking, version: tracking.version + 1 }
           }))
@@ -140,13 +143,61 @@ describe('Season watch status', () => {
           action === 'up-to' ? 1 : undefined,
           '2026-01-01'
         );
-      expect(library.itemFor(episode.id)?.tracking.status).toBe('completed');
-      expect(library.itemFor(season.id)?.tracking.status).toBe(
-        action === 'season' ? 'completed' : 'in-progress'
-      );
+      expect(library.recordFor(episode.id)?.tracking).toMatchObject({
+        status: 'completed',
+        deleted: true
+      });
+      expect(library.itemFor(episode.id)).toBeUndefined();
+      expect(library.recordFor(season.id)).toBeUndefined();
+      expect(library.itemFor(series.id)?.tracking).toMatchObject({
+        status: 'backlog',
+        deleted: false
+      });
+      expect(bodies[0]).not.toHaveProperty('seasonTracking');
       expect(fetchMock).toHaveBeenCalledTimes(1);
     }
   );
+
+  it('skips parent series writes when the series is already tracked', async () => {
+    const season: CatalogEntry = {
+      ...series,
+      id: crypto.randomUUID(),
+      format: 'season',
+      metadata: { parentId: series.id, number: 1 },
+      references: []
+    };
+    const episode: CatalogEntry = {
+      ...series,
+      id: crypto.randomUUID(),
+      format: 'episode',
+      metadata: { parentId: season.id, number: 1, runtime: 30 },
+      references: []
+    };
+    const library = new Library('user-a');
+    library.catalog = [series, season, episode];
+    library.rows = [{ entryId: series.id, tracking: { ...newTracking(series, 1024), version: 1 } }];
+    const bodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body));
+        bodies.push(body);
+        return Response.json(
+          body.items.map((tracking: Tracking) => ({
+            entry: episode,
+            tracking: { ...tracking, version: tracking.version + 1 }
+          }))
+        );
+      })
+    );
+    await library.setEpisodeWatched(episode.id, true, '2026-01-01');
+    expect(bodies[0]).not.toHaveProperty('seriesTracking');
+    expect(bodies[0]).not.toHaveProperty('seasonTracking');
+    expect(library.recordFor(episode.id)?.tracking).toMatchObject({
+      status: 'completed',
+      deleted: true
+    });
+  });
 });
 
 describe('TV refresh staleness', () => {

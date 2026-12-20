@@ -74,9 +74,9 @@ export function seriesRollup(
   for (const entry of catalog) {
     if (entry.format === 'episode') episodesBySeason.get(entry.metadata.parentId)?.push(entry);
   }
-  const tracking = new Map(
-    items.filter((item) => !item.tracking.deleted).map((item) => [item.entry.id, item.tracking])
-  );
+  const consumption = new Map(items.map((item) => [item.entry.id, item.tracking]));
+  const parentRow = consumption.get(series.id);
+  const parentStatus = parentRow && !parentRow.deleted ? parentRow.status : null;
   let watched = 0;
   let total = 0;
   let complete = seasons.length > 0;
@@ -114,7 +114,7 @@ export function seriesRollup(
         continue;
       }
       released++;
-      const status = tracking.get(episode.id)?.status;
+      const status = consumption.get(episode.id)?.status;
       if (status === 'completed') {
         watched++;
         active = true;
@@ -136,7 +136,6 @@ export function seriesRollup(
     }
   }
 
-  const parentStatus = tracking.get(series.id)?.status ?? null;
   const finished = complete && total > 0 && watched === total;
   const seriesStatus = series.metadata.seriesStatus;
   const status =

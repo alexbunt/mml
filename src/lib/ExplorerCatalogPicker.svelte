@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import type { CatalogEntry } from './catalog';
+  import { isPart, type CatalogEntry } from './catalog';
   import { resolveExplorerSelection, type ExplorerContext } from './explorer';
 
   let {
@@ -48,11 +48,13 @@
   }
   const entries = $derived.by(() => {
     const term = search.trim().toLowerCase();
-    return context.catalog.filter((entry) =>
-      [entry.title, entry.year?.toString(), entryContext(entry)].some((value) =>
-        value?.toLowerCase().includes(term)
+    return context.catalog
+      .filter((entry) =>
+        [entry.title, entry.year?.toString(), entryContext(entry)].some((value) =>
+          value?.toLowerCase().includes(term)
+        )
       )
-    );
+      .sort((a, b) => Number(isPart(a)) - Number(isPart(b)));
   });
 </script>
 

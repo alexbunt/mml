@@ -646,7 +646,7 @@ describe('Dashboard.svelte', () => {
     expect(screen.queryByRole('heading', { name: chapter.title })).toBeNull();
   });
 
-  it('confirms the next episode and retries a failed write without tracking the series', async () => {
+  it('confirms the next episode, auto-tracks the series, and retries a failed write without creating season tracking', async () => {
     const { series, season, first, second } = await tvFixture();
     const watched = trackEntry(first, 1024);
     watched.tracking.status = 'completed';
@@ -655,7 +655,7 @@ describe('Dashboard.svelte', () => {
       seasonId: string;
       episodeId: string;
       items: Tracking[];
-      seasonTracking: Tracking;
+      seriesTracking?: Tracking;
     }[] = [];
     const keys: string[] = [];
     let attempts = 0;
@@ -670,10 +670,12 @@ describe('Dashboard.svelte', () => {
           saved.push(body);
           keys.push(new Headers(init.headers).get('Idempotency-Key')!);
           if (++attempts === 1) return Response.json({ error: 'Unavailable' }, { status: 503 });
-          confirmed = [second, season].map((entry) => {
-            const tracking = entry.id === second.id ? body.items[0] : body.seasonTracking;
-            return { entry, tracking: { ...tracking, version: tracking.version + 1 } };
-          });
+          const entries = [second, series];
+          const written = [...body.items, ...(body.seriesTracking ? [body.seriesTracking] : [])];
+          confirmed = written.map((tracking) => ({
+            entry: entries.find((entry) => entry.id === tracking.entryId)!,
+            tracking: { ...tracking, version: tracking.version + 1 }
+          }));
           return Response.json(confirmed);
         }
       }
@@ -692,18 +694,81 @@ describe('Dashboard.svelte', () => {
       kind: 'season',
       seasonId: season.id,
       episodeId: second.id,
-      items: [{ entryId: second.id, status: 'completed' }],
-      seasonTracking: { entryId: season.id, status: 'in-progress' }
+      items: [{ entryId: second.id, status: 'completed', deleted: true }],
+      seriesTracking: { entryId: series.id, deleted: false }
     });
+    expect(saved[0]).not.toHaveProperty('seasonTracking');
     expect(saved[0].items).toHaveLength(1);
     expect(keys[0]).toBeTruthy();
     expect(keys[0]).toBe(keys[1]);
-    expect(confirmed.map(({ entry }) => entry.id)).toEqual([second.id, season.id]);
-    expect(confirmed.some(({ entry }) => entry.id === series.id)).toBe(false);
+    expect(confirmed.map(({ entry }) => entry.id)).toEqual([second.id, series.id]);
+    expect(confirmed.some(({ entry }) => entry.id === season.id)).toBe(false);
     expect(
       (await screen.findAllByRole('button', { name: /Example Show.*Caught up/ })).length
     ).toBeGreaterThan(0);
     expect(fetchSpy.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
+  });
+
+  it('keeps Explorer All and Untracked at top-level works and preserves History after untracking', async () => {
+    const { series, season, first, second } = await tvFixture();
+    const otherSeries: Extract<CatalogEntry, { format: 'series' }> = {
+      ...series,
+      id: crypto.randomUUID(),
+      title: 'Untracked Show'
+    };
+    const otherSeason: Extract<CatalogEntry, { format: 'season' }> = {
+      ...season,
+      id: await partId(otherSeries.id, 'season', 1),
+      metadata: { parentId: otherSeries.id, number: 1, episodeCount: 1 }
+    };
+    const otherEpisode: Extract<CatalogEntry, { format: 'episode' }> = {
+      ...first,
+      id: await partId(otherSeason.id, 'episode', 1),
+      title: 'Hidden Episode',
+      metadata: { parentId: otherSeason.id, number: 1, airDate: '2020-01-01' }
+    };
+    const trackedSeries = trackEntry(series, 1024);
+    const watchedEp = trackEntry(first, 2048);
+    watchedEp.tracking.status = 'completed';
+    watchedEp.tracking.deleted = true;
+    watchedEp.tracking.history = [{ started: null, finished: '2026-05-01' }];
+    const untrackedMovie = makeLibraryEntry({ title: 'Untracked Film' });
+    untrackedMovie.tracking.deleted = true;
+    untrackedMovie.tracking.history = [{ started: null, finished: '2026-04-15' }];
+
+    const { container } = renderDashboard(
+      [trackedSeries, watchedEp, untrackedMovie],
+      undefined,
+      () => [series, season, first, second, otherSeries, otherSeason, otherEpisode, untrackedMovie.entry]
+    );
+
+    await screen.findByRole('button', { name: /Example Show.*In progress/ });
+    expect(getCardTitles(container)).toEqual(['Example Show']);
+
+    // Switching to All shows top-level works only — no seasons or episodes.
+    const trackingSelect = screen.getByLabelText('Tracking') as HTMLSelectElement;
+    await fireEvent.change(trackingSelect, { target: { value: 'all' } });
+    expect(getCardTitles(container)).toEqual(['Example Show', 'Untracked Show', 'Untracked Film']);
+    expect(screen.queryByText(first.title)).toBeNull();
+    expect(screen.queryByText(second.title)).toBeNull();
+    expect(screen.queryByText(otherEpisode.title)).toBeNull();
+
+    // Switching to Untracked shows only untracked top-level works (zero overlap with tracked series).
+    await fireEvent.change(trackingSelect, { target: { value: 'untracked' } });
+    expect(getCardTitles(container)).toEqual(['Untracked Show', 'Untracked Film']);
+    expect(
+      within(screen.getByRole('region', { name: 'Library' })).queryByText(series.title)
+    ).toBeNull();
+
+    // Table view also displays Untracked status cleanly instead of a dash.
+    await fireEvent.click(screen.getByRole('button', { name: 'Switch to list view' }));
+    const table = screen.getByRole('table');
+    expect(within(table).getAllByText('Untracked')).toHaveLength(2);
+
+    // History retains consumption dates for both untracked movies and consumption-only episodes.
+    await fireEvent.click(screen.getByRole('button', { name: 'History' }));
+    expect(screen.getByRole('button', { name: new RegExp(`${first.title}.*2026-05-01`) })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Untracked Film.*2026-04-15/ })).toBeTruthy();
   });
 
   it('omits caught-up series with only unreleased episodes from Watching', async () => {

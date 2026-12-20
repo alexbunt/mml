@@ -239,10 +239,22 @@ test('series roll-up handles partial imports, future seasons, and in-progress tr
     status: 'in-progress',
     complete: false
   });
+  // Untracking an episode (deleted: true) keeps its consumption in series roll-up;
+  // unwatching it reverts the derived status back to the parent's explicit status.
   item.tracking.deleted = true;
   expect(
     seriesRollup(show, [show, s, first, futureSeason], [item, parent], '2026-01-01').status
+  ).toBe('in-progress');
+  item.tracking.status = 'backlog';
+  expect(
+    seriesRollup(show, [show, s, first, futureSeason], [item, parent], '2026-01-01').status
   ).toBe('queued');
+  // Untracking the parent series drops its explicit status override while preserving episode counts.
+  item.tracking.status = 'completed';
+  const untrackedParent = { ...parent, tracking: { ...parent.tracking, status: 'on-hold' as const, deleted: true } };
+  expect(
+    seriesRollup(show, [show, s, first, futureSeason], [item, untrackedParent], '2026-01-01')
+  ).toMatchObject({ watched: 1, total: 2, status: 'in-progress' });
 
   const missingMarker = {
     ...s,

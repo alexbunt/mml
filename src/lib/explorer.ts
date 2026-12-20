@@ -1,6 +1,12 @@
 import { z } from 'zod';
-import type { CatalogEntry } from './catalog';
-import { groupLibrary, priorities, type LibraryEntry, type Tracking } from './tracking';
+import { isPart, type CatalogEntry } from './catalog';
+import {
+  groupLibrary,
+  priorities,
+  type LibraryEntry,
+  type Tracking,
+  type TrackingStatus
+} from './tracking';
 import { seriesRollup } from './tv';
 
 export const EXPLORER_CONFIG_VERSION = 3 as const;
@@ -49,7 +55,7 @@ export type ExplorerFieldContext = {
   entry: CatalogEntry;
   tracking: Tracking | null;
   rollups: ExplorerContext['rollups'];
-  caughtUpChildren: ReadonlySet<string>;
+  childRollupStatus: ExplorerContext['childRollupStatus'];
   library: boolean;
   index: number;
 };
@@ -74,8 +80,12 @@ export const explorerFields: readonly ExplorerField[] = [
   { id: 'format', label: 'Format', type: 'string', operators: stringOperators, sortable: false, options: options(explorerFormatValues),
     getValue: ({ entry }) => entry.format === 'movie' ? 'movie' : ['season', 'episode', 'series'].includes(entry.format) ? 'tv' : entry.format },
   { id: 'status', label: 'Status', type: 'string', operators: stringOperators, sortable: false, options: options(explorerStatusValues),
-    getValue: ({ entry, tracking, rollups, caughtUpChildren, library }) => tracking
-      ? [rollups.get(entry.id)?.status ?? tracking.status, ...(library && caughtUpChildren.has(entry.id) ? ['caught-up'] : [])] : null },
+    getValue: ({ entry, tracking, rollups, childRollupStatus, library }) => {
+      if (!tracking) return null;
+      const primary = rollups.get(entry.id)?.status ?? tracking.status;
+      const derived = library ? childRollupStatus.get(entry.id) : undefined;
+      return derived && derived !== primary ? [primary, derived] : [primary];
+    } },
   { id: 'priority', label: 'Priority', type: 'string', operators: stringOperators, sortable: true, options: options(explorerPriorityValues),
     getValue: ({ tracking }) => tracking?.priority ?? null,
     getSortValue: ({ tracking }) => tracking ? priorityOrder.indexOf(tracking.priority) : null },
@@ -348,14 +358,17 @@ export type ExplorerContext = ReturnType<typeof prepareExplorer>;
 export function prepareExplorer({
   catalog,
   items,
+  records,
   aliases
 }: {
   catalog: readonly CatalogEntry[];
   items: readonly LibraryEntry[];
+  records?: readonly LibraryEntry[];
   aliases?: ReadonlyMap<string, string>;
 }) {
   const permitted = new Set(catalog.map((entry) => entry.id));
   const active = items.filter((item) => !item.tracking.deleted && permitted.has(item.entry.id));
+  const consumption = (records ?? items).filter((item) => permitted.has(item.entry.id));
   const allGroups = groupLibrary(active, catalog, aliases);
   const nonTvSeries = new Set<string>();
   for (const entry of catalog) {
@@ -364,25 +377,35 @@ export function prepareExplorer({
     }
   }
   const rollups = new Map(
-    allGroups.flatMap(({ root }) =>
-      root.format === 'series' && !nonTvSeries.has(root.id)
-        ? [[root.id, seriesRollup(root, catalog, active)] as const]
+    catalog.flatMap((entry) =>
+      entry.format === 'series' && !nonTvSeries.has(entry.id)
+        ? [[entry.id, seriesRollup(entry, catalog, consumption)] as const]
         : []
     )
   );
 
-  const caughtUpChildren = new Set<string>();
   const trackedIds = new Set(active.map((item) => item.entry.id));
+  const trackedRootIds = new Set(trackedIds);
+  const childRollupStatus = new Map<string, TrackingStatus | 'caught-up'>();
   for (const { root, items: children } of allGroups) {
-    if (
-      root.format === 'series' &&
-      rollups.get(root.id)?.status === 'caught-up' &&
-      !trackedIds.has(root.id)
-    ) {
-      for (const item of children) caughtUpChildren.add(item.entry.id);
+    trackedRootIds.add(root.id);
+    const derived = root.format === 'series' && !trackedIds.has(root.id)
+      ? rollups.get(root.id)?.status
+      : null;
+    if (derived) {
+      for (const item of children) childRollupStatus.set(item.entry.id, derived);
     }
   }
-  return { catalog, active, aliases, groups: allGroups, rollups, nonTvSeries, caughtUpChildren };
+  return {
+    catalog,
+    active,
+    aliases,
+    groups: allGroups,
+    rollups,
+    nonTvSeries,
+    childRollupStatus,
+    trackedRootIds
+  };
 }
 
 export function queryExplorer(
@@ -396,24 +419,30 @@ export function queryExplorer(
     | {
         catalog: readonly CatalogEntry[];
         items: readonly LibraryEntry[];
+        records?: readonly LibraryEntry[];
         aliases?: ReadonlyMap<string, string>;
       }
   )
 ) {
   const { filters = {}, scopeIds, library = true, fields = explorerFields } = options;
-  const { catalog, active, aliases, groups, rollups, caughtUpChildren } =
+  const { catalog, active, aliases, groups, rollups, childRollupStatus, trackedRootIds } =
     'context' in options ? options.context : prepareExplorer(options);
   const term = (filters.term ?? '').trim().toLowerCase();
   const membership = filters.membership ?? 'tracked';
   const selection = filters.selectedIds == null
     ? null
     : resolveExplorerSelection(filters.selectedIds, catalog, aliases).ids;
+  const explicitEntries = selection !== null || scopeIds !== undefined;
   const tracked = new Map(active.map((item) => [item.entry.id, item]));
+  const untrackedCatalog = catalog
+    .filter((entry) =>
+      explicitEntries ? !tracked.has(entry.id) : !isPart(entry) && !trackedRootIds.has(entry.id)
+    )
+    .map((entry) => ({ entry, tracking: null }));
   const candidates: Array<{ entry: CatalogEntry; tracking: Tracking | null }> =
-    membership === 'tracked' ? [...active] : [
-      ...(membership === 'all' ? active : []),
-      ...catalog.filter((entry) => !tracked.has(entry.id)).map((entry) => ({ entry, tracking: null }))
-    ];
+    membership === 'tracked'
+      ? [...active]
+      : [...(membership === 'all' ? active : []), ...untrackedCatalog];
   const fieldMap = new Map(fields.map((field) => [field.id, field]));
   const validNode = (node: ExplorerFilterNode): boolean => {
     if (node.kind === 'group') return node.children.every(validNode);
@@ -429,7 +458,7 @@ export function queryExplorer(
   type Candidate = (typeof candidates)[number];
   const recentOrder = new Map(candidates.map((candidate, index) => [candidate.entry.id, index]));
   const fieldContext = ({ entry, tracking }: Candidate): ExplorerFieldContext => ({
-    entry, tracking, rollups, caughtUpChildren, library, index: recentOrder.get(entry.id)!
+    entry, tracking, rollups, childRollupStatus, library, index: recentOrder.get(entry.id)!
   });
   const matchesNode = (node: ExplorerFilterNode, candidate: Candidate): boolean => {
     if (node.kind === 'group') {
@@ -469,7 +498,7 @@ export function queryExplorer(
       (!filters.status ||
         (tracking !== null &&
           ((rollups.get(entry.id)?.status ?? tracking.status) === filters.status ||
-            (library && filters.status === 'caught-up' && caughtUpChildren.has(entry.id))))) &&
+            (library && childRollupStatus.get(entry.id) === filters.status)))) &&
       (!filters.priority || tracking?.priority === filters.priority) &&
       (!filters.tag || tracking?.tags.includes(filters.tag)) &&
       entry.title.toLowerCase().includes(term) &&

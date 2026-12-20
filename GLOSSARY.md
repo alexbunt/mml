@@ -27,13 +27,16 @@ An administrator’s consolidation of duplicate **Catalog entries** for the same
 The set of **Editions** a user owns, independent of their **Library** and **Collections**. A user can own several **Editions** of the same **Catalog entry**.
 
 **Library**:
-A user’s personal selection of **Catalog entries** they track, independent of **Ownership**. Tracked parts appear once under their root series, even when the user doesn’t track the series itself.
+A user’s personal selection of tracked **Catalog entries**, independent of **Ownership**. By default, **Library** and **Explorer** views display top-level works (plus any containers explicitly tracked), with part-level **Consumption** rolled up at read time.
 
 **Tracking**:
-A user’s single record of status, progress, history, rating, review, notes, tags, priority and favourite status for a **Catalog entry** in their **Library**. All **Editions** share that record.
+A user’s Library membership and planning state (`status`, `priority`, `queueOrder`) for a **Catalog entry**, alongside personal annotations (`rating`, `review`, `notes`, `tags`, `favourite`). Recording **Consumption** or personal annotations on a work or its parts automatically tracks the work/container so it appears in the user’s **Library**, while remaining one click to **Untrack**. All **Editions** share that record.
+
+**Consumption**:
+A user’s recorded progress and viewing/reading history for a **Catalog entry** (such as watched episodes, read chapters/issues, or minutes/pages). **Consumption** persists independently of whether the entry or its parent work is currently tracked in the **Library**, feeding read-time roll-ups and **History** even after an entry is untracked.
 
 **Untrack**:
-Remove a **Catalog entry** from a **Library** without erasing its **Tracking**. The retained record is private and inactive until the user adds the entry to their **Library** again.
+Remove a **Catalog entry** from a **Library** without erasing its **Consumption**, **History**, or personal annotations (ratings, reviews, notes, tags). The retained record stays private and readable in roll-ups and **History**, and restores cleanly if the user tracks the entry again.
 _Avoid_: Uncollect
 
 **Backlog**:

@@ -10,7 +10,6 @@ import { explorerInstanceSchema, explorerStackSchema, type ExplorerInstance, typ
 import { ExplorerController } from './explorer-store.svelte';
 import { ExplorerPresets } from './explorer-presets.svelte';
 import {
-  changeStatus,
   groupLibrary,
   markEpisodeUnwatched,
   markEpisodeWatched,
@@ -81,14 +80,15 @@ export class Library {
   stale = $state(false);
   warning = $state('');
   private catalogById = $derived(new Map(this.catalog.map((entry) => [entry.id, entry])));
-  items = $derived.by(() => {
-    const items: LibraryEntry[] = [];
+  records = $derived.by(() => {
+    const records: LibraryEntry[] = [];
     for (const row of this.rows) {
       const entry = this.catalogById.get(row.entryId);
-      if (entry && !row.tracking.deleted) items.push({ entry, tracking: row.tracking });
+      if (entry) records.push({ entry, tracking: row.tracking });
     }
-    return items.sort((a, b) => b.tracking.updatedAt.localeCompare(a.tracking.updatedAt));
+    return records.sort((a, b) => b.tracking.updatedAt.localeCompare(a.tracking.updatedAt));
   });
+  items = $derived(this.records.filter((item) => !item.tracking.deleted));
   groups = $derived(groupLibrary(this.items, this.catalog, new Map()));
 
   constructor(owner: string) {
@@ -105,11 +105,17 @@ export class Library {
   }
 
   itemFor(catalogId: string): LibraryEntry | undefined {
-    return this.items.find((item) => item.entry.id === catalogId.toLowerCase());
+    const id = catalogId.toLowerCase();
+    return this.items.find((item) => item.entry.id === id);
+  }
+
+  recordFor(catalogId: string): LibraryEntry | undefined {
+    const id = catalogId.toLowerCase();
+    return this.records.find((item) => item.entry.id === id);
   }
 
   async readEntryItem(catalogId: string): Promise<LibraryEntry | undefined> {
-    return this.itemFor(catalogId);
+    return this.recordFor(catalogId);
   }
 
   async readNotes(entryId: string): Promise<{ entryId: string; notes: string; version: number }> {
@@ -530,12 +536,32 @@ export class Library {
     return promise;
   }
 
-  draftFor(entry: CatalogEntry): LibraryEntry {
+  draftFor(entry: CatalogEntry, deleted = false): LibraryEntry {
     const tracking = this.rows.find((row) => row.entryId === entry.id)?.tracking;
     return {
       entry,
-      tracking: { ...structuredClone(tracking ?? newTracking(entry, Date.now())), deleted: false }
+      tracking: { ...structuredClone(tracking ?? newTracking(entry, Date.now())), deleted }
     };
+  }
+
+  private parentSeriesFor(entry: CatalogEntry): CatalogEntry | undefined {
+    if (entry.format === 'season') {
+      const parent = this.catalogById.get(entry.metadata.parentId);
+      return parent?.format === 'series' ? parent : undefined;
+    }
+    if (entry.format === 'episode') {
+      const season = this.catalogById.get(entry.metadata.parentId);
+      if (season?.format !== 'season') return undefined;
+      const series = this.catalogById.get(season.metadata.parentId);
+      return series?.format === 'series' ? series : undefined;
+    }
+    return undefined;
+  }
+
+  private autoTrackSeriesDraft(entry: CatalogEntry): Tracking | undefined {
+    const series = this.parentSeriesFor(entry);
+    if (!series || this.itemFor(series.id)) return undefined;
+    return this.draftFor(series, false).tracking;
   }
 
   private async saveTracking(tracking: Tracking): Promise<Tracking> {
@@ -543,6 +569,22 @@ export class Library {
       this.applyItems([item]);
       return item.tracking;
     });
+  }
+
+  private async saveTrackingWithParent(
+    tracking: Tracking,
+    parentTracking: Tracking
+  ): Promise<Tracking> {
+    return this.write<LibraryEntry[], Tracking>(
+      'tracking',
+      'POST',
+      { kind: 'entry', item: tracking, parentTracking },
+      (items) => {
+        this.applyItems(items);
+        return items.find((item) => item.entry.id === tracking.entryId)!.tracking;
+      },
+      true
+    );
   }
 
   async setEpisodeWatched(
@@ -553,8 +595,8 @@ export class Library {
     const entry = this.catalogById.get(episodeId.toLowerCase());
     if (!entry || entry.format !== 'episode') throw new Error('Entry is not an episode.');
     const current = this.rows.find((row) => row.entryId === entry.id)?.tracking;
-    if (current && !current.deleted && (current.status === 'completed') === watched) return;
-    const item = this.draftFor(entry);
+    if (current && (current.status === 'completed') === watched) return;
+    const item = this.draftFor(entry, current ? current.deleted : true);
     if (!watched) {
       markEpisodeUnwatched(item);
       await this.saveTracking(item.tracking);
@@ -563,8 +605,7 @@ export class Library {
     markEpisodeWatched(item, currentDay);
     const season = this.catalogById.get(entry.metadata.parentId);
     if (!season || season.format !== 'season') throw new Error('Season not found.');
-    const seasonItem = this.draftFor(season);
-    changeStatus(seasonItem, 'in-progress', currentDay);
+    const seriesTracking = this.autoTrackSeriesDraft(entry);
     await this.write<LibraryEntry[], void>(
       'tracking',
       'POST',
@@ -573,7 +614,7 @@ export class Library {
         seasonId: season.id,
         episodeId: entry.id,
         items: [item.tracking],
-        seasonTracking: seasonItem.tracking
+        ...(seriesTracking ? { seriesTracking } : {})
       },
       (result) => this.applyItems(result),
       true
@@ -583,10 +624,12 @@ export class Library {
   async watchEpisodeAgain(episodeId: string, currentDay = today()): Promise<void> {
     const entry = this.catalogById.get(episodeId.toLowerCase());
     if (!entry || entry.format !== 'episode') throw new Error('Entry is not an episode.');
-    const item = this.draftFor(entry);
-    item.tracking.deleted = false;
+    const current = this.rows.find((row) => row.entryId === entry.id)?.tracking;
+    const item = this.draftFor(entry, current ? current.deleted : true);
     watchEpisodeAgain(item, currentDay);
-    await this.saveTracking(item.tracking);
+    const seriesTracking = this.autoTrackSeriesDraft(entry);
+    if (seriesTracking) await this.saveTrackingWithParent(item.tracking, seriesTracking);
+    else await this.saveTracking(item.tracking);
   }
 
   async markSeasonWatched(
@@ -624,13 +667,13 @@ export class Library {
     const items: Tracking[] = [];
     for (const episode of releasedSeasonEpisodes(episodes, currentDay, upToNumber)) {
       const current = this.rows.find((row) => row.entryId === episode.id)?.tracking;
-      if (current && !current.deleted && current.status === 'completed') continue;
-      const item = this.draftFor(episode);
+      if (current && current.status === 'completed') continue;
+      const item = this.draftFor(episode, current ? current.deleted : true);
       markEpisodeWatched(item, currentDay);
       items.push(item.tracking);
     }
-    const seasonItem = this.draftFor(season);
-    changeStatus(seasonItem, upToNumber === undefined ? 'completed' : 'in-progress', currentDay);
+    const seriesTracking = this.autoTrackSeriesDraft(season);
+    if (!items.length && !seriesTracking) return 0;
     return this.write<LibraryEntry[], number>(
       'tracking',
       'POST',
@@ -638,7 +681,7 @@ export class Library {
         kind: 'season',
         seasonId: season.id,
         items,
-        seasonTracking: seasonItem.tracking,
+        ...(seriesTracking ? { seriesTracking } : {}),
         ...(upToNumber === undefined ? {} : { upToNumber })
       },
       (result) => {
@@ -669,7 +712,11 @@ export class Library {
       entryId: canonical.id,
       version: draft ? draft.base.version : valid.version
     };
-    const result = await this.saveTracking(tracking);
+    const removing = Boolean(draft?.tracked && tracking.deleted);
+    const seriesTracking = removing ? undefined : this.autoTrackSeriesDraft(canonical);
+    const result = seriesTracking
+      ? await this.saveTrackingWithParent(tracking, seriesTracking)
+      : await this.saveTracking(tracking);
     if (draft) return result;
   }
 

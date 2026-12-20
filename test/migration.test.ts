@@ -200,6 +200,7 @@ test.skipIf(!integration)(
         `;
         await execMigrationFile(sql, 'drizzle/0012_remove_explorer_collapse.sql');
         await execMigrationFile(sql, 'drizzle/0013_explorer_presets.sql');
+        await execMigrationFile(sql, 'drizzle/0014_separate_tracking_and_consumption.sql');
         const legacyReceipts = await sql`
           SELECT "payload" FROM "tracking_mutations" WHERE "user_id" = ${aliceId} AND "id" = ${keyA}
         `;
@@ -466,6 +467,83 @@ test.skipIf(!integration)(
         expect(await db.select().from(ownershipMutations)).toEqual([{ userId: aliceId, id: keyA }]);
         expect(await db.select().from(privateNotes)).toEqual([
           { userId: aliceId, entryId: tmdbEntryId, notes: 'edit A', version: 1 }
+        ]);
+      } finally {
+        await sql.end();
+      }
+    });
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  '0014 backfills parent series tracking and marks non-queued TV parts as consumption-only',
+  async () => {
+    await withDisposableDb(async (dbName) => {
+      const sql = connectTo(dbName);
+      try {
+        for (const file of [
+          'drizzle/0000_foundation.sql',
+          'drizzle/0001_movie_mutations.sql',
+          'drizzle/0002_movie_progress_integer.sql',
+          'drizzle/0003_catalog_and_administrators.sql',
+          'drizzle/0004_cross_media_catalog_and_tracking.sql',
+          'drizzle/0005_parts_and_editions.sql',
+          'drizzle/0006_fetch_queue.sql',
+          'drizzle/0007_tracking_mutations.sql',
+          'drizzle/0008_private_notes.sql',
+          'drizzle/0009_blocked_notes.sql',
+          'drizzle/0010_media_explorers.sql',
+          'drizzle/0011_quiet_spectrum.sql',
+          'drizzle/0012_remove_explorer_collapse.sql',
+          'drizzle/0013_explorer_presets.sql'
+        ]) {
+          await execMigrationFile(sql, file);
+        }
+
+        const userId = 'user-backfill';
+        const seriesId = '10000000-0000-4000-8000-000000000001';
+        const seasonId = '10000000-0000-4000-8000-000000000002';
+        const watchedEpId = '10000000-0000-4000-8000-000000000003';
+        const queuedEpId = '10000000-0000-4000-8000-000000000004';
+        const now = '2026-12-20T00:00:00.000Z';
+
+        await sql`
+          INSERT INTO "user" ("id", "name", "email", "email_verified", "admin")
+          VALUES (${userId}, 'Alice', 'alice@example.test', true, false)
+        `;
+        await sql`
+          INSERT INTO "catalog" ("id", "format", "title", "overview", "metadata")
+          VALUES
+            (${seriesId}, 'series', 'Backfill Show', '', '{}'::jsonb),
+            (${seasonId}, 'season', 'Season 1', '', ${sql.json({ parentId: seriesId, number: 1 })}),
+            (${watchedEpId}, 'episode', 'Episode 1', '', ${sql.json({ parentId: seasonId, number: 1 })}),
+            (${queuedEpId}, 'episode', 'Episode 2', '', ${sql.json({ parentId: seasonId, number: 2 })})
+        `;
+        await sql`
+          INSERT INTO "tracking" (
+            "user_id", "entry_id", "version", "deleted", "status", "priority",
+            "favourite", "tags", "progress", "queue_order", "history", "updated_at"
+          )
+          VALUES
+            (${userId}, ${seasonId}, 1, false, 'in-progress', 'normal', false, '{}'::text[], '{"format":"season","percentage":0}'::jsonb, 0, '[]'::jsonb, ${now}),
+            (${userId}, ${watchedEpId}, 1, false, 'completed', 'normal', false, '{}'::text[], '{"format":"episode","minutes":45}'::jsonb, 0, '[{"started":null,"finished":"2026-12-20"}]'::jsonb, ${now}),
+            (${userId}, ${queuedEpId}, 1, false, 'queued', 'normal', false, '{}'::text[], '{"format":"episode","minutes":0}'::jsonb, 1024, '[]'::jsonb, ${now})
+        `;
+
+        await execMigrationFile(sql, 'drizzle/0014_separate_tracking_and_consumption.sql');
+
+        const rows = await sql`
+          SELECT "entry_id", "deleted", "status", "version"
+          FROM "tracking"
+          WHERE "user_id" = ${userId}
+          ORDER BY "entry_id"
+        `;
+        expect([...rows]).toEqual([
+          { entry_id: seriesId, deleted: false, status: 'backlog', version: 1 },
+          { entry_id: seasonId, deleted: true, status: 'in-progress', version: 2 },
+          { entry_id: watchedEpId, deleted: true, status: 'completed', version: 2 },
+          { entry_id: queuedEpId, deleted: false, status: 'queued', version: 1 }
         ]);
       } finally {
         await sql.end();

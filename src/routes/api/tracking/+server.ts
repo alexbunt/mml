@@ -33,8 +33,13 @@ const batchSchema = z.discriminatedUnion('kind', [
     seasonId: uuid,
     upToNumber: z.int().nonnegative().optional(),
     episodeId: uuid.optional(),
-    seasonTracking: trackingSchema.optional(),
+    seriesTracking: trackingSchema.optional(),
     items: z.array(trackingSchema)
+  }),
+  z.strictObject({
+    kind: z.literal('entry'),
+    item: trackingSchema,
+    parentTracking: trackingSchema
   })
 ]);
 
@@ -190,7 +195,17 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     if (operation.kind === 'season')
       await lockCatalogClaims(
         tx,
-        [operation.seasonId, ...operation.items.map((item) => item.entryId)],
+        [
+          operation.seasonId,
+          ...(operation.seriesTracking ? [operation.seriesTracking.entryId] : []),
+          ...operation.items.map((item) => item.entryId)
+        ],
+        []
+      );
+    else if (operation.kind === 'entry')
+      await lockCatalogClaims(
+        tx,
+        [operation.item.entryId, operation.parentTracking.entryId],
         []
       );
     await lockNotesOwner(tx, userId);
@@ -247,6 +262,74 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       await saveReceipt(tx, userId, key.data, operation.kind, payload, operation.order);
       return Response.json(await currentRows(tx, userId, operation.order));
     }
+    if (operation.kind === 'entry') {
+      const { item, parentTracking } = operation;
+      if (item.entryId === parentTracking.entryId || parentTracking.deleted)
+        return error('Invalid parent tracking.', 400);
+      const targetRows = await tx
+        .select(catalogEntryColumns)
+        .from(catalog)
+        .where(
+          and(
+            inArray(catalog.id, [item.entryId, parentTracking.entryId]),
+            eq(catalog.blocked, false)
+          )
+        )
+        .for('share');
+      const byId = new Map(targetRows.map((row) => [row.id, row as CatalogEntry]));
+      const entry = byId.get(item.entryId);
+      const parent = byId.get(parentTracking.entryId);
+      if (!entry || !parent) return error('Entry not found.', 404);
+      let validParent = false;
+      if (entry.format === 'season' && parent.format === 'series') {
+        validParent = entry.metadata.parentId === parent.id;
+      } else if (entry.format === 'episode' && parent.format === 'series') {
+        const [seasonRow] = (await tx
+          .select(catalogEntryColumns)
+          .from(catalog)
+          .where(and(eq(catalog.id, entry.metadata.parentId), eq(catalog.blocked, false)))
+          .for('share')) as CatalogEntry[];
+        validParent = seasonRow?.format === 'season' && seasonRow.metadata.parentId === parent.id;
+      }
+      if (!validParent) return error('Parent series does not match entry.', 400);
+      const current = new Map(
+        (await currentRows(tx, userId, [entry.id, parent.id])).map((row) => [row.entry.id, row])
+      );
+      for (const [next, target] of [
+        [item, entry],
+        [parentTracking, parent]
+      ] as const) {
+        const old = current.get(next.entryId);
+        if ((!old && next.version !== 0) || (old && old.tracking.version !== next.version))
+          return error('Tracking changed. Reload and retry.', 409);
+        const progressError = validateProgress(next.progress, target);
+        if (progressError) return error(progressError, 400);
+      }
+      for (const next of [item, parentTracking]) {
+        const values = trackingValues(next);
+        const old = current.get(next.entryId);
+        if (old?.tracking.deleted && !next.deleted && next.status === 'queued')
+          values.queueOrder = await queueEnd(tx, userId);
+        if (old)
+          await tx
+            .update(tracking)
+            .set({ ...values, version: next.version + 1, lastMutationId: key.data })
+            .where(and(eq(tracking.userId, userId), eq(tracking.entryId, next.entryId)));
+        else
+          await tx.insert(tracking).values({
+            ...values,
+            userId,
+            entryId: next.entryId,
+            version: 1,
+            lastMutationId: key.data
+          });
+        if (!old || old.tracking.notes !== next.notes)
+          await writeTrackingNotes(tx, userId, next.entryId, next.notes, !old);
+      }
+      const entryIds = [item.entryId, parentTracking.entryId];
+      await saveReceipt(tx, userId, key.data, operation.kind, payload, entryIds);
+      return Response.json(await currentRows(tx, userId, entryIds));
+    }
     const ids = operation.items.map((item) => item.entryId);
     if (new Set(ids).size !== ids.length) return error('Duplicate episode.', 400);
     const [season] = await tx
@@ -270,11 +353,13 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     )
       return error('Season episode list is incomplete.', 400);
     const entries = new Map((episodes as EpisodeEntry[]).map((entry) => [entry.id, entry]));
+    const parentSeriesId = (season as SeasonEntry).metadata.parentId;
+    const currentIds = [
+      ...entries.keys(),
+      ...(operation.seriesTracking ? [parentSeriesId] : [])
+    ];
     const current = new Map(
-      (await currentRows(tx, userId, [...entries.keys(), season.id])).map((row) => [
-        row.entry.id,
-        row
-      ])
+      (await currentRows(tx, userId, currentIds)).map((row) => [row.entry.id, row])
     );
     const released = releasedSeasonEpisodes(
       episodes as EpisodeEntry[],
@@ -292,15 +377,12 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         : ids.some((id) => !releasedIds.has(id)) ||
           released.some((entry) => {
             const old = current.get(entry.id);
-            return (
-              (!old || old.tracking.deleted || old.tracking.status !== 'completed') &&
-              !suppliedIds.has(entry.id)
-            );
+            return (!old || old.tracking.status !== 'completed') && !suppliedIds.has(entry.id);
           })
     )
       return error('Season action does not include all affected episodes.', 400);
     for (const item of operation.items) {
-      if (item.deleted || item.status !== 'completed')
+      if (item.status !== 'completed')
         return error('Season action must mark episodes watched.', 400);
       const entry = entries.get(item.entryId);
       if (!entry) return error('Episode does not belong to this season.', 400);
@@ -310,21 +392,25 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       const progressError = validateProgress(item.progress, entry);
       if (progressError) return error(progressError, 400);
     }
-    if (operation.seasonTracking) {
-      const item = operation.seasonTracking;
-      const old = current.get(season.id);
-      const expected =
-        operation.episodeId || operation.upToNumber !== undefined ? 'in-progress' : 'completed';
-      if (item.entryId !== season.id || item.deleted || item.status !== expected)
-        return error('Invalid season tracking.', 400);
+    if (operation.seriesTracking) {
+      const item = operation.seriesTracking;
+      if (item.entryId !== parentSeriesId || item.deleted)
+        return error('Invalid series tracking.', 400);
+      const [seriesRow] = await tx
+        .select(catalogEntryColumns)
+        .from(catalog)
+        .where(and(eq(catalog.id, parentSeriesId), eq(catalog.blocked, false)))
+        .for('share');
+      if (!seriesRow || seriesRow.format !== 'series') return error('Series not found.', 404);
+      const old = current.get(parentSeriesId);
       if ((!old && item.version !== 0) || (old && old.tracking.version !== item.version))
         return error('Tracking changed. Reload and retry.', 409);
-      const progressError = validateProgress(item.progress, season as CatalogEntry);
+      const progressError = validateProgress(item.progress, seriesRow as CatalogEntry);
       if (progressError) return error(progressError, 400);
     }
     for (const item of [
       ...operation.items,
-      ...(operation.seasonTracking ? [operation.seasonTracking] : [])
+      ...(operation.seriesTracking ? [operation.seriesTracking] : [])
     ]) {
       const values = trackingValues(item);
       const old = current.get(item.entryId);
@@ -346,7 +432,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       if (!old || old.tracking.notes !== item.notes)
         await writeTrackingNotes(tx, userId, item.entryId, item.notes, !old);
     }
-    if (operation.seasonTracking) ids.push(season.id);
+    if (operation.seriesTracking) ids.push(parentSeriesId);
     await saveReceipt(tx, userId, key.data, operation.kind, payload, ids);
     return Response.json(await currentRows(tx, userId, ids));
   });

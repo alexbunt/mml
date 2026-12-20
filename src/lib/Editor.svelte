@@ -155,6 +155,7 @@
     item: SeriesItem;
     sourceItem: SeriesItem;
     isUntracked: boolean;
+    hasSavedRecord: boolean;
     tags: string;
     originalStatus: TrackingStatus | undefined;
     originalHistory: HistoryEntry[];
@@ -193,15 +194,16 @@
       | 'readNotes'
       | 'saveNotes'
       | 'retryNotes'
-    >;
+    > & { recordFor?: Library['recordFor'] };
     initial: LibraryEntry | null;
-    untracked?: SeriesEntry | null;
+    untracked?: EditableEntry | null;
     close: () => void;
   } = $props();
   let dialog: HTMLDialogElement;
   let item = $state<EditableItem>();
   let sourceItem = $state.raw<EditableItem>();
   let isUntracked = $state(false);
+  let hasSavedRecord = $state(false);
   let stashedSeries = $state.raw<StashedSeries | null>(null);
   const expandedSeasons = new SvelteSet<string>();
   let entry = $state<MediaEntry>();
@@ -318,11 +320,16 @@
     }
   }
 
-  function loadEditable(target: LibraryEntry, targetUntracked: boolean) {
+  function recordFor(id: string) {
+    return library.recordFor ? library.recordFor(id) : library.itemFor(id);
+  }
+
+  function loadEditable(target: LibraryEntry, targetUntracked: boolean, savedRecord: boolean) {
     if (!isEditableItem(target)) return false;
     sourceItem = structuredClone(target);
     item = structuredClone(target);
     isUntracked = targetUntracked;
+    hasSavedRecord = savedRecord;
     tags = target.tracking.tags.join(', ');
     originalStatus = target.tracking.status;
     originalProgress = progressValueOf(target) ?? 0;
@@ -337,7 +344,29 @@
   }
 
   function loadCatalogEntry(target: EditableEntry, existing?: LibraryEntry) {
-    return loadEditable(existing ?? library.draftFor(target), !existing);
+    const isPartEntry = target.format === 'season' || target.format === 'episode';
+    const loaded = existing ?? library.draftFor(target);
+    const normalized =
+      isPartEntry && (!existing || existing.tracking.deleted)
+        ? { ...loaded, tracking: { ...loaded.tracking, deleted: true } }
+        : { ...loaded, tracking: { ...loaded.tracking, deleted: false } };
+    const untrackedTarget = !existing || existing.tracking.deleted;
+    return loadEditable(normalized, untrackedTarget, Boolean(existing));
+  }
+
+  function syncAutoTrackedSeries() {
+    if (!canonicalSeries || !item || !isSeriesItem(item) || !sourceItem || !isUntracked) return;
+    const confirmed = library.itemFor(canonicalSeries.id);
+    if (!confirmed || !isSeriesItem(confirmed)) return;
+    const currentDraft = draftTracking();
+    if (currentDraft && JSON.stringify(currentDraft) === JSON.stringify(sourceItem.tracking)) {
+      loadEditable(confirmed, false, true);
+    } else {
+      sourceItem = structuredClone(confirmed);
+      item.tracking.version = confirmed.tracking.version;
+      isUntracked = false;
+      hasSavedRecord = true;
+    }
   }
 
   async function openPartEditor(part: SeasonEntry | EpisodeEntry) {
@@ -359,6 +388,7 @@
         item: $state.snapshot(item) as SeriesItem,
         sourceItem: structuredClone(sourceItem),
         isUntracked,
+        hasSavedRecord,
         tags,
         originalStatus,
         originalHistory: $state.snapshot(originalHistory),
@@ -377,9 +407,15 @@
     if (!stashedSeries || !(await flushChanges())) return;
     const saved = stashedSeries;
     stashedSeries = null;
+    const confirmed = library.itemFor(saved.canonicalSeries.id);
+    if (saved.isUntracked && confirmed && isSeriesItem(confirmed)) {
+      loadEditable(confirmed, false, true);
+      return;
+    }
     item = structuredClone(saved.item);
     sourceItem = structuredClone(saved.sourceItem);
     isUntracked = saved.isUntracked;
+    hasSavedRecord = saved.hasSavedRecord;
     tags = saved.tags;
     originalStatus = saved.originalStatus;
     originalHistory = structuredClone(saved.originalHistory);
@@ -393,12 +429,12 @@
 
   onMount(() => {
     if (initial) {
-      if (!loadEditable(initial, false)) {
+      if (!loadEditable(initial, initial.tracking.deleted, true)) {
         close();
         return;
       }
     } else if (untracked) {
-      void loadCatalogEntry(untracked, library.itemFor(untracked.id));
+      void loadCatalogEntry(untracked, recordFor(untracked.id));
     }
     dialog.showModal();
     if (refreshTarget && hasTmdbMediaReference(refreshTarget)) {
@@ -643,6 +679,12 @@
         }
         if (tracking.status === 'queued' && baseline.status !== 'queued')
           tracking.queueOrder = Date.now();
+        const isPartEntry = current.entry.format === 'season' || current.entry.format === 'episode';
+        tracking.deleted = isPartEntry
+          ? tracking.status === 'queued'
+            ? false
+            : baseline.deleted
+          : false;
         const parsed = libraryEntrySchema.safeParse({ entry: current.entry, tracking });
         if (!parsed.success) throw new Error(parsed.error.issues[0].message);
         validating = false;
@@ -680,7 +722,8 @@
     item.entry.id = saved.entryId;
     item.tracking = structuredClone(saved);
     sourceItem = $state.snapshot(item);
-    isUntracked = false;
+    isUntracked = saved.deleted;
+    hasSavedRecord = true;
     originalStatus = saved.status;
     originalHistory = structuredClone(saved.history);
     originalProgress = progressValueOf(item) ?? 0;
@@ -725,7 +768,7 @@
 
   function startNewEdit() {
     if (!item) return;
-    const current = library.itemFor(library.canonicalIdOf(item.entry.id));
+    const current = recordFor(library.canonicalIdOf(item.entry.id));
     const target = item.entry;
     conflictDraft = '';
     saveError = '';
@@ -740,6 +783,35 @@
   function discardAndClose() {
     clearTimeout(saveTimer);
     close();
+  }
+
+  async function trackNow() {
+    if (busy || !item || !sourceItem || !isUntracked) return;
+    if (item.entry.format !== 'movie' && item.entry.format !== 'series') return;
+    clearTimeout(saveTimer);
+    if (saving && !(await saving)) return;
+    const tracking = draftTracking()!;
+    tracking.deleted = false;
+    const baseline = structuredClone(sourceItem.tracking);
+    pending = 'save';
+    saveStatus = 'Saving…';
+    saveError = '';
+    try {
+      const canonical = { ...item.entry, id: library.canonicalIdOf(item.entry.id) };
+      const parsed = libraryEntrySchema.safeParse({ entry: canonical, tracking });
+      if (!parsed.success) throw new Error(parsed.error.issues[0].message);
+      const saved = await library.saveEntryTracking(canonical, parsed.data.tracking, {
+        base: baseline,
+        tracked: false
+      });
+      acceptSaved(saved);
+    } catch (error) {
+      saveError = (error instanceof Error && error.message) || 'Could not save changes.';
+      if (library.retryableWrite) retryAction = 'save';
+      saveStatus = '';
+    } finally {
+      pending = undefined;
+    }
   }
 
   async function remove() {
@@ -1167,7 +1239,10 @@
               class={{ active: seriesTab === 'details' }}
               aria-selected={seriesTab === 'details'}
               disabled={busy}
-              onclick={() => (seriesTab = 'details')}
+              onclick={() => {
+                syncAutoTrackedSeries();
+                seriesTab = 'details';
+              }}
             >
               Details
             </button>
@@ -1393,7 +1468,7 @@
           <label>
             Tags<input bind:value={tags} placeholder="Separate tags with commas" readonly={busy} />
           </label>
-          {#if isUntracked}
+          {#if !hasSavedRecord}
             <button
               type="button"
               class="link justify-self-start"
@@ -1426,6 +1501,15 @@
                 }}
               >
                 <Trash2 size={18} />
+              </button>
+            {:else if item.entry.format === 'movie' || item.entry.format === 'series'}
+              <button
+                type="button"
+                class="secondary"
+                disabled={busy}
+                onclick={() => void trackNow()}
+              >
+                <Plus size={16} />Add to library
               </button>
             {:else}
               <span></span>

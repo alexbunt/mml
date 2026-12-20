@@ -60,7 +60,9 @@
   let sort = $state<ExplorerSort>('Recent');
   let grid = $state(true);
   let editing = $state.raw<LibraryEntry | null | undefined>();
-  let editingUntracked = $state.raw<SeriesEntry | null>(null);
+  let editingUntracked = $state.raw<
+    Extract<CatalogEntry, { format: 'movie' | 'series' | 'season' | 'episode' }> | null
+  >(null);
   let account: HTMLDialogElement;
   let closeAccount: HTMLButtonElement;
   let userMenuOpen = $state(false);
@@ -91,7 +93,9 @@
     await library.changeExplorerLayout({ kind: 'rename', id, name });
     if (!library.layoutError) renaming = undefined;
   }
-  const explorer = $derived(prepareExplorer({ catalog: library.catalog, items: library.items }));
+  const explorer = $derived(
+    prepareExplorer({ catalog: library.catalog, items: library.items, records: library.records })
+  );
   const libraryExplorer = $derived.by(() => {
     const hidden = new Set(library.explorerScope?.hiddenIds ?? []);
     const aliases = new Map(Object.entries(library.explorerScope?.aliases ?? {}));
@@ -101,6 +105,9 @@
     return prepareExplorer({
       catalog,
       items: library.items.filter((item) => visible(item.entry.id) && permitted.has(item.entry.id)),
+      records: library.records.filter(
+        (item) => visible(item.entry.id) && permitted.has(item.entry.id)
+      ),
       aliases
     });
   });
@@ -124,7 +131,7 @@
   );
   const queue = $derived(selectQueue(library.items));
   const views = $derived(
-    library.items
+    library.records
       .flatMap((item) =>
         item.tracking.history.map((h) => ({
           item,
@@ -218,9 +225,20 @@
     editing = tracked ?? null;
   }
   function openEditor(target: LibraryEntry | null) {
-    if (target?.entry.format === 'series' && !library.itemFor(target.entry.id)) {
-      openSeriesGroup(target.entry);
-      return;
+    if (target && !library.itemFor(target.entry.id)) {
+      if (target.entry.format === 'series') {
+        openSeriesGroup(target.entry);
+        return;
+      }
+      if (
+        target.entry.format === 'movie' ||
+        target.entry.format === 'season' ||
+        target.entry.format === 'episode'
+      ) {
+        editingUntracked = target.entry;
+        editing = null;
+        return;
+      }
     }
     editingUntracked = null;
     editing = target;

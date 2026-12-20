@@ -575,7 +575,7 @@ test.skipIf(!integration)(
 );
 
 test.skipIf(!integration)(
-  'episode and season watch actions update season tracking atomically',
+  'episode and season watch actions record consumption and auto-track the parent series atomically',
   async () => {
     const account = await registerUser();
     const root = (await save(account, series('Season status'))).entry;
@@ -583,31 +583,39 @@ test.skipIf(!integration)(
     const episode = (await save(account, part('episode', 'Episode one', season.id))).entry;
     const watched = trackEntry(episode, 1);
     markEpisodeWatched(watched, '2026-01-01');
-    const seasonDraft = trackEntry(season, 1);
-    seasonDraft.tracking.status = 'in-progress';
+    watched.tracking.deleted = true;
+    const seriesDraft = trackEntry(root, 1);
     const single = {
       kind: 'season',
       seasonId: season.id,
       episodeId: episode.id,
       items: [watched.tracking],
-      seasonTracking: seasonDraft.tracking
+      seriesTracking: seriesDraft.tracking
     };
     const saved = await json<LibraryEntry[]>(await trackingBatch(account, single));
-    expect(saved.find((item) => item.entry.id === season.id)?.tracking.status).toBe('in-progress');
-    expect(saved.find((item) => item.entry.id === episode.id)?.tracking.status).toBe('completed');
+    expect(saved.find((item) => item.entry.id === root.id)?.tracking).toMatchObject({
+      status: 'backlog',
+      deleted: false
+    });
+    expect(saved.find((item) => item.entry.id === episode.id)?.tracking).toMatchObject({
+      status: 'completed',
+      deleted: true
+    });
+    expect(saved.some((item) => item.entry.id === season.id)).toBe(false);
 
-    const currentSeason = saved.find((item) => item.entry.id === season.id)!.tracking;
+    const currentSeries = saved.find((item) => item.entry.id === root.id)!.tracking;
     const batch = {
       kind: 'season',
       seasonId: season.id,
       items: [],
-      seasonTracking: { ...currentSeason, status: 'completed' }
+      seriesTracking: { ...currentSeries, status: 'in-progress' as const }
     };
     expect(
-      (await trackingBatch(account, { ...batch, seasonTracking: seasonDraft.tracking })).status
+      (await trackingBatch(account, { ...batch, seriesTracking: { ...currentSeries, deleted: true } }))
+        .status
     ).toBe(400);
-    const completed = await json<LibraryEntry[]>(await trackingBatch(account, batch));
-    expect(completed[0].tracking.status).toBe('completed');
+    const updated = await json<LibraryEntry[]>(await trackingBatch(account, batch));
+    expect(updated[0].tracking.status).toBe('in-progress');
     expect((await trackingBatch(account, batch)).status).toBe(409);
   },
   20000

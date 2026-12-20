@@ -43,13 +43,17 @@
       | 'setEpisodeWatched'
       | 'watchEpisodeAgain'
       | 'markSeasonWatched'
-    >;
+    > & { recordFor?: Library['recordFor'] };
     series: SeriesEntry;
     busy?: boolean;
     expanded?: SvelteSet<string>;
     onEditEntry: (entry: SeasonEntry | EpisodeEntry) => void;
     onError?: (message: string) => void;
   } = $props();
+
+  function recordFor(id: string) {
+    return library.recordFor ? library.recordFor(id) : library.itemFor(id);
+  }
 
   const loadingSeasons = new SvelteSet<string>();
   const seasonErrors = new SvelteMap<string, string>();
@@ -261,9 +265,9 @@
         {@const isExpanded = expanded.has(season.id)}
         {@const isLoading = loadingSeasons.has(season.id)}
         {@const seasonError = seasonErrors.get(season.id)}
-        {@const seasonTracking = library.itemFor(season.id)?.tracking}
+        {@const seasonTracking = recordFor(season.id)?.tracking}
         {@const watchedCount = episodes.filter(
-          (ep) => library.itemFor(ep.id)?.tracking.status === 'completed'
+          (ep) => recordFor(ep.id)?.tracking.status === 'completed'
         ).length}
         {@const totalCount = season.metadata.episodeCount ?? episodes.length}
         {@const complete = !isTmdbSeason(season) || seasonEpisodesLoaded(season, episodes)}
@@ -343,7 +347,7 @@
               {#if episodes.length}
                 <ul class="episode-list">
                   {#each episodes as episode (episode.id)}
-                    {@const epTracked = library.itemFor(episode.id)}
+                    {@const epTracked = recordFor(episode.id)}
                     {@const watched = epTracked?.tracking.status === 'completed'}
                     {@const released = isReleased(episode.metadata.airDate, currentDay)}
                     {@const viewCount = epTracked?.tracking.history.length ?? 0}

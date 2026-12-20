@@ -155,9 +155,10 @@ test('imports an untracked TV hierarchy, then records connected viewing and bulk
       kind: 'season',
       seasonId: firstSeason.id,
       episodeId: thirdEpisode.id,
-      items: [{ entryId: thirdEpisode.id }],
-      seasonTracking: { entryId: firstSeason.id }
+      items: [{ entryId: thirdEpisode.id, deleted: true }]
     });
+    expect(operation).not.toHaveProperty('seasonTracking');
+    expect(operation).not.toHaveProperty('seriesTracking');
     keys.push(route.request().headers()['idempotency-key']);
     if (keys.length === 1) return route.abort('failed');
     return route.continue();
@@ -172,12 +173,11 @@ test('imports an untracked TV hierarchy, then records connected viewing and bulk
   await editor.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect(third).toBeChecked();
   const confirmed = await tracking(page, userId);
-  expect(confirmed.find(({ entry }) => entry.id === thirdEpisode.id)?.tracking.status).toBe(
-    'completed'
-  );
-  expect(confirmed.find(({ entry }) => entry.id === firstSeason.id)?.tracking.status).toBe(
-    'in-progress'
-  );
+  expect(confirmed.find(({ entry }) => entry.id === thirdEpisode.id)?.tracking).toMatchObject({
+    status: 'completed',
+    deleted: true
+  });
+  expect(confirmed.some(({ entry }) => entry.id === firstSeason.id)).toBe(false);
   expect(keys).toHaveLength(2);
   expect(keys[0]).toBeTruthy();
   expect(keys[1]).toBe(keys[0]);

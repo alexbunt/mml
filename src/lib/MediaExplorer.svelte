@@ -139,11 +139,13 @@
     ? activeFilter.children.filter((node) => node.kind !== 'predicate' || node.fieldId !== 'format')
     : [activeFilter]);
   const filtering = $derived(!!(term || groupingFilters.length));
-  const onlyCaughtUp = $derived(
-    !term && groupingFilters.length === 1 &&
-    groupingFilters[0].kind === 'predicate' &&
-    groupingFilters[0].fieldId === 'status' &&
-    groupingFilters[0].operator === 'eq' && groupingFilters[0].value === 'caught-up'
+  const onlyRollupStatus = $derived(
+    !term &&
+      groupingFilters.length === 1 &&
+      groupingFilters[0].kind === 'predicate' &&
+      groupingFilters[0].fieldId === 'status' &&
+      groupingFilters[0].operator === 'eq' &&
+      (groupingFilters[0].value === 'caught-up' || groupingFilters[0].value === 'in-progress')
   );
   const result = $derived(
     queryExplorer({
@@ -165,9 +167,14 @@
     return (
       items.some(({ entry }) => entry.id !== root.id) &&
       (Boolean(controller?.working.selectedIds) ||
-        items.some(({ entry }) => !trackedIds.has(entry.id)) ||
         (filtering &&
-          !onlyCaughtUp &&
+          !(onlyRollupStatus &&
+            (groupingFilters[0].kind === 'predicate' && groupingFilters[0].value === 'caught-up'
+              ? true
+              : !items.some(
+                  ({ entry, tracking }) =>
+                    entry.id !== root.id && tracking.status === 'in-progress'
+                ))) &&
           items.some(({ entry }) => entry.format === 'season' || entry.format === 'episode')))
     );
   }
@@ -414,14 +421,14 @@
       {#if item.entry.format === 'series' && !seriesWithNonTvParts.has(item.entry.id)}TV ·
       {/if}{item.entry.year ? item.entry.year + ' · ' : ''}{grouped ? displayStatus(item) : itemStatus(item)}
     </p>
-    {#if item.entry.format === 'series' && (grouped || trackedIds.has(item.entry.id)) && rollups.has(item.entry.id)}
+    {#if item.entry.format === 'series' && rollups.has(item.entry.id) && (grouped || trackedIds.has(item.entry.id) || (rollups.get(item.entry.id)?.watched ?? 0) > 0)}
       {@const rollup = rollups.get(item.entry.id)!}
       <p>
         {rollup.watched} / {rollup.total} episodes watched{rollup.complete
           ? ''
           : ' · Incomplete episode data'}
       </p>
-      {#if rollup.next && identifiableNext(item.entry, rollup.next)}<p>
+      {#if (grouped || trackedIds.has(item.entry.id)) && rollup.next && identifiableNext(item.entry, rollup.next)}<p>
           Next: {partLabel(rollup.next)} · {rollup.next.title}
         </p>{/if}
     {/if}
@@ -987,10 +994,12 @@
                   ? itemStatus(item)
                   : row.original.root.format === 'series' && hasTrackedChildren(row.original)
                     ? displayStatus(draftFor(row.original.root))
-                    : '—'}
+                    : trackedIds.has(row.original.root.id)
+                      ? '—'
+                      : 'Untracked'}
               </td>
               <td role="cell">
-                {#if (!row.original.expanded || item?.entry.id === row.original.root.id) && (trackedIds.has(row.original.root.id) || hasTrackedChildren(row.original)) && rollups.has(row.original.root.id) && row.original.root.format === 'series'}{@const rollup =
+                {#if (!row.original.expanded || item?.entry.id === row.original.root.id) && rollups.has(row.original.root.id) && row.original.root.format === 'series' && (trackedIds.has(row.original.root.id) || hasTrackedChildren(row.original) || (rollups.get(row.original.root.id)?.watched ?? 0) > 0)}{@const rollup =
                     rollups.get(row.original.root.id)!}{rollup.watched} / {rollup.total} episodes{:else}{item && trackedIds.has(item.entry.id)
                     ? progress(item)
                     : '—'}{/if}
