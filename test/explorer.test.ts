@@ -346,6 +346,62 @@ test('unavailable snapshot fields and sorts remain visible and fail closed', () 
   );
 });
 
+test('rules distinguish favourites, non-favourites and absent tracking after a saved view round trip', () => {
+  const favourite = trackEntry(first, 1);
+  favourite.tracking.favourite = true;
+  const ordinary = trackEntry(second, 2);
+  const deleted = trackEntry(movie, 3);
+  deleted.tracking.deleted = true;
+  deleted.tracking.favourite = true;
+  const context = prepareExplorer({ catalog, items: [ordinary, deleted, favourite] });
+  const config = defaultExplorerConfig();
+  config.membership = 'all';
+  config.sorts = [
+    { fieldId: 'tracked', direction: 'desc', missing: 'last' },
+    { fieldId: 'favourite', direction: 'desc', missing: 'last' }
+  ];
+  const matches = () =>
+    queryExplorer({
+      context,
+      filters: explorerConfigToFilters(cloneExplorerConfig(config))
+    }).matches.map(({ entry }) => entry.id);
+  expect(matches()).toEqual([first.id, second.id, movie.id]);
+  for (const [fieldId, value, expected] of [
+    ['favourite', true, [first.id]],
+    ['favourite', false, [second.id]],
+    ['tracked', true, [first.id, second.id]],
+    ['tracked', false, [movie.id]]
+  ] as const) {
+    config.filter.children = [{ kind: 'predicate', fieldId, operator: 'eq', value }];
+    expect(matches()).toEqual([...expected]);
+  }
+});
+
+test('discovers later nested fields, preserving numeric array comparisons and missing order', () => {
+  const extra = (entry: CatalogEntry, scores: number[]) => ({
+    ...entry,
+    reviews: scores.map((score) => ({ score }))
+  });
+  const entries = [movie, extra(first, [10, 2]), extra(second, [2, 12])];
+  const context = prepareExplorer({ catalog: entries, items: [] });
+  const config = defaultExplorerConfig();
+  config.membership = 'untracked';
+  config.selectedIds = entries.map((entry) => entry.id);
+  const fieldId = 'catalog.reviews.score';
+  config.sorts = [{ fieldId, direction: 'asc', missing: 'last' }];
+  const matches = () =>
+    queryExplorer({ context, filters: explorerConfigToFilters(config) }).matches.map(
+      ({ entry }) => entry.id
+    );
+  expect(matches()).toEqual([second.id, first.id, movie.id]);
+  config.filter.children = [{ kind: 'predicate', fieldId, operator: 'gt', value: 10 }];
+  expect(matches()).toEqual([second.id]);
+  config.filter.children = [
+    { kind: 'predicate', fieldId: 'catalog.year', operator: 'gt', value: '2000' }
+  ];
+  expect(explorerConfigSchema.safeParse(config).success).toBe(false);
+});
+
 test('host field definitions filter supplied candidates without escaping scope', () => {
   const firstItem = trackEntry(first, 1);
   const secondItem = trackEntry(second, 2);

@@ -37,7 +37,7 @@ test('empty and small results remain usable across display changes and reset', a
     .toEqual(['Display Alpha', 'Display Beta']);
   await expect(page.getByRole('columnheader', { name: 'Title' })).toBeVisible();
   await expect(page.getByRole('columnheader', { name: 'Status' })).toBeVisible();
-  await expect(page.getByRole('columnheader', { name: 'Progress' })).toBeVisible();
+  await expect(page.getByRole('columnheader', { name: 'Progress minutes' })).toBeVisible();
   await expect(page.getByRole('columnheader', { name: 'Rating' })).toBeVisible();
   await page.getByRole('button', { name: 'Open Display Alpha' }).click();
   const editor = page.getByRole('dialog', { name: 'Edit movie' });
@@ -58,6 +58,42 @@ test('empty and small results remain usable across display changes and reset', a
   await expect
     .poll(() => page.locator('section.cards h3').allTextContents())
     .toEqual(['Display Alpha', 'Display Beta']);
+});
+
+test('uses favourite, tracked and runtime across rules, sorts and table columns', async ({
+  page
+}) => {
+  await signUp(page, uniqueUser('display-fields'));
+  await addManualMovie(page, { title: 'Field Alpha', runtime: 90, favourite: true });
+  await addManualMovie(page, { title: 'Field Beta', runtime: 110 });
+  await addManualMovie(page, { title: 'Field Gamma', runtime: 100 }, false);
+  await page.getByLabel('Search library').fill('Field ');
+  await page.getByLabel('Tracking').selectOption('all');
+  await page.getByRole('button', { name: 'Filters' }).click();
+  const titles = page.locator('section.cards h3');
+  await page.getByLabel('Filter by favourite').selectOption('true');
+  await expect(titles).toHaveText(['Field Alpha']);
+  const field = page.getByRole('combobox', { name: 'Field', exact: true });
+  await field.selectOption('tracked');
+  await expect(titles).toHaveText(['Field Gamma']);
+  await page.getByLabel('Filter by tracked').selectOption('true');
+  await page.getByLabel('Sort by').selectOption({ label: 'Metadata runtime' });
+  await expect(titles).toHaveText(['Field Beta', 'Field Alpha']);
+  await field.selectOption('catalog.metadata.runtime');
+  await page.getByLabel('Operator').selectOption('gte');
+  await page.getByRole('spinbutton', { name: 'Value' }).fill('100');
+  await expect(titles).toHaveText(['Field Beta', 'Field Gamma']);
+  await page.getByRole('button', { name: 'Switch to list view' }).click();
+  const table = page.getByRole('table');
+  for (const name of ['Tracked', 'Favourite', 'Metadata runtime']) {
+    await expect(table.getByRole('columnheader', { name, exact: true })).toBeVisible();
+  }
+  await expect(
+    table
+      .getByRole('row')
+      .filter({ hasText: 'Field Gamma' })
+      .getByRole('cell', { name: '100', exact: true })
+  ).toBeVisible();
 });
 
 test('first and last results remain reachable by keyboard after resizing and switching layouts', async ({

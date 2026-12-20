@@ -26,20 +26,16 @@
   import type { CatalogEntry } from './catalog';
   import type { SeriesEntry, EpisodeEntry } from './tv';
   import type { LibraryEntry } from './tracking';
-  import { genericStatusLabels, groupLibrary, movieStatusLabels, priorities } from './tracking';
+  import { groupLibrary } from './tracking';
   import ExplorerCatalogPicker from './ExplorerCatalogPicker.svelte';
   import ExplorerFilterGroupEditor from './ExplorerFilterGroup.svelte';
   import {
-    explorerFields,
-    explorerSortValues,
+    defaultExplorerConfig,
     queryExplorer,
     type ExplorerContext,
+    type ExplorerField,
     type ExplorerFilterGroup,
-    type ExplorerFormat,
-    type ExplorerPriority,
-    type ExplorerSort,
-    type ExplorerSortRule,
-    type ExplorerStatus
+    type ExplorerSortRule
   } from './explorer';
   import type { ExplorerController } from './explorer-store.svelte';
 
@@ -48,7 +44,7 @@
     controller,
     favourites = false,
     pending = false,
-    sort = $bindable<ExplorerSort>('Recent'),
+    sorts = $bindable<ExplorerSortRule[]>(defaultExplorerConfig().sorts),
     grid = $bindable(true),
     seriesWithNonTvParts,
     displayStatus,
@@ -64,7 +60,7 @@
     controller?: ExplorerController;
     favourites?: boolean;
     pending?: boolean;
-    sort?: ExplorerSort;
+    sorts?: ExplorerSortRule[];
     grid?: boolean;
     seriesWithNonTvParts: Set<string>;
     displayStatus: (item: LibraryEntry) => string;
@@ -77,82 +73,39 @@
     completeSeries: (series: SeriesEntry) => void;
   } = $props();
   let localQuery = $state('');
-  let localPriority = $state<ExplorerPriority>('');
-  let localStatus = $state<ExplorerStatus>('');
-  let localFormat = $state<ExplorerFormat>('');
-  let localTag = $state('');
+  let localFilter = $state.raw(defaultExplorerConfig().filter);
   let filters = $state(false);
   let viewport: HTMLDivElement;
   let viewportWidth = $state(0);
   const query = $derived(controller ? controller.working.search : localQuery);
-  const sortableFields = explorerFields.filter((field) => field.sortable);
-  const activeFilter = $derived<ExplorerFilterGroup>(
-    controller?.working.filter ?? {
-      kind: 'group',
-      op: 'all',
-      children: [
-        ...(localFormat
-          ? [{ kind: 'predicate' as const, fieldId: 'format', operator: 'eq', value: localFormat }]
-          : []),
-        ...(localStatus
-          ? [{ kind: 'predicate' as const, fieldId: 'status', operator: 'eq', value: localStatus }]
-          : []),
-        ...(localPriority
-          ? [
-              {
-                kind: 'predicate' as const,
-                fieldId: 'priority',
-                operator: 'eq',
-                value: localPriority
-              }
-            ]
-          : []),
-        ...(localTag
-          ? [{ kind: 'predicate' as const, fieldId: 'tag', operator: 'contains', value: localTag }]
-          : [])
-      ]
-    }
-  );
-  const activeSorts = $derived<ExplorerSortRule[]>(
-    controller?.working.sorts ?? [
-      {
-        fieldId: sort.toLowerCase(),
-        direction: sort === 'Title' || sort === 'Priority' ? 'asc' : 'desc',
-        missing: 'last'
-      }
-    ]
-  );
-  function quickRules(fieldId: string) {
+  const sortableFields = $derived(context.fields.filter((field) => field.sortable));
+  const tableFields = $derived.by(() => {
+    const visible = context.fields.filter((field) => field.present);
+    const rank = (field: ExplorerField) => (field.id === 'title' ? 0 : field.quick ? 1 : 2);
+    return visible.sort((a, b) => rank(a) - rank(b));
+  });
+  const activeFilter = $derived(controller?.working.filter ?? localFilter);
+  const activeSorts = $derived(controller?.working.sorts ?? sorts);
+  const quickFields = $derived(context.fields.filter((field) => field.quick));
+  function quickRules(field: ExplorerField) {
     return activeFilter.children.filter(
       (node) =>
         node.kind === 'predicate' &&
-        node.fieldId === fieldId &&
-        node.operator === (fieldId === 'tag' ? 'contains' : 'eq')
+        node.fieldId === field.id &&
+        node.operator === field.operators[0].id
     );
   }
-  function quickValue(fieldId: string) {
-    const rules = quickRules(fieldId);
-    return activeFilter.op === 'all' &&
-      rules.length === 1 &&
-      rules[0].kind === 'predicate' &&
-      typeof rules[0].value === 'string'
-      ? rules[0].value
-      : '';
+  function quickSort(field: ExplorerField): ExplorerSortRule {
+    return {
+      fieldId: field.id,
+      direction: field.type === 'string' ? 'asc' : 'desc',
+      missing: 'last'
+    };
   }
-  const format = $derived(controller ? quickValue('format') : localFormat);
-  const status = $derived(controller ? quickValue('status') : localStatus);
-  const priority = $derived(controller ? quickValue('priority') : localPriority);
-  const tag = $derived(controller ? quickValue('tag') : localTag);
   const currentSort = $derived.by(() => {
-    if (!controller) return sort;
     if (activeSorts.length !== 1 || activeSorts[0].missing !== 'last') return '';
-    return (
-      explorerSortValues.find(
-        (value) =>
-          activeSorts[0].fieldId === value.toLowerCase() &&
-          activeSorts[0].direction === (value === 'Title' || value === 'Priority' ? 'asc' : 'desc')
-      ) ?? ''
-    );
+    const field = sortableFields.find((item) => item.id === activeSorts[0].fieldId);
+    return field && quickSort(field).direction === activeSorts[0].direction ? field.label : '';
   });
   const isGrid = $derived(controller ? controller.working.layout === 'cards' : grid);
   const viewAction = $derived(isGrid ? 'Switch to list view' : 'Switch to card view');
@@ -161,8 +114,6 @@
     favourites ? context.active.filter((item) => item.tracking.favourite) : context.active
   );
   const scopeIds = $derived(favourites ? new Set(source.map((item) => item.entry.id)) : undefined);
-  const allTags = $derived([...new Set(source.flatMap((item) => item.tracking.tags))].sort());
-  const tagOptions = $derived(tag && !allTags.includes(tag) ? [tag, ...allTags] : allTags);
   const hasNonMovies = $derived(
     (controller && controller.working.membership !== 'tracked'
       ? context.catalog
@@ -182,6 +133,11 @@
       : [activeFilter]
   );
   const filtering = $derived(!!(term || groupingFilters.length));
+  function hasTrackedRule(group: ExplorerFilterGroup): boolean {
+    return group.children.some((node) =>
+      node.kind === 'group' ? hasTrackedRule(node) : node.fieldId === 'tracked'
+    );
+  }
   const onlyRollupStatus = $derived(
     !term &&
       groupingFilters.length === 1 &&
@@ -248,16 +204,13 @@
   );
   const visibleCount = $derived(resultRows.length);
   let openGroups = $state<Record<string, boolean>>({});
-  const columns: ColumnDef<ResultRow>[] = [
-    { id: 'title', header: 'Title' },
-    { id: 'status', header: 'Status' },
-    { id: 'progress', header: 'Progress' },
-    { id: 'rating', header: 'Rating' }
-  ];
+  const columns = $derived<ColumnDef<ResultRow>[]>(
+    tableFields.map((field) => ({ id: field.id, header: field.label }))
+  );
   let tableState = $state.raw<TableState>({} as TableState);
   const table = createTable<ResultRow>({
     data: [],
-    columns,
+    columns: [],
     getCoreRowModel: getCoreRowModel(),
     getRowId: (row) => (row.expanded ? row.items[0].entry.id : row.root.id),
     state: {} as TableState,
@@ -266,7 +219,7 @@
   });
   tableState = table.initialState;
   const rows = $derived.by(() => {
-    table.setOptions((options) => ({ ...options, data: resultRows, state: tableState }));
+    table.setOptions((options) => ({ ...options, columns, data: resultRows, state: tableState }));
     return table.getRowModel().rows;
   });
   const columnCount = $derived(isGrid ? Math.max(1, Math.floor((viewportWidth + 20) / 185)) : 1);
@@ -397,6 +350,24 @@
       row.items.some((item) => item.entry.id !== row.root.id && trackedIds.has(item.entry.id))
     );
   }
+  function fieldValue(field: ExplorerField, row: ResultRow, item: LibraryEntry | undefined) {
+    const entry = item?.entry ?? row.root;
+    const tracking = item && trackedIds.has(entry.id) ? item.tracking : null;
+    const value = field.getValue({
+      entry,
+      tracking,
+      rollups: context.rollups,
+      childRollupStatus: context.childRollupStatus,
+      library: !favourites
+    });
+    if (value === null || value === '') return '—';
+    if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+    if (Array.isArray(value)) return value.length ? value.join(', ') : '—';
+    return (
+      field.options?.find((option) => option.value === value)?.label ??
+      `${value}${field.unit ?? ''}`
+    );
+  }
   function progress(item: LibraryEntry) {
     const value = item.tracking.progress;
     if ('minutes' in value) return `${value.minutes} min`;
@@ -407,44 +378,25 @@
     if (controller) controller.updateWorking({ search: value });
     else localQuery = value;
   }
-  function setQuick(fieldId: string, value: string) {
-    const operator = fieldId === 'tag' ? 'contains' : 'eq';
-    const children = activeFilter.children.filter(
-      (node) =>
-        !(node.kind === 'predicate' && node.fieldId === fieldId && node.operator === operator)
-    );
-    if (value) children.push({ kind: 'predicate', fieldId, operator, value });
-    controller?.updateWorking({ filter: { ...activeFilter, children } }, { immediate: true });
+  function updateFilter(filter: ExplorerFilterGroup) {
+    if (controller) controller.updateWorking({ filter }, { immediate: true });
+    else localFilter = filter;
   }
-  function setFormat(value: ExplorerFormat) {
-    if (controller) setQuick('format', value);
-    else localFormat = value;
+  function setQuick(field: ExplorerField, value: string) {
+    const [existing] = quickRules(field);
+    const children = activeFilter.children.filter((node) => node !== existing);
+    if (value)
+      children.push({
+        kind: 'predicate',
+        fieldId: field.id,
+        operator: field.operators[0].id,
+        value: field.type === 'boolean' ? value === 'true' : value
+      });
+    updateFilter({ ...activeFilter, children });
   }
-  function setStatus(value: ExplorerStatus) {
-    if (controller) setQuick('status', value);
-    else localStatus = value;
-  }
-  function setPriority(value: ExplorerPriority) {
-    if (controller) setQuick('priority', value);
-    else localPriority = value;
-  }
-  function setTag(value: string) {
-    if (controller) setQuick('tag', value);
-    else localTag = value;
-  }
-  function setSort(value: ExplorerSort) {
-    if (controller)
-      updateSorts([
-        {
-          fieldId: value.toLowerCase(),
-          direction: value === 'Title' || value === 'Priority' ? 'asc' : 'desc',
-          missing: 'last'
-        }
-      ]);
-    else sort = value;
-  }
-  function updateSorts(sorts: ExplorerSortRule[]) {
-    controller?.updateWorking({ sorts }, { immediate: true });
+  function updateSorts(next: ExplorerSortRule[]) {
+    if (controller) controller.updateWorking({ sorts: next }, { immediate: true });
+    else sorts = next;
   }
   function moveSort(index: number, offset: number) {
     const sorts = [...activeSorts];
@@ -462,10 +414,7 @@
     if (controller) controller.resetFilters();
     else {
       localQuery = '';
-      localPriority = '';
-      localStatus = '';
-      localFormat = '';
-      localTag = '';
+      localFilter = defaultExplorerConfig().filter;
     }
     filters = false;
   }
@@ -614,10 +563,15 @@
   <select
     aria-label="Sort by"
     value={currentSort}
-    onchange={(e) => setSort(e.currentTarget.value as ExplorerSort)}
+    onchange={(e) => {
+      const field = sortableFields.find((item) => item.label === e.currentTarget.value);
+      if (field) updateSorts([quickSort(field)]);
+    }}
   >
     {#if !currentSort}<option value="" disabled>Custom sort</option>{/if}
-    {#each explorerSortValues as key (key)}<option value={key}>{key}</option>{/each}
+    {#each sortableFields as field (field.id)}<option value={field.label}>
+        {field.label}
+      </option>{/each}
   </select>
   <button
     type="button"
@@ -634,194 +588,165 @@
 </div>
 {#if filters}
   <div class="filter-panel">
-    <div class={['filter-section', { 'single-section': !controller }]}>
-      {#if controller}<span class="section-label" aria-hidden="true">Quick</span>{/if}
+    <div class="filter-section">
+      <span class="section-label" aria-hidden="true">Quick</span>
       <div class="quick-bar">
-        <select
-          value={format}
-          onchange={(e) => setFormat(e.currentTarget.value as ExplorerFormat)}
-          aria-label="Filter by format"
-          disabled={!!controller && (activeFilter.op !== 'all' || quickRules('format').length > 1)}
-        >
-          <option value="">All</option>
-          <option value="movie">Movies</option>
-          <option value="tv">TV</option>
-        </select>
-        <select
-          value={status}
-          onchange={(e) => setStatus(e.currentTarget.value as ExplorerStatus)}
-          aria-label="Filter by status"
-          disabled={!!controller && (activeFilter.op !== 'all' || quickRules('status').length > 1)}
-        >
-          <option value="">All statuses</option>{#if hasNonMovies}<option value="caught-up">
-              Caught up
-            </option>{/if}{#each Object.entries(hasNonMovies ? genericStatusLabels : movieStatusLabels) as [id, text] (id)}<option
-              value={id}
-            >
-              {text}
-            </option>{/each}
-        </select>
-        <select
-          value={priority}
-          onchange={(e) => setPriority(e.currentTarget.value as ExplorerPriority)}
-          aria-label="Filter by priority"
-          disabled={!!controller &&
-            (activeFilter.op !== 'all' || quickRules('priority').length > 1)}
-        >
-          <option value="">
-            All priorities
-          </option>{#each Object.entries(priorities) as [id, text] (id)}<option value={id}>
-              {text}
-            </option>{/each}
-        </select>
-        <select
-          value={tag}
-          onchange={(e) => setTag(e.currentTarget.value)}
-          aria-label="Filter by tag"
-          disabled={!!controller && (activeFilter.op !== 'all' || quickRules('tag').length > 1)}
-        >
-          <option value="">All tags</option>{#each tagOptions as t (t)}<option value={t}>
-              {t}
-            </option>{/each}
-        </select>
+        {#each quickFields as field (field.id)}
+          {@const rules = quickRules(field)}
+          {@const rule = rules[0]}
+          {@const disabled = activeFilter.op !== 'all' || rules.length > 1}
+          {@const value = !disabled && rule?.kind === 'predicate' ? String(rule.value) : ''}
+          <select
+            aria-label="Filter by {field.label.toLowerCase()}"
+            {value}
+            {disabled}
+            onchange={(event) => setQuick(field, event.currentTarget.value)}
+          >
+            <option value="">{field.label}: All</option>
+            {#if value && !field.quick?.some((option) => option.value === value)}
+              <option {value}>{value}</option>
+            {/if}
+            {#each field.quick ?? [] as option (option.value)}
+              <option value={option.value}>{field.label}: {option.label}</option>
+            {/each}
+          </select>
+        {/each}
         <button type="button" class="reset-btn" onclick={reset}>
           <RotateCcw size={13} aria-hidden="true" />Reset
         </button>
       </div>
     </div>
-    {#if controller}
-      <div class="filter-section divided">
-        <span class="section-label" aria-hidden="true">Rules</span>
-        <ExplorerFilterGroupEditor
-          group={controller.working.filter}
-          onchange={(filter) => controller.updateWorking({ filter }, { immediate: true })}
-        />
-      </div>
-      <fieldset class="sort-fieldset divided">
-        <legend class="sr-only">Sort order</legend>
-        <div class="filter-section">
-          <span class="section-label" aria-hidden="true">Sort</span>
-          <div class="sort-list">
-            {#each controller.working.sorts as rule, index (index)}
-              {@const field = sortableFields.find((item) => item.id === rule.fieldId)}
-              <div class="sort-item">
-                {#if !field}<p role="alert" class="rule-error">
-                    This sort cannot be applied: unknown or unsortable field {rule.fieldId}.
-                  </p>{/if}
-                <div class="sort-rule">
-                  <select
-                    aria-label="Sort field"
-                    value={rule.fieldId}
-                    onchange={(event) =>
-                      updateSorts(
-                        activeSorts.map((item, i) =>
-                          i === index ? { ...item, fieldId: event.currentTarget.value } : item
-                        )
-                      )}
-                  >
-                    {#if !field}<option value={rule.fieldId}>
-                        Unknown field: {rule.fieldId}
-                      </option>{/if}
-                    {#each sortableFields as item (item.id)}<option value={item.id}>
-                        {item.label}
-                      </option>{/each}
-                  </select>
-                  <select
-                    aria-label="Direction"
-                    value={rule.direction}
-                    onchange={(event) =>
-                      updateSorts(
-                        activeSorts.map((item, i) =>
-                          i === index
-                            ? { ...item, direction: event.currentTarget.value as 'asc' | 'desc' }
-                            : item
-                        )
-                      )}
-                  >
-                    <option value="asc">Ascending</option>
-                    <option value="desc">Descending</option>
-                  </select>
-                  <select
-                    aria-label="Missing values"
-                    value={rule.missing}
-                    onchange={(event) =>
-                      updateSorts(
-                        activeSorts.map((item, i) =>
-                          i === index
-                            ? { ...item, missing: event.currentTarget.value as 'first' | 'last' }
-                            : item
-                        )
-                      )}
-                  >
-                    <option value="first">Missing first</option>
-                    <option value="last">Missing last</option>
-                  </select>
-                  <div class="row-actions">
-                    <button
-                      type="button"
-                      class="icon-btn"
-                      disabled={index === 0}
-                      onclick={() => moveSort(index, -1)}
-                      aria-label="Move sort {index + 1} up"
-                      title="Move up"
-                    >
-                      <ChevronUp size={15} aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      class="icon-btn"
-                      disabled={index === activeSorts.length - 1}
-                      onclick={() => moveSort(index, 1)}
-                      aria-label="Move sort {index + 1} down"
-                      title="Move down"
-                    >
-                      <ChevronDown size={15} aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      class="icon-btn remove"
-                      onclick={() => updateSorts(activeSorts.filter((_, i) => i !== index))}
-                      aria-label="Remove sort {index + 1}"
-                      title="Remove sort"
-                    >
-                      <X size={15} aria-hidden="true" />
-                    </button>
-                  </div>
-                  {#if index === 0}
-                    <button
-                      type="button"
-                      class="chip-btn push-end"
-                      onclick={() =>
-                        updateSorts([
-                          ...activeSorts,
-                          { fieldId: sortableFields[0].id, direction: 'asc', missing: 'last' }
-                        ])}
-                    >
-                      <Plus size={14} aria-hidden="true" />Add sort
-                    </button>
-                  {/if}
-                </div>
-              </div>
-            {:else}
-              <div class="sort-rule">
-                <span class="empty-hint">Default order</span>
-                <button
-                  type="button"
-                  class="chip-btn push-end"
-                  onclick={() =>
-                    updateSorts([
-                      ...activeSorts,
-                      { fieldId: sortableFields[0].id, direction: 'asc', missing: 'last' }
-                    ])}
-                >
-                  <Plus size={14} aria-hidden="true" />Add sort
-                </button>
-              </div>
-            {/each}
-          </div>
-        </div>
-      </fieldset>
+    <div class="filter-section divided">
+      <span class="section-label" aria-hidden="true">Rules</span>
+      <ExplorerFilterGroupEditor
+        group={activeFilter}
+        fields={context.fields}
+        onchange={updateFilter}
+      />
+    </div>
+    {#if controller && controller.working.membership !== 'all' && hasTrackedRule(activeFilter)}
+      <p class="empty-hint">
+        Tracking limits these rules to {controller.working.membership} entries. Choose All to include
+        both tracked and untracked entries.
+      </p>
     {/if}
+    <fieldset class="sort-fieldset divided">
+      <legend class="sr-only">Sort order</legend>
+      <div class="filter-section">
+        <span class="section-label" aria-hidden="true">Sort</span>
+        <div class="sort-list">
+          {#each activeSorts as rule, index (index)}
+            {@const field = sortableFields.find((item) => item.id === rule.fieldId)}
+            <div class="sort-item">
+              {#if !field}<p role="alert" class="rule-error">
+                  This sort cannot be applied: unknown or unsortable field {rule.fieldId}.
+                </p>{/if}
+              <div class="sort-rule">
+                <select
+                  aria-label="Sort field"
+                  value={rule.fieldId}
+                  onchange={(event) =>
+                    updateSorts(
+                      activeSorts.map((item, i) =>
+                        i === index ? { ...item, fieldId: event.currentTarget.value } : item
+                      )
+                    )}
+                >
+                  {#if !field}<option value={rule.fieldId}>
+                      Unknown field: {rule.fieldId}
+                    </option>{/if}
+                  {#each sortableFields as item (item.id)}<option value={item.id}>
+                      {item.label}
+                    </option>{/each}
+                </select>
+                <select
+                  aria-label="Direction"
+                  value={rule.direction}
+                  onchange={(event) =>
+                    updateSorts(
+                      activeSorts.map((item, i) =>
+                        i === index
+                          ? { ...item, direction: event.currentTarget.value as 'asc' | 'desc' }
+                          : item
+                      )
+                    )}
+                >
+                  <option value="asc">Ascending</option>
+                  <option value="desc">Descending</option>
+                </select>
+                <select
+                  aria-label="Missing values"
+                  value={rule.missing}
+                  onchange={(event) =>
+                    updateSorts(
+                      activeSorts.map((item, i) =>
+                        i === index
+                          ? { ...item, missing: event.currentTarget.value as 'first' | 'last' }
+                          : item
+                      )
+                    )}
+                >
+                  <option value="first">Missing first</option>
+                  <option value="last">Missing last</option>
+                </select>
+                <div class="row-actions">
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    disabled={index === 0}
+                    onclick={() => moveSort(index, -1)}
+                    aria-label="Move sort {index + 1} up"
+                    title="Move up"
+                  >
+                    <ChevronUp size={15} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    disabled={index === activeSorts.length - 1}
+                    onclick={() => moveSort(index, 1)}
+                    aria-label="Move sort {index + 1} down"
+                    title="Move down"
+                  >
+                    <ChevronDown size={15} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    class="icon-btn remove"
+                    onclick={() => updateSorts(activeSorts.filter((_, i) => i !== index))}
+                    aria-label="Remove sort {index + 1}"
+                    title="Remove sort"
+                  >
+                    <X size={15} aria-hidden="true" />
+                  </button>
+                </div>
+                {#if index === 0}
+                  <button
+                    type="button"
+                    class="chip-btn push-end"
+                    disabled={activeSorts.length >= 20}
+                    onclick={() => updateSorts([...activeSorts, quickSort(sortableFields[0])])}
+                  >
+                    <Plus size={14} aria-hidden="true" />Add sort
+                  </button>
+                {/if}
+              </div>
+            </div>
+          {:else}
+            <div class="sort-rule">
+              <span class="empty-hint">Default order</span>
+              <button
+                type="button"
+                class="chip-btn push-end"
+                onclick={() => updateSorts([...activeSorts, quickSort(sortableFields[0])])}
+              >
+                <Plus size={14} aria-hidden="true" />Add sort
+              </button>
+            </div>
+          {/each}
+        </div>
+      </div>
+    </fieldset>
   </div>
 {/if}
 <p class="mb-4">
@@ -1080,16 +1005,18 @@
     </section>
   {:else}
     <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
-    <table role="table" aria-rowcount={rows.length + 1}>
+    <table
+      role="table"
+      aria-rowcount={rows.length + 1}
+      style:--field-count={Math.max(0, tableFields.length - 1)}
+    >
       <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
       <thead role="rowgroup">
         <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
         <tr role="row" aria-rowindex="1">
-          <th role="columnheader" scope="col">Title</th><th role="columnheader" scope="col">
-            Status
-          </th><th role="columnheader" scope="col">Progress</th><th role="columnheader" scope="col">
-            Rating
-          </th>
+          {#each tableFields as field (field.id)}
+            <th role="columnheader" scope="col">{field.label}</th>
+          {/each}
         </tr>
       </thead>
       <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
@@ -1112,26 +1039,24 @@
               use:restoreMountedResult
               style:transform="translateY({virtualRow.start}px)"
             >
-              <td role="cell">{@render tableTitle(row.original)}</td>
-              <td role="cell">
-                {item
-                  ? itemStatus(item)
-                  : row.original.root.format === 'series' && hasTrackedChildren(row.original)
-                    ? displayStatus(draftFor(row.original.root))
-                    : trackedIds.has(row.original.root.id)
-                      ? '—'
-                      : 'Untracked'}
-              </td>
-              <td role="cell">
-                {#if (!row.original.expanded || item?.entry.id === row.original.root.id) && rollups.has(row.original.root.id) && row.original.root.format === 'series' && (trackedIds.has(row.original.root.id) || hasTrackedChildren(row.original) || (rollups.get(row.original.root.id)?.watched ?? 0) > 0)}{@const rollup =
-                    rollups.get(row.original.root.id)!}{rollup.watched} / {rollup.total} episodes{:else}{item &&
-                  trackedIds.has(item.entry.id)
-                    ? progress(item)
-                    : '—'}{/if}
-              </td>
-              <td role="cell">
-                {item && trackedIds.has(item.entry.id) ? (item.tracking.rating ?? '—') : '—'}
-              </td>
+              {#each tableFields as field (field.id)}
+                <td role="cell">
+                  {#if field.id === 'title'}
+                    {@render tableTitle(row.original)}
+                  {:else if field.id === 'status'}
+                    {item
+                      ? itemStatus(item)
+                      : row.original.root.format === 'series' && hasTrackedChildren(row.original)
+                        ? displayStatus(draftFor(row.original.root))
+                        : trackedIds.has(row.original.root.id)
+                          ? '—'
+                          : 'Untracked'}
+                  {:else}
+                    {@const value = fieldValue(field, row.original, item)}
+                    <span class="cell-value" title={value}>{value}</span>
+                  {/if}
+                </td>
+              {/each}
             </tr>
           {/if}
         {/each}
@@ -1165,9 +1090,14 @@
     margin-bottom: 16px;
   }
   .toolbar select {
+    max-width: 100%;
     width: auto;
     min-height: 40px;
     padding: 8px 12px;
+  }
+  .toolbar > select {
+    field-sizing: content;
+    min-width: 110px;
   }
   .toolbar-select {
     display: inline-flex;
@@ -1228,9 +1158,6 @@
     align-items: start;
     gap: 8px 12px;
   }
-  .filter-section.single-section {
-    grid-template-columns: minmax(0, 1fr);
-  }
   .section-label {
     font-size: 11px;
     font-weight: 700;
@@ -1280,6 +1207,7 @@
     line-height: 32px;
   }
   .filter-panel select {
+    max-width: 100%;
     width: auto;
     min-height: 32px;
     padding: 4px 10px;
@@ -1405,7 +1333,8 @@
   }
   table {
     display: block;
-    min-width: 600px;
+    --field-width: 128px;
+    min-width: calc(200px + var(--field-count) * var(--field-width));
     width: 100%;
     border-collapse: collapse;
   }
@@ -1415,7 +1344,10 @@
   thead tr,
   .table-row {
     display: grid;
-    grid-template-columns: minmax(200px, 3fr) repeat(3, minmax(90px, 1fr));
+    grid-template-columns: minmax(200px, 2fr) repeat(
+        var(--field-count),
+        minmax(var(--field-width), 1fr)
+      );
   }
   th,
   td {
@@ -1424,6 +1356,19 @@
     padding: 12px;
     border-bottom: 1px solid var(--line);
     overflow-wrap: anywhere;
+  }
+  .cell-value {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  th:first-child,
+  td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background: var(--base);
   }
   .card {
     display: block;
