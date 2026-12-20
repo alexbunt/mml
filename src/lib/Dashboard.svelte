@@ -35,7 +35,7 @@
   import AdminPanel from './AdminPanel.svelte';
   import Editor from './Editor.svelte';
   import MediaExplorer from './MediaExplorer.svelte';
-  import ExplorerPresets from './ExplorerPresets.svelte';
+  import ExplorerPresets, { type PresetDialogMode } from './ExplorerPresets.svelte';
   import { defaultExplorerConfig, prepareExplorer } from './explorer';
   import type { ExplorerController } from './explorer-store.svelte';
   import {
@@ -69,7 +69,12 @@
   let userMenuOpen = $state(false);
   let userMenuEl: HTMLDivElement | undefined;
   let explorerMenu = $state.raw<{ id: string; trigger: HTMLButtonElement }>();
-  let presetDialog = $state.raw<{ controller: ExplorerController; trigger: HTMLButtonElement }>();
+  let presetDialog = $state.raw<{
+    controller: ExplorerController;
+    mode: PresetDialogMode;
+    trigger: HTMLButtonElement;
+    fallback?: HTMLElement;
+  }>();
   function closeExplorerMenu() {
     explorerMenu?.trigger.focus();
     explorerMenu = undefined;
@@ -570,6 +575,12 @@
       <MediaExplorer
         context={controller ? libraryExplorer : explorer}
         {controller}
+        presets={controller ? library.explorerPresets : undefined}
+        openPresets={controller
+          ? (mode, trigger, fallback) => {
+              presetDialog = { controller, mode, trigger, fallback };
+            }
+          : undefined}
         favourites={tab === 'Favourites'}
         pending={library.pending}
         bind:sorts
@@ -648,17 +659,6 @@
               </button>
               {#if expanded}
                 <div class="dropdown">
-                  <button
-                    type="button"
-                    class="dropdown-item"
-                    onclick={() => {
-                      if (!explorerMenu) return;
-                      presetDialog = { controller, trigger: explorerMenu.trigger };
-                      explorerMenu = undefined;
-                    }}
-                  >
-                    Presets…
-                  </button>
                   {@render explorerAction('Reset display', () => controller.resetDisplay(), false)}
                   {@render explorerAction(
                     'Rename',
@@ -735,10 +735,13 @@
     {library}
     context={libraryExplorer}
     controller={presetDialog.controller}
+    initial={presetDialog.mode}
     close={() => {
-      const trigger = presetDialog?.trigger;
+      const target = presetDialog?.trigger.isConnected
+        ? presetDialog.trigger
+        : presetDialog?.fallback;
       presetDialog = undefined;
-      trigger?.focus();
+      target?.focus();
     }}
   />
 {/if}

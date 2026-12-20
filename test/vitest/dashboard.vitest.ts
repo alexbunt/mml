@@ -1831,6 +1831,180 @@ describe('Dashboard.svelte', () => {
     );
     expect(screen.getByText('1 movie')).toBeTruthy();
   });
+
+  it('hosts Preset switcher, contextual save actions, and Entries picker inside the Filters panel', async () => {
+    const trackedMovie = makeLibraryEntry({ title: 'Arrival', year: 2016 });
+    const untrackedMovie = makeLibraryEntry({ title: 'Untracked Film', year: 2024 });
+    const trackedPresetId = crypto.randomUUID();
+    const allPresetId = crypto.randomUUID();
+    let presetState = {
+      revision: 1,
+      defaultId: trackedPresetId as string | null,
+      presets: [
+        { id: trackedPresetId, title: 'Tracked', config: defaultExplorerConfig() },
+        { id: allPresetId, title: 'All', config: defaultExplorerConfig(null) }
+      ]
+    };
+    let serverExplorer: ExplorerInstance = {
+      id: crypto.randomUUID(),
+      name: 'Library',
+      position: 1024,
+      working: { ...defaultExplorerConfig(), appliedPresetId: trackedPresetId },
+      version: 1,
+      updatedAt: '2026-12-19T00:00:00.000Z'
+    };
+
+    renderDashboard(
+      [trackedMovie],
+      () => Response.json([trackedMovie]),
+      () => [trackedMovie.entry, untrackedMovie.entry],
+      (path, init) => {
+        if (path === '/api/explorers/layout') {
+          return Response.json({ revision: 1, explorers: [serverExplorer] });
+        }
+        if (path === '/api/explorers' && init?.method === 'PUT') {
+          const body = JSON.parse(String(init.body)) as { working: ExplorerInstance['working'] };
+          serverExplorer = {
+            ...serverExplorer,
+            working: body.working,
+            version: serverExplorer.version + 1
+          };
+          return Response.json(serverExplorer);
+        }
+        if (path === '/api/explorers/presets' && (!init?.method || init.method === 'GET')) {
+          return Response.json(presetState);
+        }
+        if (path === '/api/explorers/presets' && init?.method === 'PUT') {
+          const body = JSON.parse(String(init.body));
+          if (body.kind === 'create') {
+            presetState = {
+              ...presetState,
+              revision: presetState.revision + 1,
+              presets: [
+                ...presetState.presets,
+                { id: body.id, title: body.title, config: body.config }
+              ]
+            };
+          } else if (body.kind === 'overwrite') {
+            presetState = {
+              ...presetState,
+              revision: presetState.revision + 1,
+              presets: presetState.presets.map((p) =>
+                p.id === body.id ? { ...p, config: body.config } : p
+              )
+            };
+          } else if (body.kind === 'rename') {
+            presetState = {
+              ...presetState,
+              revision: presetState.revision + 1,
+              presets: presetState.presets.map((p) =>
+                p.id === body.id ? { ...p, title: body.title } : p
+              )
+            };
+          } else if (body.kind === 'default') {
+            presetState = {
+              ...presetState,
+              revision: presetState.revision + 1,
+              defaultId: body.id
+            };
+          } else if (body.kind === 'remove') {
+            presetState = {
+              ...presetState,
+              revision: presetState.revision + 1,
+              presets: presetState.presets.filter((p) => p.id !== body.id)
+            };
+          }
+          return Response.json(presetState);
+        }
+        return undefined;
+      }
+    );
+
+    await screen.findByText('1 movie');
+    // Neither Select Catalog entries nor Presets… appears outside the Filters panel.
+    expect(screen.queryByRole('button', { name: 'Select Catalog entries' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Library options' }));
+    expect(screen.queryByRole('button', { name: 'Presets…' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Library options' }));
+
+    // Opening Filters exposes Preset and Entries rows cleanly at rest.
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    const presetSelect = screen.getByLabelText('Preset') as HTMLSelectElement;
+    expect(presetSelect.value).toBe(trackedPresetId);
+    expect(screen.queryByRole('button', { name: 'Update' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Save as…' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Reset' })).toBeNull();
+    expect(screen.getByText('All permitted entries')).toBeTruthy();
+
+    // Switching presets inline applies the selected preset immediately.
+    await fireEvent.change(presetSelect, { target: { value: allPresetId } });
+    await screen.findByText('2 movies');
+    expect(presetSelect.value).toBe(allPresetId);
+
+    // Selecting Catalog entries updates inline summary and reveals Clear + contextual preset save actions.
+    await fireEvent.click(screen.getByRole('button', { name: 'Select Catalog entries' }));
+    const picker = within(screen.getByRole('dialog', { name: 'Select Catalog entries' }));
+    await fireEvent.click(picker.getByRole('checkbox', { name: /Untracked Film/ }));
+    await fireEvent.click(picker.getByRole('button', { name: 'Close' }));
+    expect(screen.getByText('1 selected')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Clear' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Update' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Save as…' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Reset' })).toBeTruthy();
+    expect(presetSelect.selectedOptions[0].textContent).toBe('All (modified)');
+
+    // Inline Save as… opens standalone Save preset dialog.
+    await fireEvent.click(screen.getByRole('button', { name: 'Save as…' }));
+    const saveDialog = within(screen.getByRole('dialog', { name: 'Save preset' }));
+    await fireEvent.input(saveDialog.getByLabelText('Preset title'), {
+      target: { value: 'Only untracked' }
+    });
+    await fireEvent.click(saveDialog.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Save preset' })).toBeNull()
+    );
+    expect(Array.from(presetSelect.options).map((o) => o.textContent)).toContain('Only untracked');
+
+    // Inline Update opens standalone Update preset diff dialog and clears modified state on confirm.
+    await fireEvent.click(screen.getByRole('button', { name: 'Update' }));
+    const updateDialog = within(screen.getByRole('dialog', { name: 'Update preset' }));
+    expect(updateDialog.getByRole('heading', { name: 'Overwrite All?' })).toBeTruthy();
+    await fireEvent.click(updateDialog.getByRole('button', { name: 'Overwrite' }));
+    await vi.waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Update preset' })).toBeNull()
+    );
+    expect(screen.queryByRole('button', { name: 'Update' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Save as…' })).toBeNull();
+
+    // Inline Clear resets selected Catalog entries back to All permitted entries.
+    await fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    expect(screen.getByText('All permitted entries')).toBeTruthy();
+
+    // Manage… opens slimmed-down Manage presets dialog with per-row ⋯ menu.
+    await fireEvent.click(screen.getByRole('button', { name: 'Manage…' }));
+    const manageDialog = within(screen.getByRole('dialog', { name: 'Manage presets' }));
+    expect(manageDialog.queryByRole('button', { name: /^Apply / })).toBeNull();
+    const onlyUntrackedActions = manageDialog.getByRole('button', {
+      name: 'Actions for Only untracked'
+    });
+    await fireEvent.click(onlyUntrackedActions);
+    await fireEvent.click(
+      within(manageDialog.getByRole('menu', { name: 'Only untracked actions' })).getByRole(
+        'menuitem',
+        { name: 'Rename' }
+      )
+    );
+    const renameInput = manageDialog.getByRole('textbox', { name: 'Preset title' });
+    await fireEvent.keyDown(renameInput, { key: 'Escape' });
+    await vi.waitFor(() => expect(document.activeElement).toBe(onlyUntrackedActions));
+    await fireEvent.click(onlyUntrackedActions);
+    const rowMenu = within(manageDialog.getByRole('menu', { name: 'Only untracked actions' }));
+    await fireEvent.click(rowMenu.getByRole('menuitem', { name: 'Delete' }));
+    await vi.waitFor(() =>
+      expect(manageDialog.queryByRole('button', { name: 'Actions for Only untracked' })).toBeNull()
+    );
+    await fireEvent.click(manageDialog.getByRole('button', { name: 'Close' }));
+  });
 });
 
 describe('+page.svelte session recovery', () => {
