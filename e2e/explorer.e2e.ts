@@ -28,6 +28,24 @@ async function ensureFiltersOpen(scope: Page | Locator) {
   }
 }
 
+async function ensureDisplayOpen(scope: Page | Locator) {
+  const button = scope.getByRole('button', { name: 'Display', exact: true });
+  if ((await button.getAttribute('aria-expanded')) !== 'true') {
+    await button.click();
+  }
+  const panel = scope.getByRole('region', { name: 'Display settings' });
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
+async function setLayout(scope: Page | Locator, layout: 'Cards' | 'Table') {
+  const panel = await ensureDisplayOpen(scope);
+  await panel
+    .getByRole('group', { name: 'Layout' })
+    .getByRole('button', { name: layout, exact: true })
+    .click();
+}
+
 async function presets(scope: Page | Locator, page: Page) {
   await ensureFiltersOpen(scope);
   await scope.getByRole('button', { name: 'Manage…', exact: true }).click();
@@ -207,7 +225,7 @@ test.describe('Media Explorer persistence and presets', () => {
     await library.getByRole('button', { name: 'Filters' }).click();
     await library.getByLabel('Filter by tag').selectOption('sci-fi');
     await library.getByLabel('Sort field').selectOption('title');
-    await library.getByRole('button', { name: 'Switch to table view' }).click();
+    await setLayout(library, 'Table');
     await expect.poll(() => titles(page)).toEqual(['Arrival', 'Dune']);
     let dialog = await presets(library, page);
     await savePreset(dialog, 'Science fiction');
@@ -232,7 +250,7 @@ test.describe('Media Explorer persistence and presets', () => {
     await applyPreset(library, 'Science fiction');
     await expect(library.getByRole('table')).toBeVisible();
     await library.getByLabel('Search library').fill('Dune');
-    await library.getByRole('button', { name: 'Switch to card view' }).click();
+    await setLayout(library, 'Cards');
     dialog = await presets(library, page);
     await expect(
       presetRow(dialog, 'Science fiction').getByText('Selected', { exact: true })

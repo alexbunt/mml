@@ -69,6 +69,20 @@ function getCardTitles(container: HTMLElement): string[] {
   );
 }
 
+async function setLayout(layout: 'Cards' | 'Table') {
+  const display = screen.getByRole('button', { name: 'Display' });
+  if (display.getAttribute('aria-expanded') !== 'true') await fireEvent.click(display);
+  const group = within(screen.getByRole('group', { name: 'Layout' }));
+  await fireEvent.click(group.getByRole('button', { name: layout }));
+}
+
+async function openFields() {
+  const display = screen.getByRole('button', { name: 'Display' });
+  if (display.getAttribute('aria-expanded') !== 'true') await fireEvent.click(display);
+  const toggle = screen.getByRole('button', { name: 'Configure fields' });
+  if (toggle.getAttribute('aria-expanded') !== 'true') await fireEvent.click(toggle);
+}
+
 describe('Dashboard.svelte', () => {
   let fetchSpy: ReturnType<typeof vi.fn<typeof fetch>>;
 
@@ -294,7 +308,7 @@ describe('Dashboard.svelte', () => {
 
     // Display layout switch preserves results and ordering.
     expect(getCardTitles(container)).toEqual(['Alien', 'Blade Runner', 'Zodiac']);
-    await fireEvent.click(screen.getByRole('button', { name: 'Switch to table view' }));
+    await setLayout('Table');
     const table = screen.getByRole('table');
     expect(
       within(table)
@@ -302,7 +316,7 @@ describe('Dashboard.svelte', () => {
         .map((button) => button.getAttribute('aria-label'))
     ).toEqual(['Open Alien', 'Open Blade Runner', 'Open Zodiac']);
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Switch to card view' }));
+    await setLayout('Cards');
     expect(screen.queryByRole('table')).toBeNull();
     expect(getCardTitles(container)).toEqual(['Alien', 'Blade Runner', 'Zodiac']);
   });
@@ -365,7 +379,7 @@ describe('Dashboard.svelte', () => {
       expect(screen.queryByText(volume.title)).toBeNull();
       expect(within(gridGroup).queryByRole('button')).toBeNull();
 
-      await fireEvent.click(screen.getByRole('button', { name: 'Switch to table view' }));
+      await setLayout('Table');
       await fireEvent.input(screen.getByRole('searchbox', { name: 'Search library' }), {
         target: { value: first.title }
       });
@@ -498,7 +512,7 @@ describe('Dashboard.svelte', () => {
     ];
     renderDashboard(items);
     await screen.findByText('3 movies');
-    await fireEvent.click(screen.getByRole('button', { name: 'Switch to table view' }));
+    await setLayout('Table');
     await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
     await fireEvent.change(screen.getByLabelText('Filter by tag'), {
       target: { value: 'selected' }
@@ -514,9 +528,10 @@ describe('Dashboard.svelte', () => {
     expect(within(table).getByRole('columnheader', { name: 'Tag' })).toBeTruthy();
     expect(within(table).getByRole('columnheader', { name: 'Priority' })).toBeTruthy();
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Fields' }));
+    await openFields();
     await fireEvent.click(screen.getByRole('checkbox', { name: 'Tag' }));
     await fireEvent.click(screen.getByRole('checkbox', { name: 'Priority' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
     expect(within(table).queryByRole('columnheader', { name: 'Tag' })).toBeNull();
     expect(within(table).queryByRole('columnheader', { name: 'Priority' })).toBeNull();
     expect(screen.queryByLabelText('Filter by tag')).toBeNull();
@@ -568,10 +583,9 @@ describe('Dashboard.svelte', () => {
 
     const results = await screen.findByRole('region', { name: 'Results' });
     await within(results).findByRole('heading', { name: series.title });
-    await fireEvent.click(screen.getByRole('button', { name: 'Switch to table view' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Fields' }));
+    await setLayout('Table');
+    await openFields();
     await fireEvent.click(screen.getByRole('checkbox', { name: 'Progress minutes' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Fields' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
     await fireEvent.change(screen.getByLabelText('Filter by tag'), {
       target: { value: 'selected' }
@@ -885,7 +899,7 @@ describe('Dashboard.svelte', () => {
     ).toBeNull();
 
     // Table view also displays Untracked status cleanly instead of a dash.
-    await fireEvent.click(screen.getByRole('button', { name: 'Switch to table view' }));
+    await setLayout('Table');
     const table = screen.getByRole('table');
     expect(within(table).getAllByText('Untracked')).toHaveLength(2);
 
@@ -1365,7 +1379,7 @@ describe('Dashboard.svelte', () => {
       expect(episodeEditor.getByRole('heading', { name: episode.title })).toBeTruthy();
       await fireEvent.click(episodeEditor.getByRole('button', { name: 'Close' }));
 
-      await fireEvent.click(screen.getByRole('button', { name: 'Switch to table view' }));
+      await setLayout('Table');
       await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
       await fireEvent.input(screen.getByRole('searchbox', { name: 'Search library' }), {
         target: { value: '' }
@@ -1901,7 +1915,7 @@ describe('Dashboard.svelte', () => {
     });
 
     await screen.findByText('2 movies');
-    await fireEvent.click(screen.getByRole('button', { name: 'Switch to table view' }));
+    await setLayout('Table');
     await vi.waitFor(() => expect(serverExplorer.working.display.layout).toBe('table'));
 
     // Failed sort save preserves draft and offers Retry save.
@@ -2210,6 +2224,8 @@ describe('Dashboard.svelte', () => {
     expect(filtersButton.getAttribute('aria-expanded')).toBe('false');
     expect(displayButton.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByRole('region', { name: 'Display settings' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Switch to table view' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Fields' })).toBeNull();
 
     // Filters and Display panels are mutually exclusive.
     await fireEvent.click(filtersButton);
@@ -2228,6 +2244,9 @@ describe('Dashboard.svelte', () => {
     expect(displayPanel.queryByRole('button', { name: 'Save as…' })).toBeNull();
     expect(displayPanel.queryByRole('button', { name: 'Reset' })).toBeNull();
     expect(displayPanel.getByRole('button', { name: 'Manage…' })).toBeTruthy();
+    expect(
+      displayPanel.getByRole('button', { name: 'Configure fields' }).getAttribute('aria-expanded')
+    ).toBe('false');
 
     // Segmented Cards | Table layout buttons toggle layout and reveal preset actions.
     const layoutGroup = within(displayPanel.getByRole('group', { name: 'Layout' }));

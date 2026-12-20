@@ -174,7 +174,11 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await expect.poll(cardTitles).toEqual(['Alpha Drift', 'Zeta Horizon', 'Middle Ground']);
 
     // Cards / table display.
-    await page.getByRole('button', { name: 'Switch to table view' }).click();
+    await page.getByRole('button', { name: 'Display', exact: true }).click();
+    const layoutGroup = page
+      .getByRole('region', { name: 'Display settings' })
+      .getByRole('group', { name: 'Layout' });
+    await layoutGroup.getByRole('button', { name: 'Table', exact: true }).click();
     const table = page.getByRole('table');
     await expect(table).toBeVisible();
     await expect(table).toContainText('Alpha Drift');
@@ -182,7 +186,7 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await expect(table).toContainText('Middle Ground');
     await expect(page.locator('section.cards')).toHaveCount(0);
 
-    await page.getByRole('button', { name: 'Switch to card view' }).click();
+    await layoutGroup.getByRole('button', { name: 'Cards', exact: true }).click();
     await expect.poll(cardTitles).toEqual(['Alpha Drift', 'Zeta Horizon', 'Middle Ground']);
 
     // Favourites nav tab is removed; the favourite Tracking field filters directly in the Explorer.
@@ -191,6 +195,7 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
         .getByRole('navigation', { name: 'Library views' })
         .getByRole('button', { name: 'Favourites' })
     ).toHaveCount(0);
+    await page.getByRole('button', { name: 'Filters', exact: true }).click();
     await page.getByLabel('Filter by favourite').selectOption('true');
     await expect(page.getByText('1 movie')).toBeVisible();
     await expect.poll(cardTitles).toEqual(['Alpha Drift']);

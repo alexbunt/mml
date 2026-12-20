@@ -18,6 +18,24 @@ async function ensureDisplayOpen(scope: Page | Locator) {
   return panel;
 }
 
+async function setLayout(scope: Page | Locator, layout: 'Cards' | 'Table') {
+  const panel = await ensureDisplayOpen(scope);
+  await panel
+    .getByRole('group', { name: 'Layout' })
+    .getByRole('button', { name: layout, exact: true })
+    .click();
+  return panel;
+}
+
+async function ensureFieldsOpen(scope: Page | Locator) {
+  const panel = await ensureDisplayOpen(scope);
+  const button = panel.getByRole('button', { name: 'Configure fields', exact: true });
+  if ((await button.getAttribute('aria-expanded')) !== 'true') {
+    await button.click();
+  }
+  return panel;
+}
+
 function presetRow(dialog: Locator, kind: 'filter' | 'display', title: string) {
   return dialog
     .getByRole('list', { name: `Saved ${kind} presets` })
@@ -39,27 +57,28 @@ test('empty and small results remain usable across display changes and reset', a
   await signUp(page, uniqueUser('display-small'));
   await addManualMovie(page, { title: 'Display Alpha', status: 'completed', rating: 8 });
   await page.getByLabel('Search library').fill('No matching title');
-  const toTable = page.getByRole('button', { name: 'Switch to table view' });
-  const toCards = page.getByRole('button', { name: 'Switch to card view' });
-  await expect(toTable).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Switch to table view' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Switch to card view' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Fields', exact: true })).toHaveCount(0);
   await expect(page.getByText('No matching movies.')).toBeVisible();
-  await toTable.click();
+  await setLayout(page, 'Table');
   await expect(page.getByText('No matching movies.')).toBeVisible();
-  await toCards.click();
+  await setLayout(page, 'Cards');
   await page.getByLabel('Search library').clear();
 
   await addManualMovie(page, { title: 'Display Beta', status: 'completed' });
   await addManualMovie(page, { title: 'Other Movie' });
   await page.getByLabel('Search library').fill('Display');
-  await page.getByRole('button', { name: 'Filters' }).click();
+  await ensureFiltersOpen(page);
   await page.getByLabel('Filter by status').selectOption('completed');
   await page.getByLabel('Sort field').selectOption('title');
   await expect
     .poll(() => page.locator('section.cards h3').allTextContents())
     .toEqual(['Display Alpha', 'Display Beta']);
 
-  await toTable.click();
+  await setLayout(page, 'Table');
   await expect(page.getByLabel('Search library')).toHaveValue('Display');
+  await ensureFiltersOpen(page);
   await expect(page.getByLabel('Filter by status')).toHaveValue('completed');
   await expect(page.getByLabel('Sort field')).toHaveValue('title');
   await expect
@@ -72,25 +91,24 @@ test('empty and small results remain usable across display changes and reset', a
   await expect(page.getByRole('columnheader', { name: 'Title' })).toBeVisible();
   await expect(page.getByRole('columnheader', { name: 'Status' })).toBeVisible();
   await expect(page.getByRole('columnheader', { name: 'Progress minutes' })).toBeHidden();
-  await page.getByRole('button', { name: 'Fields', exact: true }).click();
-  await page.getByRole('checkbox', { name: 'Progress minutes', exact: true }).check();
+  const fieldsPanel = await ensureFieldsOpen(page);
+  await fieldsPanel.getByRole('checkbox', { name: 'Progress minutes', exact: true }).check();
   await expect(page.getByRole('columnheader', { name: 'Progress minutes' })).toBeVisible();
-  await page.getByRole('button', { name: 'Fields', exact: true }).click();
+  await fieldsPanel.getByRole('button', { name: 'Configure fields', exact: true }).click();
   await expect(page.getByRole('columnheader', { name: 'Rating' })).toBeVisible();
   await page.getByRole('button', { name: 'Open Display Alpha' }).click();
   const editor = page.getByRole('dialog', { name: 'Edit movie' });
   await expect(editor.getByLabel('Status')).toHaveValue('completed');
   await closeEditor(editor);
 
-  await toCards.click();
+  await setLayout(page, 'Cards');
   await expect
     .poll(() => page.locator('section.cards h3').allTextContents())
     .toEqual(['Display Alpha', 'Display Beta']);
-  await toTable.click();
-  const displayPanel = await ensureDisplayOpen(page);
+  const displayPanel = await setLayout(page, 'Table');
   await displayPanel.getByRole('button', { name: 'Reset', exact: true }).click();
   await expect(displayPanel).toBeHidden();
-  await expect(toTable).toBeVisible();
+  await expect(page.getByRole('table')).toHaveCount(0);
   await expect(page.getByLabel('Search library')).toHaveValue('Display');
   await ensureFiltersOpen(page);
   await expect(page.getByLabel('Filter by status')).toHaveValue('completed');
@@ -142,10 +160,10 @@ test('uses favourite, tracked and runtime across rules, sorts and table columns'
   await addManualMovie(page, { title: beta, runtime: 110 });
   await addManualMovie(page, { title: gamma, runtime: 100 }, false);
   await page.getByLabel('Search library').fill(prefix);
-  await page.getByRole('button', { name: 'Fields', exact: true }).click();
-  await page.getByRole('checkbox', { name: 'Metadata runtime', exact: true }).check();
-  await page.getByRole('button', { name: 'Fields', exact: true }).click();
-  await page.getByRole('button', { name: 'Filters' }).click();
+  const fieldsPanel = await ensureFieldsOpen(page);
+  await fieldsPanel.getByRole('checkbox', { name: 'Metadata runtime', exact: true }).check();
+  await fieldsPanel.getByRole('button', { name: 'Configure fields', exact: true }).click();
+  await ensureFiltersOpen(page);
   await expect(page.getByLabel('Filter by tracked')).toHaveValue('true');
   await page.getByRole('button', { name: 'Remove rule' }).click();
   await expect(page.getByLabel('Filter by tracked')).toHaveValue('');
@@ -163,7 +181,7 @@ test('uses favourite, tracked and runtime across rules, sorts and table columns'
   await page.getByLabel('Operator').selectOption('gte');
   await page.getByRole('spinbutton', { name: 'Value' }).fill('100');
   await expect(titles).toHaveText([beta, gamma]);
-  await page.getByRole('button', { name: 'Switch to table view' }).click();
+  await setLayout(page, 'Table');
   const table = page.getByRole('table');
   for (const name of ['Tracked', 'Favourite', 'Metadata runtime']) {
     await expect(table.getByRole('columnheader', { name, exact: true })).toBeVisible();
@@ -239,7 +257,15 @@ test('first and last results remain reachable by keyboard after resizing and swi
   await page.keyboard.press('End');
   await expect(last).toBeInViewport();
 
-  await page.getByRole('button', { name: 'Switch to table view' }).press('Enter');
+  const displayBtn = page.getByRole('button', { name: 'Display', exact: true });
+  const displayPanel = await ensureDisplayOpen(page);
+  await displayPanel
+    .getByRole('group', { name: 'Layout' })
+    .getByRole('button', { name: 'Table', exact: true })
+    .press('Enter');
+  await expect(page.getByRole('table')).toBeVisible();
+  await displayBtn.click();
+  await expect(displayPanel).toBeHidden();
   await results.focus();
   await page.keyboard.press('Home');
   await expect(first).toBeInViewport();
@@ -251,7 +277,14 @@ test('first and last results remain reachable by keyboard after resizing and swi
   const editor = page.getByRole('dialog', { name: 'Edit movie' });
   await expect(editor).toBeVisible();
   await closeEditor(editor);
-  await page.getByRole('button', { name: 'Switch to card view' }).press('Space');
+  await ensureDisplayOpen(page);
+  await displayPanel
+    .getByRole('group', { name: 'Layout' })
+    .getByRole('button', { name: 'Cards', exact: true })
+    .press('Space');
+  await expect(page.getByRole('table')).toHaveCount(0);
+  await displayBtn.click();
+  await expect(displayPanel).toBeHidden();
   await results.focus();
   await page.keyboard.press('End');
   await expect(last).toBeInViewport();
@@ -270,18 +303,19 @@ test('keeps Filters and Display independent with mutually exclusive panels', asy
   const filtersDot = filtersBtn.locator('.filter-dot');
   const displayDot = displayBtn.locator('.filter-dot');
   const displayPanel = page.getByRole('region', { name: 'Display settings' });
-  const toTable = page.getByRole('button', { name: 'Switch to table view' });
-  const toCards = page.getByRole('button', { name: 'Switch to card view' });
 
+  await expect(page.getByRole('button', { name: 'Switch to table view' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Switch to card view' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Fields', exact: true })).toHaveCount(0);
   await expect(filtersDot).toHaveCount(0);
   await expect(displayDot).toHaveCount(0);
 
   // Switching Cards <-> Table lights up only Display's modified dot.
-  await toTable.click();
+  await setLayout(page, 'Table');
   await expect(page.getByRole('table')).toBeVisible();
   await expect(displayDot).toBeVisible();
   await expect(filtersDot).toHaveCount(0);
-  await toCards.click();
+  await setLayout(page, 'Cards');
   await expect(displayDot).toHaveCount(0);
   await expect(filtersDot).toHaveCount(0);
 
@@ -311,9 +345,10 @@ test('keeps Filters and Display independent with mutually exclusive panels', asy
   await expect(filtersDot).toBeVisible();
   await expect(displayDot).toHaveCount(0);
 
-  await toTable.click();
+  await setLayout(page, 'Table');
   await expect(page.getByRole('table')).toBeVisible();
   await expect(displayDot).toBeVisible();
+  await ensureFiltersOpen(page);
   await page.getByRole('button', { name: 'Reset', exact: true }).click();
   await expect(filtersDot).toHaveCount(0);
   await expect(page.getByLabel('Search library')).toHaveValue('');

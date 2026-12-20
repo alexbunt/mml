@@ -87,7 +87,6 @@
     completeSeries: (series: SeriesEntry) => void;
   } = $props();
   let activePanel = $state<'filters' | 'display' | null>(null);
-  let fieldsOpen = $state(false);
   let viewport: HTMLDivElement;
   let viewportWidth = $state(0);
   const query = $derived(controller.working.query.search);
@@ -123,7 +122,6 @@
     };
   }
   const isGrid = $derived(controller.working.display.layout === 'cards');
-  const viewAction = $derived(isGrid ? 'Switch to table view' : 'Switch to card view');
   const rollups = $derived(context.rollups);
   const source = $derived(context.active);
   const trackedIds = $derived(new Set(context.active.map((item) => item.entry.id)));
@@ -542,32 +540,7 @@
         aria-hidden="true"
       ></span>{/if}
   </button>
-  {#if fieldPreferences}
-    <button
-      type="button"
-      class="secondary"
-      aria-expanded={fieldsOpen}
-      onclick={() => (fieldsOpen = !fieldsOpen)}
-    >
-      Fields
-    </button>
-  {/if}
-  <button
-    type="button"
-    class="secondary"
-    aria-label={viewAction}
-    title={viewAction}
-    onclick={() => setLayout(!isGrid)}
-  >
-    <span class="view-icon" aria-hidden="true">
-      <span class={{ current: isGrid }}><Grid2X2 size={18} /></span>
-      <span class={{ current: !isGrid }}><List size={18} /></span>
-    </span>
-  </button>
 </div>
-{#if fieldsOpen && fieldPreferences}
-  <ExplorerFields fields={context.fields} preferences={fieldPreferences} />
-{/if}
 {#if activePanel === 'display'}
   <div class="filter-panel display-panel" role="region" aria-label="Display settings">
     <ExplorerPresetBar
@@ -603,6 +576,12 @@
         </button>
       </div>
     </div>
+    {#if fieldPreferences}
+      <div class="filter-section divided">
+        <span class="section-label" aria-hidden="true">Fields</span>
+        <ExplorerFields fields={context.fields} preferences={fieldPreferences} />
+      </div>
+    {/if}
     <!-- Downstream display sections (#97 artwork/card layout, #98 card details & renderers,
          #99 table columns/density, #102 quick actions, #105 hierarchy, #108 formatting)
          plug in here, showing active-layout sections followed by shared sections. -->
@@ -1272,26 +1251,9 @@
     color: var(--red);
     background: #f38ba818;
   }
-  .view-icon {
-    display: grid;
-  }
-  .view-icon > span {
-    grid-area: 1 / 1;
-    opacity: 0;
-    transform: translateY(4px) scale(0.75);
-  }
-  .view-icon > .current {
-    opacity: 1;
-    transform: none;
-  }
   @media (prefers-reduced-motion: no-preference) {
     .filter-panel {
       animation: panel-enter 140ms ease-out;
-    }
-    .view-icon > span {
-      transition:
-        opacity 160ms ease,
-        transform 160ms ease;
     }
   }
   @keyframes panel-enter {
