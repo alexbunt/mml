@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: playwright-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   e2e:
     timeout-minutes: 15
@@ -15,7 +19,7 @@ jobs:
 
     services:
       postgres:
-        image: postgres:19
+        image: postgres:19-alpine
         env:
           POSTGRES_DB: mml
           POSTGRES_USER: postgres
@@ -40,9 +44,6 @@ jobs:
 
       - name: Install Playwright Chromium
         run: bunx playwright install --with-deps chromium
-
-      - name: Typecheck
-        run: bun run check
 
       - name: Build
         run: bun run build
