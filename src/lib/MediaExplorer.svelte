@@ -20,7 +20,9 @@
   import { Badge } from './components/ui/badge/index.js';
   import { Button } from './components/ui/button/index.js';
   import * as Card from './components/ui/card/index.js';
+  import { Checkbox } from './components/ui/checkbox/index.js';
   import { Input } from './components/ui/input/index.js';
+  import { Label } from './components/ui/label/index.js';
   import { NativeSelect } from './components/ui/native-select/index.js';
   import { Separator } from './components/ui/separator/index.js';
   import { flushSync, onDestroy, tick, untrack } from 'svelte';
@@ -35,8 +37,15 @@
   import ExplorerFilterGroupEditor from './ExplorerFilterGroup.svelte';
   import ExplorerFields from './ExplorerFields.svelte';
   import ExplorerCardSettings from './ExplorerCardSettings.svelte';
+  import ExplorerStatusBar from './ExplorerStatusBar.svelte';
   import InlineEditor from './InlineEditor.svelte';
   import TagChip from './TagChip.svelte';
+  import {
+    flipSortDirection,
+    removeFilterChip,
+    removeSortRule,
+    reorderSorts
+  } from './explorer-status';
   import type { Library } from './library.svelte';
   import ExplorerPresetBar from './ExplorerPresetBar.svelte';
   import type { PresetDialogMode } from './ExplorerPresets.svelte';
@@ -308,6 +317,7 @@
       focusCellControl(target);
     });
   }
+  const id = $props.id();
   let activePanel = $state<'filters' | 'display' | null>(null);
   let viewport: HTMLDivElement;
   let viewportWidth = $state(0);
@@ -347,6 +357,7 @@
     };
   }
   const isGrid = $derived(controller.working.display.layout === 'cards');
+  const showStatusBar = $derived(controller.working.display.statusBar);
   const cardSettings = $derived(controller.working.display.cardSettings);
   const cardLayout = $derived(cardSettings.layout);
   const isShelf = $derived(isGrid && cardLayout === 'shelf');
@@ -430,6 +441,17 @@
     )
   );
   const visibleCount = $derived(resultRows.length);
+  const countText = $derived(
+    `${visibleCount} ${
+      hasNonMovies
+        ? visibleCount === 1
+          ? 'entry'
+          : 'entries'
+        : visibleCount === 1
+          ? 'movie'
+          : 'movies'
+    }`
+  );
   let openGroups = $state<Record<string, boolean>>({});
   const explorerTableFeatures = tableFeatures({
     coreReactivityFeature: storeReactivityBindings()
@@ -939,6 +961,21 @@
         onchange={(cardSettings) => controller.updateDisplay({ cardSettings }, { immediate: true })}
       />
     {/if}
+    <Separator />
+    <div class="filter-section">
+      <span class="section-label" aria-hidden="true">Status</span>
+      <div class="flex min-h-8 items-center gap-2">
+        <Checkbox
+          id="{id}-status-bar"
+          checked={showStatusBar}
+          onCheckedChange={(checked) =>
+            controller.updateDisplay({ statusBar: Boolean(checked) }, { immediate: true })}
+        />
+        <Label for="{id}-status-bar" class="cursor-pointer text-[13px] font-normal text-foreground">
+          Show status bar
+        </Label>
+      </div>
+    </div>
     {#if fieldPreferences}
       <Separator />
       <div class="filter-section">
@@ -1162,16 +1199,27 @@
     </fieldset>
   </Card.Root>
 {/if}
-<p class="mb-4">
-  {visibleCount}
-  {hasNonMovies
-    ? visibleCount === 1
-      ? 'entry'
-      : 'entries'
-    : visibleCount === 1
-      ? 'movie'
-      : 'movies'}
-</p>
+{#snippet statusBar(variant: 'table' | 'cards')}
+  <ExplorerStatusBar
+    {variant}
+    {countText}
+    {context}
+    query={controller.working.query}
+    baseline={controller.filterPresetBaseline}
+    onOpenFilters={() => (activePanel = 'filters')}
+    onClearSelection={() => controller.updateQuery({ selectedIds: null }, { immediate: true })}
+    onRemoveFilter={(index) => updateFilter(removeFilterChip(activeFilter, index))}
+    onFlipSort={(index) => updateSorts(flipSortDirection(activeSorts, index))}
+    onRemoveSort={(index) => updateSorts(removeSortRule(activeSorts, index))}
+    onReorderSorts={(from, to) => updateSorts(reorderSorts(activeSorts, from, to))}
+  />
+{/snippet}
+
+{#if !showStatusBar}
+  <p class="mb-4">{countText}</p>
+{:else if isGrid}
+  {@render statusBar('cards')}
+{/if}
 {#snippet cardResult(result: ResultRow)}
   {@const { root, items, expanded, groupHeading } = result}
   {#if expanded}
@@ -1582,173 +1630,181 @@
 />
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
-<div
-  class={['results', { shelf: isShelf, 'table-view': !isGrid && rows.length > 0 }]}
-  style:--card-width="{cardSettings.width}px"
-  style:--card-spacing="{cardSettings.spacing}px"
-  style:--card-radius="{cardSettings.radius}px"
-  style:--card-fit={cardSettings.fit}
-  role="region"
-  aria-label="Results"
-  tabindex="0"
-  bind:this={viewport}
-  bind:clientWidth={viewportWidth}
-  onkeydown={(event) => {
-    if (
-      event.target !== viewport ||
-      event.defaultPrevented ||
-      event.altKey ||
-      event.ctrlKey ||
-      event.metaKey ||
-      event.shiftKey
-    )
-      return;
-    if (event.key === 'Home' || event.key === 'End') {
-      event.preventDefault();
-      const index = event.key === 'Home' ? 0 : rows.length - 1;
-      const row = rows[index];
-      pendingFocus = row
-        ? { id: row.id, controlIndex: 0, active: viewport, endpoint: true }
-        : undefined;
-      if (event.key === 'Home') $virtualizer.scrollToOffset(0);
-      else $virtualizer.scrollToEnd();
-      if (row) {
-        void tick().then(() => {
-          const target = Array.from(
-            viewport.querySelectorAll<HTMLElement>('[data-result-id]')
-          ).find((node) => node.dataset.resultId === row.id);
-          if (target) restoreFocus(target);
-        });
+<div class={{ 'table-frame': !isGrid && showStatusBar }}>
+  <div
+    class={[
+      'results',
+      { shelf: isShelf, 'table-view': !isGrid && !showStatusBar && rows.length > 0 }
+    ]}
+    style:--card-width="{cardSettings.width}px"
+    style:--card-spacing="{cardSettings.spacing}px"
+    style:--card-radius="{cardSettings.radius}px"
+    style:--card-fit={cardSettings.fit}
+    role="region"
+    aria-label="Results"
+    tabindex="0"
+    bind:this={viewport}
+    bind:clientWidth={viewportWidth}
+    onkeydown={(event) => {
+      if (
+        event.target !== viewport ||
+        event.defaultPrevented ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey
+      )
+        return;
+      if (event.key === 'Home' || event.key === 'End') {
+        event.preventDefault();
+        const index = event.key === 'Home' ? 0 : rows.length - 1;
+        const row = rows[index];
+        pendingFocus = row
+          ? { id: row.id, controlIndex: 0, active: viewport, endpoint: true }
+          : undefined;
+        if (event.key === 'Home') $virtualizer.scrollToOffset(0);
+        else $virtualizer.scrollToEnd();
+        if (row) {
+          void tick().then(() => {
+            const target = Array.from(
+              viewport.querySelectorAll<HTMLElement>('[data-result-id]')
+            ).find((node) => node.dataset.resultId === row.id);
+            if (target) restoreFocus(target);
+          });
+        }
       }
-    }
-  }}
->
-  {#if !rows.length}
-    <div>
-      <p>{hasNonMovies ? 'No matching entries.' : 'No matching movies.'}</p>
-      <Button
-        variant="link"
-        class="h-auto px-0"
-        onclick={() => {
-          setQuery('');
-          updateFilter({ kind: 'group', op: 'all', children: [] });
-        }}
-      >
-        Clear search and filters
-      </Button>
-    </div>
-  {:else if isGrid}
-    <section
-      class={['virtual-space', 'cards', { shelf: isShelf }]}
-      style:height={isShelf ? undefined : `${$virtualizer.getTotalSize()}px`}
-      style:width={isShelf ? `${$virtualizer.getTotalSize()}px` : undefined}
-      aria-label="Cards"
-    >
-      {#each $virtualizer.getVirtualItems() as virtualRow (virtualRow.key)}
-        <div
-          class={['virtual-row', 'card-grid', { 'shelf-column': isShelf }]}
-          data-index={virtualRow.index}
-          use:measureRow
-          style:transform={isShelf
-            ? `translateX(${virtualRow.start}px)`
-            : `translateY(${virtualRow.start}px)`}
-          style:--columns={isShelf ? 1 : columnCount}
+    }}
+  >
+    {#if !rows.length}
+      <div class={{ 'p-4': !isGrid && showStatusBar }}>
+        <p>{hasNonMovies ? 'No matching entries.' : 'No matching movies.'}</p>
+        <Button
+          variant="link"
+          class="h-auto px-0"
+          onclick={() => {
+            setQuery('');
+            updateFilter({ kind: 'group', op: 'all', children: [] });
+          }}
         >
-          {#each rows.slice(virtualRow.index * columnCount, (virtualRow.index + 1) * columnCount) as row (row.id)}
-            <div data-result-id={row.id} use:restoreMountedResult>
-              {@render cardResult(row.original)}
-            </div>
-          {/each}
-        </div>
-      {/each}
-    </section>
-  {:else}
-    <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
-    <table
-      role="table"
-      aria-rowcount={rows.length + 1}
-      style:--table-columns={tableGridTemplate}
-      style:--table-min-width="{tableMinWidth}px"
-    >
-      <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
-      <thead role="rowgroup">
-        <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
-        <tr role="row" aria-rowindex="1">
-          {#each tableFields as field (field.id)}
-            <th role="columnheader" scope="col">{field.label}</th>
-          {/each}
-        </tr>
-      </thead>
-      <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
-      <tbody role="rowgroup" class="virtual-space" style:height="{$virtualizer.getTotalSize()}px">
+          Clear search and filters
+        </Button>
+      </div>
+    {:else if isGrid}
+      <section
+        class={['virtual-space', 'cards', { shelf: isShelf }]}
+        style:height={isShelf ? undefined : `${$virtualizer.getTotalSize()}px`}
+        style:width={isShelf ? `${$virtualizer.getTotalSize()}px` : undefined}
+        aria-label="Cards"
+      >
         {#each $virtualizer.getVirtualItems() as virtualRow (virtualRow.key)}
-          {@const row = rows[virtualRow.index]}
-          {#if row}
-            {@const item = row.original.expanded
-              ? row.original.items[0]
-              : trackedRoot(row.original)}
-            <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
-            <tr
-              class="virtual-row table-row"
-              role="row"
-              aria-rowindex={virtualRow.index + 2}
-              data-result-id={row.id}
-              data-index={virtualRow.index}
-              use:measureRow
-              use:restoreMountedResult
-              style:transform="translateY({virtualRow.start}px)"
-            >
-              {#each tableFields as field (field.id)}
-                {@const isEditing =
-                  editingCell?.rowId === row.id && editingCell.fieldId === field.id}
-                {@const isReadOnly = field.id !== 'title' && !inlineField(field.id)}
-                <td
-                  role="cell"
-                  class={{ editing: isEditing, 'cell-readonly': isReadOnly }}
-                  tabindex="-1"
-                  data-inline-cell
-                  data-row-id={row.id}
-                  data-field-id={field.id}
-                  onkeydown={(event) => navigateCell(event, row.id, field.id)}
-                >
-                  {#if field.id === 'title'}
-                    {@render tableTitle(row.original)}
-                  {:else if inlineField(field.id)}
-                    {@const target = item ?? draftFor(row.original.root)}
-                    {@const kind = inlineField(field.id)!}
-                    {@const value =
-                      kind === 'notes'
-                        ? 'Edit notes'
-                        : field.id === 'status'
-                          ? item
-                            ? itemStatus(item)
-                            : 'Untracked'
-                          : fieldValue(field, row.original, item)}
-                    {@render inlineFieldControl(
-                      kind,
-                      field,
-                      row.id,
-                      target,
-                      item,
-                      value,
-                      virtualRow.index
-                    )}
-                  {:else}
-                    {@const value = fieldValue(field, row.original, item)}
-                    <span
-                      class={['cell-value', value === '—' && 'text-muted-foreground']}
-                      title={value}
-                    >
-                      {value}
-                    </span>
-                  {/if}
-                </td>
-              {/each}
-            </tr>
-          {/if}
+          <div
+            class={['virtual-row', 'card-grid', { 'shelf-column': isShelf }]}
+            data-index={virtualRow.index}
+            use:measureRow
+            style:transform={isShelf
+              ? `translateX(${virtualRow.start}px)`
+              : `translateY(${virtualRow.start}px)`}
+            style:--columns={isShelf ? 1 : columnCount}
+          >
+            {#each rows.slice(virtualRow.index * columnCount, (virtualRow.index + 1) * columnCount) as row (row.id)}
+              <div data-result-id={row.id} use:restoreMountedResult>
+                {@render cardResult(row.original)}
+              </div>
+            {/each}
+          </div>
         {/each}
-      </tbody>
-    </table>
+      </section>
+    {:else}
+      <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
+      <table
+        role="table"
+        aria-rowcount={rows.length + 1}
+        style:--table-columns={tableGridTemplate}
+        style:--table-min-width="{tableMinWidth}px"
+      >
+        <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
+        <thead role="rowgroup">
+          <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
+          <tr role="row" aria-rowindex="1">
+            {#each tableFields as field (field.id)}
+              <th role="columnheader" scope="col">{field.label}</th>
+            {/each}
+          </tr>
+        </thead>
+        <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
+        <tbody role="rowgroup" class="virtual-space" style:height="{$virtualizer.getTotalSize()}px">
+          {#each $virtualizer.getVirtualItems() as virtualRow (virtualRow.key)}
+            {@const row = rows[virtualRow.index]}
+            {#if row}
+              {@const item = row.original.expanded
+                ? row.original.items[0]
+                : trackedRoot(row.original)}
+              <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
+              <tr
+                class="virtual-row table-row"
+                role="row"
+                aria-rowindex={virtualRow.index + 2}
+                data-result-id={row.id}
+                data-index={virtualRow.index}
+                use:measureRow
+                use:restoreMountedResult
+                style:transform="translateY({virtualRow.start}px)"
+              >
+                {#each tableFields as field (field.id)}
+                  {@const isEditing =
+                    editingCell?.rowId === row.id && editingCell.fieldId === field.id}
+                  {@const isReadOnly = field.id !== 'title' && !inlineField(field.id)}
+                  <td
+                    role="cell"
+                    class={{ editing: isEditing, 'cell-readonly': isReadOnly }}
+                    tabindex="-1"
+                    data-inline-cell
+                    data-row-id={row.id}
+                    data-field-id={field.id}
+                    onkeydown={(event) => navigateCell(event, row.id, field.id)}
+                  >
+                    {#if field.id === 'title'}
+                      {@render tableTitle(row.original)}
+                    {:else if inlineField(field.id)}
+                      {@const target = item ?? draftFor(row.original.root)}
+                      {@const kind = inlineField(field.id)!}
+                      {@const value =
+                        kind === 'notes'
+                          ? 'Edit notes'
+                          : field.id === 'status'
+                            ? item
+                              ? itemStatus(item)
+                              : 'Untracked'
+                            : fieldValue(field, row.original, item)}
+                      {@render inlineFieldControl(
+                        kind,
+                        field,
+                        row.id,
+                        target,
+                        item,
+                        value,
+                        virtualRow.index
+                      )}
+                    {:else}
+                      {@const value = fieldValue(field, row.original, item)}
+                      <span
+                        class={['cell-value', value === '—' && 'text-muted-foreground']}
+                        title={value}
+                      >
+                        {value}
+                      </span>
+                    {/if}
+                  </td>
+                {/each}
+              </tr>
+            {/if}
+          {/each}
+        </tbody>
+      </table>
+    {/if}
+  </div>
+  {#if !isGrid && showStatusBar}
+    {@render statusBar('table')}
   {/if}
 </div>
 
@@ -1882,10 +1938,14 @@
     top: 0;
     margin-right: calc(-1 * (var(--card-width) + var(--card-spacing)));
   }
+  .table-frame,
   .results.table-view {
     border: 1px solid var(--border);
     border-radius: 12px;
     background: var(--card);
+  }
+  .table-frame {
+    overflow: hidden;
   }
   table {
     display: block;

@@ -35,15 +35,16 @@ export class ExplorerController {
   resetDisplayError = $state('');
   querySettings = $derived(this.working.query);
   displaySettings = $derived(this.working.display);
-  changedFromFilterPreset = $derived.by(() => {
+  filterPresetBaseline = $derived.by<ExplorerQueryConfig | null>(() => {
     const state = this.filterPresets.state;
-    if (!state) return false;
+    if (!state) return null;
     const preset = selectedPreset(state, this.working.appliedPresetId);
-    return !explorerConfigsEqual(
-      this.working.query,
-      preset?.config ?? defaultExplorerQueryConfig(null)
-    );
+    return preset?.config ?? defaultExplorerQueryConfig(null);
   });
+  changedFromFilterPreset = $derived(
+    this.filterPresetBaseline !== null &&
+      !explorerConfigsEqual(this.working.query, this.filterPresetBaseline)
+  );
   changedFromDisplayPreset = $derived.by(() => {
     const state = this.displayPresets.state;
     if (!state) return false;

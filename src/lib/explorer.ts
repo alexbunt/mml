@@ -347,7 +347,8 @@ function defaultCardSettings(): z.infer<typeof cardSettingsSchema> {
 export const explorerDisplayConfigSchema = z.strictObject({
   layout: z.enum(explorerLayoutValues),
   cardSettings: z.union([cardSettingsSchema, z.strictObject({}).transform(defaultCardSettings)]),
-  tableSettings: z.strictObject({})
+  tableSettings: z.strictObject({}),
+  statusBar: z.boolean().default(true)
 });
 export type ExplorerDisplayConfig = z.infer<typeof explorerDisplayConfigSchema>;
 
@@ -480,7 +481,7 @@ export const explorerWorkingSchema = z.union([
     }): ExplorerWorking => ({
       version: EXPLORER_CONFIG_VERSION,
       query: { selectedIds, search, filter, sorts },
-      display: { layout, cardSettings: defaultCardSettings(), tableSettings },
+      display: { layout, cardSettings: defaultCardSettings(), tableSettings, statusBar: true },
       ...(appliedPresetId ? { appliedPresetId } : {})
     })
   )
@@ -660,7 +661,8 @@ export function defaultExplorerDisplayConfig(
   return {
     layout,
     cardSettings: defaultCardSettings(),
-    tableSettings: {}
+    tableSettings: {},
+    statusBar: true
   };
 }
 
