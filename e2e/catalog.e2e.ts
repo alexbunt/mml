@@ -5,6 +5,7 @@ import {
   addManualMovie,
   closeEditor,
   getSessionUserId,
+  seedMovies,
   signIn,
   signUp,
   uniqueUser
@@ -157,7 +158,7 @@ test('keeps untracked catalog notes private through retry, tracking, and re-addi
   };
 
   await signUp(alice, user);
-  await addManualMovie(alice, { title, year: 2020 }, false);
+  await seedMovies(alice, [{ title, year: 2020, track: false }]);
   const headers = { 'X-MML-User': (await getSessionUserId(alice))! };
   const catalog = await alice.request.get('/api/catalog', { headers });
   await expect(catalog).toBeOK();

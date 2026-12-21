@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { addManualMovie, closeEditor, getSessionUserId, signUp, uniqueUser } from './helpers';
+import { closeEditor, getSessionUserId, seedMovies, signUp, uniqueUser } from './helpers';
 
 async function ensureFiltersOpen(scope: Page | Locator) {
   const button = scope.getByRole('button', { name: 'Filters', exact: true });
@@ -55,7 +55,11 @@ async function presetAction(dialog: Locator, title: string, action: string) {
 
 test('empty and small results remain usable across display changes and reset', async ({ page }) => {
   await signUp(page, uniqueUser('display-small'));
-  await addManualMovie(page, { title: 'Display Alpha', status: 'completed', rating: 8 });
+  await seedMovies(page, [
+    { title: 'Display Alpha', status: 'completed', rating: 8 },
+    { title: 'Display Beta', status: 'completed' },
+    { title: 'Other Movie' }
+  ]);
   await page.getByLabel('Search library').fill('No matching title');
   await expect(page.getByRole('button', { name: 'Switch to table view' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Switch to card view' })).toHaveCount(0);
@@ -66,8 +70,6 @@ test('empty and small results remain usable across display changes and reset', a
   await setLayout(page, 'Cards');
   await page.getByLabel('Search library').clear();
 
-  await addManualMovie(page, { title: 'Display Beta', status: 'completed' });
-  await addManualMovie(page, { title: 'Other Movie' });
   await page.getByLabel('Search library').fill('Display');
   await ensureFiltersOpen(page);
   await page.getByLabel('Filter by status').selectOption('completed');
@@ -122,7 +124,7 @@ test('shows the Filters dot and Reset only while settings differ from the preset
   page
 }) => {
   await signUp(page, uniqueUser('display-changes'));
-  await addManualMovie(page, { title: 'Change indicator' });
+  await seedMovies(page, [{ title: 'Change indicator' }]);
   const filters = page.getByRole('button', { name: 'Filters', exact: true });
   const dot = filters.locator('.filter-dot');
   const reset = page.getByRole('button', { name: 'Reset', exact: true });
@@ -156,9 +158,11 @@ test('uses favourite, tracked and runtime across rules, sorts and table columns'
   const alpha = `${prefix} Alpha`;
   const beta = `${prefix} Beta`;
   const gamma = `${prefix} Gamma`;
-  await addManualMovie(page, { title: alpha, runtime: 90, favourite: true });
-  await addManualMovie(page, { title: beta, runtime: 110 });
-  await addManualMovie(page, { title: gamma, runtime: 100 }, false);
+  await seedMovies(page, [
+    { title: alpha, runtime: 90, favourite: true },
+    { title: beta, runtime: 110 },
+    { title: gamma, runtime: 100, track: false }
+  ]);
   await page.getByLabel('Search library').fill(prefix);
   const fieldsPanel = await ensureFieldsOpen(page);
   await fieldsPanel.getByRole('checkbox', { name: 'Metadata runtime', exact: true }).check();
@@ -379,8 +383,7 @@ test('card settings apply live and survive presets, table switching and reload i
   page
 }) => {
   await signUp(page, uniqueUser('card-settings'));
-  await addManualMovie(page, { title: 'Settings Alpha' });
-  await addManualMovie(page, { title: 'Settings Beta' });
+  await seedMovies(page, [{ title: 'Settings Alpha' }, { title: 'Settings Beta' }]);
   await page.getByLabel('Search library').fill('Alpha');
   const panel = await ensureDisplayOpen(page);
   const layouts = panel.getByRole('group', { name: 'Card layout' });
@@ -457,8 +460,10 @@ test('card settings apply live and survive presets, table switching and reload i
 
 test('keeps Filters and Display independent with mutually exclusive panels', async ({ page }) => {
   await signUp(page, uniqueUser('display-independence'));
-  await addManualMovie(page, { title: 'Independent Alpha', status: 'completed' });
-  await addManualMovie(page, { title: 'Independent Beta', status: 'backlog' });
+  await seedMovies(page, [
+    { title: 'Independent Alpha', status: 'completed' },
+    { title: 'Independent Beta', status: 'backlog' }
+  ]);
 
   const filtersBtn = page.getByRole('button', { name: 'Filters', exact: true });
   const displayBtn = page.getByRole('button', { name: 'Display', exact: true });
@@ -545,8 +550,7 @@ test('manages Display presets, defaults, fallback, and reload persistence', asyn
   const prefix = `DisplayPreset ${crypto.randomUUID().slice(0, 8)}`;
   const alpha = `${prefix} Alpha`;
   const beta = `${prefix} Beta`;
-  await addManualMovie(page, { title: alpha });
-  await addManualMovie(page, { title: beta }, false);
+  await seedMovies(page, [{ title: alpha }, { title: beta, track: false }]);
 
   const library = page.getByRole('region', { name: 'Library', exact: true });
   const displayDot = library

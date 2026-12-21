@@ -42,10 +42,12 @@ export async function signUp(page: Page, user: TestUser) {
 
 export async function signIn(page: Page, user: TestUser) {
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
-  await page.getByLabel('Email address').fill(user.email);
-  await page.getByLabel('Password').fill(user.password);
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  const response = await page.request.post('/api/auth/sign-in/email', {
+    headers: { origin: new URL(page.url()).origin },
+    data: { email: user.email, password: user.password }
+  });
+  await expect(response).toBeOK();
+  await page.reload();
   await expect(page.getByRole('heading', { name: 'My library' })).toBeVisible();
   await expect(page.getByText('Loading library…', { exact: true })).toBeHidden();
 }
@@ -67,6 +69,59 @@ export async function setRating(editor: Locator, value: number) {
 export async function closeEditor(editor: Locator) {
   await editor.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(editor).toBeHidden();
+}
+
+export async function seedMovies(page: Page, movies: (ManualMovieInput & { track?: boolean })[]) {
+  const headers = { 'X-MML-User': (await getSessionUserId(page))! };
+  for (const [index, movie] of movies.entries()) {
+    const response = await page.request.post('/api/catalog', {
+      headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
+      data: {
+        entry: {
+          id: crypto.randomUUID(),
+          format: 'movie',
+          title: movie.title,
+          year: movie.year ?? null,
+          poster: null,
+          overview: '',
+          classifications: [],
+          references: [],
+          metadata: { runtime: movie.runtime ?? null }
+        },
+        track: movie.track ?? true
+      }
+    });
+    await expect(response).toBeOK();
+    if (
+      movie.status !== undefined ||
+      movie.rating !== undefined ||
+      movie.favourite !== undefined ||
+      movie.priority !== undefined ||
+      movie.progress !== undefined ||
+      movie.tags !== undefined ||
+      movie.notes !== undefined
+    ) {
+      const { library } = await response.json();
+      const saved = await page.request.put('/api/tracking', {
+        headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
+        data: {
+          ...library.tracking,
+          ...(movie.status !== undefined && { status: movie.status }),
+          ...(movie.status === 'queued' && { queueOrder: (index + 1) * 1000 }),
+          ...(movie.rating !== undefined && { rating: movie.rating }),
+          ...(movie.favourite !== undefined && { favourite: movie.favourite }),
+          ...(movie.priority !== undefined && { priority: movie.priority }),
+          ...(movie.progress !== undefined && {
+            progress: { format: 'movie', minutes: movie.progress }
+          }),
+          ...(movie.tags !== undefined && { tags: movie.tags }),
+          ...(movie.notes !== undefined && { notes: movie.notes })
+        }
+      });
+      await expect(saved).toBeOK();
+    }
+  }
+  await page.reload();
 }
 
 export async function addManualMovie(page: Page, input: ManualMovieInput, track = true) {

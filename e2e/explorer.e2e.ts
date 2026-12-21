@@ -1,13 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import postgres from 'postgres';
-import {
-  addManualMovie,
-  closeEditor,
-  getSessionUserId,
-  signIn,
-  signUp,
-  uniqueUser
-} from './helpers';
+import { closeEditor, getSessionUserId, seedMovies, signIn, signUp, uniqueUser } from './helpers';
 
 const titles = async (page: Page) => {
   const table = page.getByRole('table');
@@ -163,8 +156,10 @@ test('arranges independent Explorers and recovers an empty stack after reload', 
   await signUp(page, uniqueUser('explorer-stack'));
   await expect(page.getByRole('button', { name: 'Add your first entry' })).toBeVisible();
   await expect(page.getByLabel('Search library')).toHaveCount(0);
-  await addManualMovie(page, { title: 'Arrival', year: 2016 });
-  await addManualMovie(page, { title: 'Dune', year: 2021 });
+  await seedMovies(page, [
+    { title: 'Arrival', year: 2016 },
+    { title: 'Dune', year: 2021 }
+  ]);
 
   const original = page.getByRole('region', { name: 'Library', exact: true });
   const originalOptions = optionsFor(original);
@@ -214,7 +209,7 @@ test('confirmed tracking changes update every Explorer without changing their se
   page
 }) => {
   await signUp(page, uniqueUser('explorer-shared'));
-  await addManualMovie(page, { title: 'Dune', year: 2021, status: 'backlog' });
+  await seedMovies(page, [{ title: 'Dune', year: 2021 }]);
 
   const backlog = page.getByRole('region', { name: 'Library', exact: true });
   await page.getByRole('button', { name: 'Add Explorer' }).click();
@@ -246,8 +241,7 @@ test.describe('Inline table editing', () => {
     page
   }) => {
     await signUp(page, uniqueUser('inline-keys'));
-    await addManualMovie(page, { title: 'Keyboard Alpha' });
-    await addManualMovie(page, { title: 'Keyboard Beta' });
+    await seedMovies(page, [{ title: 'Keyboard Alpha' }, { title: 'Keyboard Beta' }]);
 
     const library = page.getByRole('region', { name: 'Library', exact: true });
     await setLayout(library, 'Table');
@@ -288,7 +282,7 @@ test.describe('Inline table editing', () => {
 
   test('saves rating, priority, and tags inline', async ({ page }) => {
     await signUp(page, uniqueUser('inline-fields'));
-    await addManualMovie(page, { title: 'Inline fields' });
+    await seedMovies(page, [{ title: 'Inline fields' }]);
     const library = page.getByRole('region', { name: 'Library', exact: true });
     await setLayout(library, 'Table');
 
@@ -332,7 +326,7 @@ test.describe('Inline table editing', () => {
     page
   }) => {
     await signUp(page, uniqueUser('inline-progress'));
-    await addManualMovie(page, { title: 'Inline runtime', runtime: 90 });
+    await seedMovies(page, [{ title: 'Inline runtime', runtime: 90 }]);
     const library = page.getByRole('region', { name: 'Library', exact: true });
     await setLayout(library, 'Table');
     await library.getByRole('button', { name: 'Configure fields' }).click();
@@ -361,7 +355,7 @@ test.describe('Inline table editing', () => {
 
   test('propagates confirmed status changes to another Explorer and Queue', async ({ page }) => {
     await signUp(page, uniqueUser('inline-views'));
-    await addManualMovie(page, { title: 'Inline queue', status: 'backlog' });
+    await seedMovies(page, [{ title: 'Inline queue', status: 'backlog' }]);
     const backlog = page.getByRole('region', { name: 'Library', exact: true });
     await setLayout(backlog, 'Table');
     await ensureFiltersOpen(backlog);
@@ -400,7 +394,7 @@ test.describe('Inline table editing', () => {
 
   test('edits an untracked part without changing the wrong entry', async ({ page }) => {
     await signUp(page, uniqueUser('inline-part'));
-    await addManualMovie(page, { title: 'Inline part anchor' });
+    await seedMovies(page, [{ title: 'Inline part anchor' }]);
     const headers = { 'X-MML-User': (await getSessionUserId(page))! };
     const seriesId = crypto.randomUUID();
     const seriesTitle = `Inline part series ${seriesId}`;
@@ -472,7 +466,7 @@ test.describe('Inline table editing', () => {
   }) => {
     const user = uniqueUser('inline-conflict');
     await signUp(page, user);
-    await addManualMovie(page, { title: 'Inline conflict', notes: 'Original' });
+    await seedMovies(page, [{ title: 'Inline conflict', notes: 'Original' }]);
     const library = page.getByRole('region', { name: 'Library', exact: true });
     await setLayout(library, 'Table');
     await library.getByRole('button', { name: 'Configure fields' }).click();
@@ -508,7 +502,7 @@ test.describe('Inline table editing', () => {
 
   test('rejects an invalid viewing history without saving it', async ({ page }) => {
     await signUp(page, uniqueUser('inline-history'));
-    await addManualMovie(page, { title: 'Inline dates' });
+    await seedMovies(page, [{ title: 'Inline dates' }]);
     const library = page.getByRole('region', { name: 'Library', exact: true });
     await setLayout(library, 'Table');
     await library.getByRole('button', { name: 'Configure fields' }).click();
@@ -536,9 +530,11 @@ test.describe('Media Explorer persistence and presets', () => {
   }) => {
     const user = uniqueUser('explorer-preset');
     await signUp(page, user);
-    await addManualMovie(page, { title: 'Arrival', year: 2016, tags: ['sci-fi'] });
-    await addManualMovie(page, { title: 'Dune', year: 2021, tags: ['sci-fi'] });
-    await addManualMovie(page, { title: 'Moonlight', year: 2016, tags: ['drama'] });
+    await seedMovies(page, [
+      { title: 'Arrival', year: 2016, tags: ['sci-fi'] },
+      { title: 'Dune', year: 2021, tags: ['sci-fi'] },
+      { title: 'Moonlight', year: 2016, tags: ['drama'] }
+    ]);
 
     const library = page.getByRole('region', { name: 'Library', exact: true });
     await library.getByRole('button', { name: 'Filters' }).click();
@@ -633,8 +629,7 @@ test.describe('Media Explorer persistence and presets', () => {
 
   test('confirms overwrites and keeps already applied views independent', async ({ page }) => {
     await signUp(page, uniqueUser('preset-overwrite'));
-    await addManualMovie(page, { title: 'Arrival' });
-    await addManualMovie(page, { title: 'Dune' });
+    await seedMovies(page, [{ title: 'Arrival' }, { title: 'Dune' }]);
     const library = page.getByRole('region', { name: 'Library', exact: true });
     const search = library.getByLabel('Search library');
     await search.fill('Arrival');
@@ -717,8 +712,7 @@ test.describe('Media Explorer persistence and presets', () => {
   }) => {
     const user = uniqueUser('preset-default');
     await signUp(page, user);
-    await addManualMovie(page, { title: 'Tracked film' });
-    await addManualMovie(page, { title: 'Catalog film' }, false);
+    await seedMovies(page, [{ title: 'Tracked film' }, { title: 'Catalog film', track: false }]);
     const library = page.getByRole('region', { name: 'Library', exact: true });
     let dialog = await presets(library, page);
     for (const title of ['Tracked', 'All', 'Untracked']) {
@@ -794,14 +788,11 @@ test.describe('Media Explorer persistence and presets', () => {
     const tracked = `${prefix} A`;
     const untracked = `${prefix} B`;
     const similar = `${prefix} C`;
-    await addManualMovie(page, {
-      title: tracked,
-      status: 'backlog',
-      priority: 'urgent',
-      rating: 8
-    });
-    await addManualMovie(page, { title: similar, status: 'completed', priority: 'low' });
-    await addManualMovie(page, { title: untracked }, false);
+    await seedMovies(page, [
+      { title: tracked, status: 'backlog', priority: 'urgent', rating: 8 },
+      { title: similar, status: 'completed', priority: 'low' },
+      { title: untracked, track: false }
+    ]);
     const library = page.getByRole('region', { name: 'Library', exact: true });
     await library.getByRole('button', { name: 'Filters' }).click();
     await library.getByLabel('Filter by tracked').selectOption('');
@@ -856,9 +847,11 @@ test.describe('Media Explorer persistence and presets', () => {
     const prefix = `Lifecycle ${crypto.randomUUID().slice(0, 8)}`;
     const sourceTitle = `${prefix} source`;
     const survivorTitle = `${prefix} survivor`;
-    await addManualMovie(page, { title: `${prefix} anchor` });
-    await addManualMovie(page, { title: sourceTitle }, false);
-    await addManualMovie(page, { title: survivorTitle }, false);
+    await seedMovies(page, [
+      { title: `${prefix} anchor` },
+      { title: sourceTitle, track: false },
+      { title: survivorTitle, track: false }
+    ]);
     const userId = (await getSessionUserId(page))!;
     const catalogResponse = await page.request.get('/api/catalog', {
       headers: { 'X-MML-User': userId }
@@ -945,8 +938,10 @@ test.describe('Media Explorer persistence and presets', () => {
   }) => {
     const user = uniqueUser('explorer-resilience');
     await signUp(page, user);
-    await addManualMovie(page, { title: 'Arrival', year: 2016 });
-    await addManualMovie(page, { title: 'Dune', year: 2021 });
+    await seedMovies(page, [
+      { title: 'Arrival', year: 2016 },
+      { title: 'Dune', year: 2021 }
+    ]);
 
     const otherContext = await browser.newContext();
     try {
@@ -981,7 +976,7 @@ test.describe('Media Explorer persistence and presets', () => {
       await expect(searchInput).toHaveValue('Dune');
 
       // 2. Focus refresh while local failed draft is active: refreshes media without erasing draft!
-      await addManualMovie(other, { title: 'Dune: Part Two', year: 2024 });
+      await seedMovies(other, [{ title: 'Dune: Part Two', year: 2024 }]);
       const focusRefresh = page.waitForResponse(
         (res) => res.url().endsWith('/api/explorers/layout') && res.request().method() === 'GET'
       );
@@ -1075,7 +1070,7 @@ test.describe('Media Explorer persistence and presets', () => {
     const alice = uniqueUser('explorer-alice');
     const bob = uniqueUser('explorer-bob');
     await signUp(alicePage, alice);
-    await addManualMovie(alicePage, { title: 'Alice Film', year: 2024 });
+    await seedMovies(alicePage, [{ title: 'Alice Film', year: 2024 }]);
 
     const alicePut = alicePage.waitForResponse(
       (res) => res.url().endsWith('/api/explorers') && res.request().method() === 'PUT'
@@ -1097,7 +1092,7 @@ test.describe('Media Explorer persistence and presets', () => {
     try {
       const bobPage = await bobContext.newPage();
       await signUp(bobPage, bob);
-      await addManualMovie(bobPage, { title: 'Bob Film', year: 2025 });
+      await seedMovies(bobPage, [{ title: 'Bob Film', year: 2025 }]);
 
       await expect(bobPage.getByLabel('Search library')).toHaveValue('');
       const bobDialog = await presets(bobPage, bobPage);

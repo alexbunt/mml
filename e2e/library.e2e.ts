@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
-import { addManualMovie, closeEditor, getSessionUserId, signUp, uniqueUser } from './helpers';
+import { closeEditor, getSessionUserId, seedMovies, signUp, uniqueUser } from './helpers';
 
 test.describe('Library CRUD, tracking, queue, filtering & export', () => {
   test('tracks a movie from Backlog to Watching, Watched, History, and Rewatch', async ({
@@ -9,7 +9,7 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     const user = uniqueUser('lib-tracking');
     await signUp(page, user);
 
-    await addManualMovie(page, { title: 'Inception', year: 2010, runtime: 148 });
+    await seedMovies(page, [{ title: 'Inception', year: 2010, runtime: 148 }]);
 
     const libraryCard = page.locator('section.cards button.card', { hasText: 'Inception' });
     await expect(libraryCard).toBeVisible();
@@ -93,31 +93,33 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await signUp(page, user);
 
     // Add 3 movies with distinct Recent, Title, Rating, and Priority orders.
-    await addManualMovie(page, {
-      title: 'Middle Ground',
-      year: 2022,
-      status: 'in-progress',
-      priority: 'urgent',
-      rating: 8,
-      tags: ['sci-fi', 'drama']
-    });
-    await addManualMovie(page, {
-      title: 'Zeta Horizon',
-      year: 2021,
-      status: 'backlog',
-      priority: 'low',
-      rating: 9,
-      tags: ['sci-fi', 'space']
-    });
-    await addManualMovie(page, {
-      title: 'Alpha Drift',
-      year: 2019,
-      status: 'completed',
-      priority: 'high',
-      rating: 7,
-      favourite: true,
-      tags: ['action']
-    });
+    await seedMovies(page, [
+      {
+        title: 'Middle Ground',
+        year: 2022,
+        status: 'in-progress',
+        priority: 'urgent',
+        rating: 8,
+        tags: ['sci-fi', 'drama']
+      },
+      {
+        title: 'Zeta Horizon',
+        year: 2021,
+        status: 'backlog',
+        priority: 'low',
+        rating: 9,
+        tags: ['sci-fi', 'space']
+      },
+      {
+        title: 'Alpha Drift',
+        year: 2019,
+        status: 'completed',
+        priority: 'high',
+        rating: 7,
+        favourite: true,
+        tags: ['action']
+      }
+    ]);
 
     const cardTitles = () => page.locator('section.cards button.card h3').allTextContents();
     await expect(page.getByText('3 movies')).toBeVisible();
@@ -205,9 +207,11 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     const user = uniqueUser('lib-queue');
     await signUp(page, user);
 
-    await addManualMovie(page, { title: 'Queue First', status: 'queued' });
-    await addManualMovie(page, { title: 'Queue Second', status: 'queued' });
-    await addManualMovie(page, { title: 'Queue Third', status: 'queued' });
+    await seedMovies(page, [
+      { title: 'Queue First', status: 'queued' },
+      { title: 'Queue Second', status: 'queued' },
+      { title: 'Queue Third', status: 'queued' }
+    ]);
 
     const nav = page.getByRole('navigation', { name: 'Library views' });
     await nav.getByRole('button', { name: 'Queue' }).click();
@@ -234,8 +238,10 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     const user = uniqueUser('lib-export');
     await signUp(page, user);
 
-    await addManualMovie(page, { title: 'Export One', year: 2020, rating: 8 });
-    await addManualMovie(page, { title: 'Export Two', year: 2024, favourite: true });
+    await seedMovies(page, [
+      { title: 'Export One', year: 2020, rating: 8 },
+      { title: 'Export Two', year: 2024, favourite: true }
+    ]);
 
     await page.getByRole('button', { name: 'Account menu' }).click();
     await page.getByRole('menuitem', { name: 'Account settings' }).click();
@@ -266,11 +272,13 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     const user = uniqueUser('lib-delete');
     await signUp(page, user);
 
-    await addManualMovie(page, { title: 'Disposable Film', year: 2018, status: 'completed' });
+    await seedMovies(page, [{ title: 'Disposable Film', year: 2018 }]);
 
     await page.locator('section.cards button.card', { hasText: 'Disposable Film' }).click();
     const editDialog = page.getByRole('dialog', { name: 'Edit movie' });
     await expect(editDialog).toBeVisible();
+    await editDialog.getByLabel('Status').selectOption('completed');
+    await expect(editDialog.getByText('Changes saved')).toBeVisible();
 
     await editDialog.getByRole('button', { name: 'Remove movie' }).click();
     await expect(
