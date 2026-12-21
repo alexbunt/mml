@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { addManualMovie, signIn, signUp, uniqueUser } from './helpers';
+import { seedMovies, signIn, signUp, uniqueUser } from './helpers';
 
 const card = (page: Page, title: string) =>
   page.locator('section.cards button.card', { hasText: title });
@@ -19,7 +19,7 @@ test.describe('Server-confirmed library', () => {
     const alice = uniqueUser('confirmed-alice');
     await signUp(page, alice);
     const title = `Private tracking ${crypto.randomUUID()}`;
-    await addManualMovie(page, { title, year: 2024, notes: 'Alice private note', favourite: true });
+    await seedMovies(page, [{ title, year: 2024, notes: 'Alice private note', favourite: true }]);
 
     const fresh = await browser.newContext();
     const aliceDevice = await fresh.newPage();
@@ -59,7 +59,7 @@ test.describe('Server-confirmed library', () => {
     const user = uniqueUser('lost-response');
     await signUp(page, user);
     const title = `Retry ${crypto.randomUUID()}`;
-    await addManualMovie(page, { title });
+    await seedMovies(page, [{ title }]);
     const editor = await editMovie(page, title);
     const gate = Promise.withResolvers<void>();
     const received = Promise.withResolvers<void>();
@@ -102,7 +102,8 @@ test.describe('Server-confirmed library', () => {
   }) => {
     await signUp(page, uniqueUser('read-retry'));
     const title = `Last confirmed ${crypto.randomUUID()}`;
-    await addManualMovie(page, { title });
+    await seedMovies(page, [{ title }]);
+    await expect(card(page, title)).toBeVisible();
     await page.route('**/api/tracking', (route) =>
       route.request().method() === 'GET' ? route.abort('failed') : route.continue()
     );
@@ -123,7 +124,7 @@ test.describe('Server-confirmed library', () => {
     const user = uniqueUser('focus-draft');
     await signUp(page, user);
     const title = `Focus ${crypto.randomUUID()}`;
-    await addManualMovie(page, { title });
+    await seedMovies(page, [{ title }]);
     const fresh = await browser.newContext();
     const other = await fresh.newPage();
     await signIn(other, user);
@@ -161,9 +162,10 @@ test.describe('Server-confirmed library', () => {
     const first = `Queue first ${id}`;
     const second = `Queue second ${id}`;
     const third = `Queue third ${id}`;
-    for (const title of [first, second, third]) {
-      await addManualMovie(page, { title, status: 'queued' });
-    }
+    await seedMovies(
+      page,
+      [first, second, third].map((title) => ({ title, status: 'queued' }))
+    );
 
     const queue = (device: Page) => device.locator('main .row button > strong').allTextContents();
     const openQueue = (device: Page) =>
@@ -205,7 +207,7 @@ test.describe('Server-confirmed library', () => {
     const user = uniqueUser('tracking-conflict');
     await signUp(page, user);
     const title = `Conflict ${crypto.randomUUID()}`;
-    await addManualMovie(page, { title });
+    await seedMovies(page, [{ title }]);
     const fresh = await browser.newContext();
     const other = await fresh.newPage();
     await signIn(other, user);

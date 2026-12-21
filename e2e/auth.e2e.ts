@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { addManualMovie, getSessionUserId, signIn, signUp, uniqueUser } from './helpers';
+import { getSessionUserId, seedMovies, signIn, signUp, uniqueUser } from './helpers';
 
 test.describe('Auth & session lifecycle', () => {
   test('sign up persists across reload and sign out ends the session', async ({ page }) => {
@@ -70,6 +70,11 @@ test.describe('Auth & session lifecycle', () => {
     await accountDialog.getByRole('button', { name: 'Sign out' }).click();
     await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
     expect(await getSessionUserId(page)).toBeNull();
+
+    await email.fill(user.email);
+    await page.getByLabel('Password').fill(user.password);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'My library' })).toBeVisible();
   });
 
   test('requires a server session and allows retry after a connection failure', async ({
@@ -93,7 +98,7 @@ test.describe('Auth & session lifecycle', () => {
     const title = `Alice's film ${crypto.randomUUID()}`;
     await signUp(page, alice);
     const aliceId = (await getSessionUserId(page))!;
-    await addManualMovie(page, { title, notes: 'Alice private notes' });
+    await seedMovies(page, [{ title, notes: 'Alice private notes' }]);
 
     const headers = { origin: new URL(page.url()).origin };
     expect((await context.request.post('/api/auth/sign-out', { headers, data: {} })).ok()).toBe(

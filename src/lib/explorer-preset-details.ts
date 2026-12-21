@@ -72,7 +72,8 @@ export function displayPresetSettings(
       label: 'Card settings',
       value: `${config.cardSettings.layout}, ${config.cardSettings.width}px wide (2:3), ${config.cardSettings.spacing}px spacing, ${config.cardSettings.shelfRows} shelf ${config.cardSettings.shelfRows === 1 ? 'row' : 'rows'}, ${config.cardSettings.radius}px radius, ${config.cardSettings.fit}, artwork ${config.cardSettings.artwork ? 'shown' : 'hidden'}`
     },
-    { key: 'tableSettings', label: 'Table settings', value: 'Default' }
+    { key: 'tableSettings', label: 'Table settings', value: 'Default' },
+    { key: 'statusBar', label: 'Status bar', value: config.statusBar ? 'Shown' : 'Hidden' }
   ];
 }
 

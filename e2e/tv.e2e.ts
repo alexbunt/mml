@@ -39,7 +39,7 @@ async function tracking(page: Page, userId: string): Promise<LibraryEntry[]> {
   return response.json();
 }
 
-async function importSeries(page: Page, id: number, track = false) {
+async function importSeries(page: Page, id: number) {
   const title = titleFor(id);
   await page.getByRole('button', { name: 'Add', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Add media' });
@@ -51,8 +51,20 @@ async function importSeries(page: Page, id: number, track = false) {
     dialog.getByRole('button', { name: new RegExp(`${title} Movie.*Movie`) })
   ).toBeVisible();
   await dialog.getByRole('button', { name: new RegExp(`${title} Series.*TV`) }).click();
-  await dialog.getByRole('button', { name: track ? 'Add to library' : 'Add to catalog' }).click();
+  await dialog.getByRole('button', { name: 'Add to catalog' }).click();
   await expect(dialog).toBeHidden();
+}
+
+async function seedSeries(page: Page, id: number) {
+  const response = await page.request.post('/api/catalog/tv', {
+    headers: {
+      'X-MML-User': (await getSessionUserId(page))!,
+      'Idempotency-Key': crypto.randomUUID()
+    },
+    data: { tmdbId: id, track: true }
+  });
+  await expect(response).toBeOK();
+  await page.reload();
 }
 
 async function openSeasons(page: Page, title: string) {
@@ -244,7 +256,7 @@ test('refreshes changed provider metadata without changing episode tracking', as
   const title = titleFor(id);
   await signUp(page, uniqueUser('tv-refresh'));
   const userId = (await getSessionUserId(page))!;
-  await importSeries(page, id, true);
+  await seedSeries(page, id);
   const editor = await openSeasons(page, `${title} Series`);
   await editor.getByRole('button', { name: /^Season 1/ }).click();
   await editor.getByRole('checkbox', { name: 'Mark First 3 watched' }).click();
@@ -294,7 +306,7 @@ test('ended series requires explicit completion after all episodes are watched',
   const title = titleFor(id);
   await signUp(page, uniqueUser('tv-ended'));
   const userId = (await getSessionUserId(page))!;
-  await importSeries(page, id, true);
+  await seedSeries(page, id);
   const entries = await catalog(page, userId);
   const series = entries.find((entry) => entry.title === `${title} Series`)!;
   const seasons = entries.filter(

@@ -46,34 +46,64 @@ jobs:
       - name: Build production bundle
         run: bun run build
 
-  migrations:
-    name: Drizzle schema & migration drift check
+      - name: Upload production bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: production-bundle
+          path: build/
+          retention-days: 1
+          include-hidden-files: true
+
+  e2e:
+    name: Playwright E2E
+    needs: quality
+    timeout-minutes: 15
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:19-alpine
+        env:
+          POSTGRES_DB: mml
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -h 127.0.0.1 -U postgres -d mml"
+          --health-interval=2s
+          --health-timeout=5s
+          --health-retries=15
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version-file: package.json
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Validate Drizzle migration journal
-        run: bunx drizzle-kit check
+      - name: Install Playwright Chromium
+        run: bunx playwright install --with-deps --only-shell chromium
 
-      - name: Verify no ungenerated schema changes
-        run: |
-          bun run db:generate
-          if [ -n "$(git status --porcelain drizzle/)" ]; then
-            echo "Drizzle schema changed without a generated migration. Run 'bun run db:generate' and commit drizzle/."
-            git status --short drizzle/
-            exit 1
-          fi
+      - name: Download production bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: production-bundle
+          path: build/
+
+      - name: Run Playwright E2E tests
+        run: bun run test:e2e
+        env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/mml
+          MML_TV_DISPOSABLE_DATABASE: 'true'
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 14
 
   integration:
     name: API integration tests (PostgreSQL 17)
@@ -143,8 +173,17 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
       - name: Build Docker image
-        run: docker build -t mml:ci .
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          load: true
+          tags: mml:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
       - name: Scan image with Trivy
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0

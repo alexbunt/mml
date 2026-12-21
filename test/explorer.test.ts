@@ -33,6 +33,15 @@ import {
   filterPresetSettings,
   presetSettings
 } from '../src/lib/explorer-preset-details';
+import {
+  buildFilterChips,
+  buildSelectionChip,
+  buildSortChips,
+  flipSortDirection,
+  removeFilterChip,
+  removeSortRule,
+  reorderSorts
+} from '../src/lib/explorer-status';
 import { trackEntry } from '../src/lib/tracking';
 
 function fields(id: number, title: string) {
@@ -261,10 +270,15 @@ test('explorer config and mutation schemas strictly validate versioned payloads'
     { ...defaultExplorerDisplayConfig(), extra: true },
     { ...defaultExplorerDisplayConfig(), layout: 'grid' },
     { ...defaultExplorerDisplayConfig(), cardSettings: { density: 'compact' } },
-    { ...defaultExplorerDisplayConfig(), tableSettings: { columns: ['title'] } }
+    { ...defaultExplorerDisplayConfig(), tableSettings: { columns: ['title'] } },
+    { ...defaultExplorerDisplayConfig(), statusBar: 'yes' }
   ]) {
     expect(explorerDisplayConfigSchema.safeParse(badDisplay).success).toBe(false);
   }
+  expect(
+    explorerDisplayConfigSchema.parse({ ...defaultExplorerDisplayConfig(), statusBar: false })
+      .statusBar
+  ).toBe(false);
 
   const id = crypto.randomUUID();
   expect(
@@ -1006,7 +1020,8 @@ test('preset detail formatters summarize filter and display preset configs', () 
       label: 'Card settings',
       value: 'grid, 165px wide (2:3), 20px spacing, 1 shelf row, 10px radius, cover, artwork shown'
     },
-    { key: 'tableSettings', label: 'Table settings', value: 'Default' }
+    { key: 'tableSettings', label: 'Table settings', value: 'Default' },
+    { key: 'statusBar', label: 'Status bar', value: 'Shown' }
   ]);
   expect(presetSettings('display', defaultExplorerDisplayConfig('cards'), context)).toEqual(
     cardsRows
@@ -1020,11 +1035,15 @@ test('preset detail formatters summarize filter and display preset configs', () 
       label: 'Card settings',
       value: 'grid, 165px wide (2:3), 20px spacing, 1 shelf row, 10px radius, cover, artwork shown'
     },
-    { key: 'tableSettings', label: 'Table settings', value: 'Default' }
+    { key: 'tableSettings', label: 'Table settings', value: 'Default' },
+    { key: 'statusBar', label: 'Status bar', value: 'Shown' }
   ]);
   expect(presetSettings('display', defaultExplorerDisplayConfig('table'), context)).toEqual(
     tableRows
   );
+  expect(
+    displayPresetSettings({ ...defaultExplorerDisplayConfig('table'), statusBar: false })[3]
+  ).toEqual({ key: 'statusBar', label: 'Status bar', value: 'Hidden' });
 
   expect(
     displayPresetSettings({
@@ -1124,4 +1143,165 @@ test('All and Untracked exclude structural parts by default and partition top-le
     }
   });
   expect(exactEp.matches.map((m) => m.entry.id)).toEqual([first.id, untrackedEp.id]);
+});
+
+test('explorer status helpers format selection, filter, and sort chips and mutate cleanly', () => {
+  const trackedMovie = trackEntry(movie, 1);
+  trackedMovie.tracking.tags = ['sci-fi'];
+  const aliasId = fields(30, 'Alias').id;
+  const missingId = fields(31, 'Missing').id;
+  const context = prepareExplorer({
+    catalog: [movie, show],
+    items: [trackedMovie],
+    aliases: new Map([[aliasId, movie.id]])
+  });
+
+  expect(buildSelectionChip(null, context)).toBeNull();
+  expect(buildSelectionChip([], context)).toEqual({
+    label: 'Selection: none',
+    title: 'Catalog selection: none',
+    hasUnavailable: false
+  });
+  expect(buildSelectionChip([aliasId], context)).toEqual({
+    label: 'Selection: 1 entry',
+    title: 'Catalog selection: Standalone',
+    hasUnavailable: false
+  });
+  expect(buildSelectionChip([aliasId, show.id, missingId], context)).toEqual({
+    label: 'Selection: 2 (+1 unavailable)',
+    title: 'Catalog selection: Standalone, Contextual Show, 1 unavailable selection',
+    hasUnavailable: true
+  });
+
+  const filter: ExplorerQueryConfig['filter'] = {
+    kind: 'group',
+    op: 'all',
+    children: [
+      { kind: 'predicate', fieldId: 'tracked', operator: 'eq', value: true },
+      { kind: 'predicate', fieldId: 'status', operator: 'neq', value: 'dropped' },
+      { kind: 'predicate', fieldId: 'tag', operator: 'contains', value: 'sci-fi' },
+      { kind: 'predicate', fieldId: 'rating', operator: 'gte', value: 8 },
+      {
+        kind: 'group',
+        op: 'any',
+        children: [
+          { kind: 'predicate', fieldId: 'format', operator: 'eq', value: 'tv' },
+          { kind: 'predicate', fieldId: 'title', operator: 'not_contains', value: 'pilot' }
+        ]
+      },
+      { kind: 'predicate', fieldId: 'unknown.field', operator: 'eq', value: 'x' }
+    ]
+  };
+  const filterChips = buildFilterChips(filter, context.fields);
+  expect(filterChips.map((chip) => ({ label: chip.label, invalid: chip.invalid }))).toEqual([
+    { label: 'Tracked: Yes', invalid: false },
+    { label: 'Status ≠ Dropped', invalid: false },
+    { label: 'Tag: sci-fi', invalid: false },
+    { label: 'Rating ≥ 8', invalid: false },
+    { label: 'Any (2 rules)', invalid: false },
+    { label: 'unknown.field eq x', invalid: true }
+  ]);
+  expect(filterChips[4].title).toBe('Any: Format is TV OR Title does not contain pilot');
+
+  expect(buildFilterChips({ kind: 'group', op: 'all', children: [] }, context.fields)).toEqual([]);
+  expect(buildFilterChips({ kind: 'group', op: 'none', children: [] }, context.fields)).toEqual([]);
+  expect(buildFilterChips({ kind: 'group', op: 'any', children: [] }, context.fields)).toEqual([
+    { key: 'root', index: null, label: 'Any (empty)', title: 'Any (empty)', invalid: false }
+  ]);
+
+  const removedChild = removeFilterChip(filter, 2);
+  expect(removedChild.children).toHaveLength(5);
+  expect(removeFilterChip({ kind: 'group', op: 'any', children: [] }, null)).toEqual({
+    kind: 'group',
+    op: 'all',
+    children: []
+  });
+
+  const sorts: ExplorerQueryConfig['sorts'] = [
+    { fieldId: 'recent', direction: 'desc', missing: 'last' },
+    { fieldId: 'title', direction: 'asc', missing: 'first' },
+    { fieldId: 'missing.field', direction: 'asc', missing: 'last' }
+  ];
+  expect(buildSortChips(sorts, context.fields)).toEqual([
+    {
+      index: 0,
+      fieldId: 'recent',
+      label: 'Recent',
+      direction: 'desc',
+      missing: 'last',
+      title: 'Sort by Recent (descending, missing last)',
+      invalid: false
+    },
+    {
+      index: 1,
+      fieldId: 'title',
+      label: 'Title',
+      direction: 'asc',
+      missing: 'first',
+      title: 'Sort by Title (ascending, missing first)',
+      invalid: false
+    },
+    {
+      index: 2,
+      fieldId: 'missing.field',
+      label: 'missing.field',
+      direction: 'asc',
+      missing: 'last',
+      title: 'Unknown or unsortable field: missing.field',
+      invalid: true
+    }
+  ]);
+
+  expect(flipSortDirection(sorts, 0)[0].direction).toBe('asc');
+  expect(flipSortDirection(sorts, 1)[1].direction).toBe('desc');
+  expect(removeSortRule(sorts, 1).map((rule) => rule.fieldId)).toEqual(['recent', 'missing.field']);
+  expect(reorderSorts(sorts, 0, 2).map((rule) => rule.fieldId)).toEqual([
+    'title',
+    'missing.field',
+    'recent'
+  ]);
+  expect(reorderSorts(sorts, 2, 0).map((rule) => rule.fieldId)).toEqual([
+    'missing.field',
+    'recent',
+    'title'
+  ]);
+
+  // Preset baseline diffing hides unchanged selection, filter rules, and sorts.
+  const trackedPreset = defaultExplorerQueryConfig(true);
+  expect(buildSelectionChip(null, context, trackedPreset.selectedIds)).toBeNull();
+  expect(buildSelectionChip([movie.id], context, [movie.id])).toBeNull();
+  expect(buildSelectionChip([movie.id], context, [show.id])?.label).toBe('Selection: 1 entry');
+  expect(buildFilterChips(trackedPreset.filter, context.fields, trackedPreset.filter)).toEqual([]);
+  expect(buildFilterChips(trackedPreset.filter, context.fields, null)).toEqual([]);
+  expect(
+    buildFilterChips(
+      {
+        kind: 'group',
+        op: 'all',
+        children: [
+          ...trackedPreset.filter.children,
+          { kind: 'predicate', fieldId: 'tag', operator: 'contains', value: 'sci-fi' }
+        ]
+      },
+      context.fields,
+      trackedPreset.filter
+    )
+  ).toEqual([
+    {
+      key: 'child-1',
+      index: 1,
+      label: 'Tag: sci-fi',
+      title: 'Tag contains sci-fi',
+      invalid: false
+    }
+  ]);
+  expect(buildSortChips(trackedPreset.sorts, context.fields, trackedPreset.sorts)).toEqual([]);
+  expect(buildSortChips(trackedPreset.sorts, context.fields, null)).toEqual([]);
+  expect(
+    buildSortChips(
+      [{ fieldId: 'recent', direction: 'asc', missing: 'last' }],
+      context.fields,
+      trackedPreset.sorts
+    ).map((chip) => `${chip.label}:${chip.direction}`)
+  ).toEqual(['Recent:asc']);
 });

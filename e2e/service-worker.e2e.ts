@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { CatalogEntry } from '../src/lib/catalog';
 import type { LibraryEntry } from '../src/lib/tracking';
-import { addManualMovie, getSessionUserId, signUp, uniqueUser } from './helpers';
+import { addManualMovie, getSessionUserId, seedMovies, signUp, uniqueUser } from './helpers';
 
 async function importedSeason(page: Page) {
   const headers = { 'X-MML-User': (await getSessionUserId(page))! };
@@ -84,7 +84,7 @@ test('a fresh load cannot present cached library data when the instance is unrea
 }) => {
   await signUp(page, uniqueUser('unreachable-instance'));
   const title = `Online only ${crypto.randomUUID()}`;
-  await addManualMovie(page, { title });
+  await seedMovies(page, [{ title }]);
   await expect(page.locator('section.cards button.card', { hasText: title })).toBeVisible();
 
   await context.setOffline(true);
@@ -150,7 +150,7 @@ test('an incomplete season rejects a watch during a TMDB outage without partial 
 test('manual entries and existing catalog remain usable during a TMDB outage', async ({ page }) => {
   await signUp(page, uniqueUser('provider-outage'));
   const existing = `Existing ${crypto.randomUUID()}`;
-  await addManualMovie(page, { title: existing });
+  await seedMovies(page, [{ title: existing }]);
   await page.route('**/api/search**', (route) =>
     route.fulfill({ status: 503, body: 'Unavailable' })
   );

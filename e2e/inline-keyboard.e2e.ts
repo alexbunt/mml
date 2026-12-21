@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { addManualMovie, signUp, uniqueUser } from './helpers';
+import { seedMovies, signUp, uniqueUser } from './helpers';
 
 test.beforeEach(async ({ page }) => {
   await signUp(page, uniqueUser('inline-keyboard-edge'));
@@ -7,7 +7,7 @@ test.beforeEach(async ({ page }) => {
 
 test('inline controls stay inside their table cells', async ({ page }) => {
   await page.setViewportSize({ width: 1007, height: 700 });
-  await addManualMovie(page, { title: 'Cell bounds' });
+  await seedMovies(page, [{ title: 'Cell bounds' }]);
   const library = page.getByRole('region', { name: 'Library', exact: true });
   await library.getByRole('button', { name: 'Display', exact: true }).click();
   await library
@@ -62,7 +62,7 @@ test('inline controls stay inside their table cells', async ({ page }) => {
 test('Tab and Shift+Tab leave editors at cell boundaries, but invalid values stay open', async ({
   page
 }) => {
-  await addManualMovie(page, { title: 'Boundary movie', runtime: 90 });
+  await seedMovies(page, [{ title: 'Boundary movie', runtime: 90 }]);
   const library = page.getByRole('region', { name: 'Library', exact: true });
   await library.getByRole('button', { name: 'Display', exact: true }).click();
   await library
@@ -116,7 +116,7 @@ test('Tab and Shift+Tab leave editors at cell boundaries, but invalid values sta
 });
 
 test('arrow keys edit text and multiline Notes require Ctrl+Enter to save', async ({ page }) => {
-  await addManualMovie(page, { title: 'Keyboard notes', notes: 'Original' });
+  await seedMovies(page, [{ title: 'Keyboard notes', notes: 'Original' }]);
   const library = page.getByRole('region', { name: 'Library', exact: true });
   await library.getByRole('button', { name: 'Display', exact: true }).click();
   await library
@@ -153,9 +153,11 @@ test('arrow keys edit text and multiline Notes require Ctrl+Enter to save', asyn
 test('focus follows the edited cell when a row moves and its nearest neighbour when removed', async ({
   page
 }) => {
-  await addManualMovie(page, { title: 'Focus Alpha', status: 'backlog' });
-  await addManualMovie(page, { title: 'Focus Beta', status: 'backlog' });
-  await addManualMovie(page, { title: 'Focus Gamma', status: 'backlog' });
+  await seedMovies(page, [
+    { title: 'Focus Alpha' },
+    { title: 'Focus Beta' },
+    { title: 'Focus Gamma' }
+  ]);
   const library = page.getByRole('region', { name: 'Library', exact: true });
   await library.getByRole('button', { name: 'Display', exact: true }).click();
   await library

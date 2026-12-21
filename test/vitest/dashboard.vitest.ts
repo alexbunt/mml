@@ -2407,7 +2407,7 @@ describe('Dashboard.svelte', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
     const displayPanel = screen.getByRole('region', { name: 'Display settings' });
-    expect(displayPanel.querySelectorAll('[data-slot="separator"]').length).toBe(4);
+    expect(displayPanel.querySelectorAll('[data-slot="separator"]').length).toBe(5);
 
     await setLayout('Table');
     const tagsButton = screen.getByRole('button', { name: 'Edit Tag for Chip Movie' });
@@ -2436,6 +2436,203 @@ describe('Dashboard.svelte', () => {
     expect(screen.getByRole('button', { name: 'Remove tag classic' })).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'Remove tag noir' }));
     expect(screen.queryByRole('button', { name: 'Remove tag noir' })).toBeNull();
+  });
+
+  it('shows interactive status bar in card and table views, supports sort drag-reorder, and toggles in Display', async () => {
+    const items = [
+      makeLibraryEntry(
+        { title: 'Arrival', year: 2016 },
+        {
+          status: 'completed',
+          priority: 'high',
+          rating: 9,
+          tags: ['sci-fi'],
+          updatedAt: '2026-01-01T00:00:00.000Z'
+        }
+      ),
+      makeLibraryEntry(
+        { title: 'Dune', year: 2021 },
+        {
+          status: 'completed',
+          priority: 'high',
+          rating: 8,
+          tags: ['sci-fi'],
+          updatedAt: '2026-02-01T00:00:00.000Z'
+        }
+      ),
+      makeLibraryEntry(
+        { title: 'Zodiac', year: 2007 },
+        {
+          status: 'backlog',
+          priority: 'low',
+          rating: 9,
+          tags: ['thriller'],
+          updatedAt: '2026-03-01T00:00:00.000Z'
+        }
+      )
+    ];
+
+    const savedDisplays: Array<Record<string, unknown>> = [];
+    const { container } = renderDashboard(items, undefined, undefined, (path, init) => {
+      if (path === '/api/explorers' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as {
+          working: { display: Record<string, unknown> };
+        };
+        savedDisplays.push(body.working.display);
+      }
+      return undefined;
+    });
+
+    await screen.findByText('3 movies');
+
+    // Card view shows inline status bar above cards, with no chips while matching the applied preset.
+    const cardsBar = screen.getByRole('region', { name: 'Explorer status' });
+    expect(cardsBar.getAttribute('data-status-bar')).toBe('cards');
+    const resultsRegion = screen.getByRole('region', { name: 'Results' });
+    expect(
+      Boolean(cardsBar.compareDocumentPosition(resultsRegion) & Node.DOCUMENT_POSITION_FOLLOWING)
+    ).toBe(true);
+    expect(within(cardsBar).getByText('3 movies')).toBeTruthy();
+    await vi.waitFor(() =>
+      expect(within(cardsBar).queryByRole('list', { name: 'Active filters' })).toBeNull()
+    );
+    expect(within(cardsBar).queryByRole('list', { name: 'Active sorts' })).toBeNull();
+    expect(within(cardsBar).queryByRole('button', { name: 'Tracked: Yes' })).toBeNull();
+    expect(getCardTitles(container)).toEqual(['Zodiac', 'Dune', 'Arrival']);
+
+    // Modifying filters shows only the rules that differ from the applied preset, aligned on the right.
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    await vi.waitFor(() =>
+      expect((screen.getByLabelText('Filter preset') as HTMLSelectElement).disabled).toBe(false)
+    );
+    await fireEvent.change(screen.getByLabelText('Filter by tag'), { target: { value: 'sci-fi' } });
+    expect(within(cardsBar).getByText('2 movies')).toBeTruthy();
+    expect(within(cardsBar).getByRole('button', { name: 'Tag: sci-fi' })).toBeTruthy();
+    expect(within(cardsBar).queryByRole('button', { name: 'Tracked: Yes' })).toBeNull();
+    const chipsContainer = cardsBar.querySelector('[data-status-chips]');
+    expect(chipsContainer?.className).toContain('ml-auto');
+    expect(chipsContainer?.className).toContain('justify-end');
+
+    // Close Filters panel, then click the filter chip to reopen it.
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    expect(screen.getByRole('button', { name: 'Filters' }).getAttribute('aria-expanded')).toBe(
+      'false'
+    );
+    await fireEvent.click(within(cardsBar).getByRole('button', { name: 'Tag: sci-fi' }));
+    expect(screen.getByRole('button', { name: 'Filters' }).getAttribute('aria-expanded')).toBe(
+      'true'
+    );
+
+    // Change first sort to Priority (asc) and add Title (asc) as second sort — both appear since sorts differ from preset.
+    await fireEvent.change(screen.getByLabelText('Sort field'), { target: { value: 'priority' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Add sort' }));
+    const sortFields = screen.getAllByLabelText('Sort field');
+    await fireEvent.change(sortFields[1], { target: { value: 'title' } });
+
+    // Both filter and sort chip lists live inside the right-aligned chips container.
+    expect(
+      chipsContainer?.contains(within(cardsBar).getByRole('list', { name: 'Active filters' }))
+    ).toBe(true);
+    expect(
+      chipsContainer?.contains(within(cardsBar).getByRole('list', { name: 'Active sorts' }))
+    ).toBe(true);
+
+    // Remove tag filter via chip × so all 3 movies are visible (Zodiac has low priority, Arrival/Dune have high).
+    await fireEvent.click(
+      within(cardsBar).getByRole('button', { name: 'Remove filter Tag: sci-fi' })
+    );
+    expect(within(cardsBar).getByText('3 movies')).toBeTruthy();
+    expect(within(cardsBar).queryByRole('button', { name: 'Tag: sci-fi' })).toBeNull();
+    expect(within(cardsBar).queryByRole('list', { name: 'Active filters' })).toBeNull();
+
+    // Flip Title sort direction via chip click: Priority asc, then Title desc => Dune, Arrival, Zodiac.
+    await fireEvent.click(
+      within(cardsBar).getByRole('button', { name: 'Sort by Title ascending, flip direction' })
+    );
+    expect(
+      within(cardsBar).getByRole('button', { name: 'Sort by Title descending, flip direction' })
+    ).toBeTruthy();
+    expect(getCardTitles(container)).toEqual(['Dune', 'Arrival', 'Zodiac']);
+
+    // Drag Title chip (index 1) onto Priority chip (index 0) to promote Title ahead of Priority.
+    const sortChipEls = cardsBar.querySelectorAll<HTMLElement>('[data-status-chip="sort"]');
+    expect(sortChipEls.length).toBe(2);
+    expect(sortChipEls[0].getAttribute('draggable')).toBe('true');
+    const dataTransfer = {
+      effectAllowed: '',
+      dropEffect: '',
+      store: new Map<string, string>(),
+      setData(type: string, value: string) {
+        this.store.set(type, value);
+      },
+      getData(type: string) {
+        return this.store.get(type) ?? '';
+      }
+    };
+    await fireEvent.dragStart(sortChipEls[1], { dataTransfer });
+    await fireEvent.dragOver(sortChipEls[0], { dataTransfer });
+    await fireEvent.drop(sortChipEls[0], { dataTransfer });
+    await fireEvent.dragEnd(sortChipEls[1], { dataTransfer });
+
+    // Title desc is now first => Zodiac, Dune, Arrival.
+    expect(getCardTitles(container)).toEqual(['Zodiac', 'Dune', 'Arrival']);
+
+    // Removing the first sort chip leaves only Priority.
+    await fireEvent.click(within(cardsBar).getByRole('button', { name: 'Remove sort Title' }));
+    expect(within(cardsBar).queryByRole('button', { name: /Sort by Title/ })).toBeNull();
+
+    // Selecting catalog entries shows a removable selection chip.
+    await fireEvent.click(screen.getByRole('button', { name: 'Select Catalog entries' }));
+    const pickerDialog = within(screen.getByRole('dialog', { name: 'Select Catalog entries' }));
+    await fireEvent.click(pickerDialog.getByLabelText(/Arrival/));
+    await fireEvent.click(pickerDialog.getByRole('button', { name: 'Close' }));
+    expect(within(cardsBar).getByRole('button', { name: 'Selection: 1 entry' })).toBeTruthy();
+    expect(within(cardsBar).getByText('1 movie')).toBeTruthy();
+
+    await fireEvent.click(
+      within(cardsBar).getByRole('button', { name: 'Clear catalog selection' })
+    );
+    expect(within(cardsBar).queryByRole('button', { name: /Selection:/ })).toBeNull();
+    expect(within(cardsBar).getByText('3 movies')).toBeTruthy();
+
+    // Switching to Table view docks the tmux-like status bar below the table viewport, with chips on the right.
+    await setLayout('Table');
+    const tableBar = screen.getByRole('region', { name: 'Explorer status' });
+    expect(tableBar.getAttribute('data-status-bar')).toBe('table');
+    const tableResults = screen.getByRole('region', { name: 'Results' });
+    expect(
+      Boolean(tableResults.compareDocumentPosition(tableBar) & Node.DOCUMENT_POSITION_FOLLOWING)
+    ).toBe(true);
+    expect(within(tableBar).getByText('3 movies')).toBeTruthy();
+    expect(
+      within(tableBar).getByRole('button', { name: 'Sort by Priority ascending, flip direction' })
+    ).toBeTruthy();
+    expect(tableBar.querySelector('[data-status-chips]')?.className).toContain('ml-auto');
+
+    // Resetting Filters clears all chips back to the preset state.
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+    await vi.waitFor(() =>
+      expect(within(tableBar).queryByRole('list', { name: 'Active sorts' })).toBeNull()
+    );
+    expect(within(tableBar).queryByRole('list', { name: 'Active filters' })).toBeNull();
+
+    // Toggling Show status bar off in Display hides the bar, keeps plain count, and persists.
+    await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
+    const displayPanel = within(screen.getByRole('region', { name: 'Display settings' }));
+    const toggle = displayPanel.getByRole('checkbox', { name: 'Show status bar' });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    await fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(screen.queryByRole('region', { name: 'Explorer status' })).toBeNull();
+    expect(screen.getByText('3 movies')).toBeTruthy();
+    await vi.waitFor(() =>
+      expect(savedDisplays.some((display) => display.statusBar === false)).toBe(true)
+    );
+
+    // Toggling back on restores the status bar.
+    await fireEvent.click(toggle);
+    expect(screen.getByRole('region', { name: 'Explorer status' })).toBeTruthy();
   });
 });
 
