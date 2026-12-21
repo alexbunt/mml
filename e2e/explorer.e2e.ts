@@ -1129,3 +1129,120 @@ test.describe('Media Explorer persistence and presets', () => {
     }
   });
 });
+
+test('discovers fields via quick filter intellisense, live-previews, commits to filter chips, and persists across reload', async ({
+  page
+}) => {
+  await signUp(page, uniqueUser('explorer-quick-filter'));
+  await seedMovies(page, [
+    { title: 'Arrival', year: 2016, status: 'backlog' },
+    { title: 'Blade Runner 2049', year: 2017, status: 'queued' },
+    { title: 'Dune', year: 2021, status: 'completed' }
+  ]);
+
+  const library = page.getByRole('region', { name: 'Library', exact: true });
+  const search = library.getByRole('combobox', { name: 'Search library' });
+  const statusBar = library.getByRole('region', { name: 'Explorer status' });
+  const listbox = library.getByRole('listbox', { name: 'Quick filter suggestions' });
+
+  await expect
+    .poll(async () => (await titles(page)).sort())
+    .toEqual(['Arrival', 'Blade Runner 2049', 'Dune']);
+
+  // Stage 1 (Field) -> Stage 2 (Operator) via keyboard intellisense.
+  await search.click();
+  await search.pressSequentially('--yea');
+  await expect(listbox).toBeVisible();
+  await expect(listbox.getByRole('option', { name: /--year/ })).toBeVisible();
+  await search.press('Tab');
+  await expect(search).toHaveValue('--year');
+  await expect(listbox.locator('[data-completion-stage="operator"]').first()).toBeVisible();
+
+  // Select '>' operator (=, !=, >) via keyboard and type value for live preview before committing.
+  await search.press('ArrowDown');
+  await search.press('ArrowDown');
+  await search.press('Enter');
+  await expect(search).toHaveValue('--year>');
+  await search.pressSequentially('2016');
+  await expect(search).toHaveValue('--year>2016');
+  await expect.poll(async () => (await titles(page)).sort()).toEqual(['Blade Runner 2049', 'Dune']);
+  await expect(statusBar.getByRole('button', { name: 'Remove filter Year > 2016' })).toHaveCount(0);
+
+  // Press Enter to commit --year>2016 into query.filter and clear the search box.
+  const yearCommit = page.waitForResponse(
+    (res) =>
+      res.url().endsWith('/api/explorers') &&
+      res.request().method() === 'PUT' &&
+      res.request().postDataJSON().kind === 'working' &&
+      res.request().postDataJSON().working.query.search === '' &&
+      res
+        .request()
+        .postDataJSON()
+        .working.query.filter.children.some(
+          (node: { kind: string; fieldId?: string; operator?: string; value?: unknown }) =>
+            node.kind === 'predicate' &&
+            node.fieldId === 'catalog.year' &&
+            node.operator === 'gt' &&
+            node.value === 2016
+        )
+  );
+  await search.press('Enter');
+  expect((await yearCommit).status()).toBe(200);
+
+  await expect(search).toHaveValue('');
+  await expect(statusBar.getByRole('button', { name: 'Remove filter Year > 2016' })).toBeVisible();
+  await expect.poll(async () => (await titles(page)).sort()).toEqual(['Blade Runner 2049', 'Dune']);
+
+  // Stage 1 (Field) -> Stage 3 (Value) via keyboard intellisense, live preview, then commit.
+  await search.pressSequentially('--sta');
+  await expect(listbox.getByRole('option', { name: /--status/ })).toBeVisible();
+  await search.press('Enter');
+  await expect(search).toHaveValue('--status=');
+  await expect(listbox.locator('[data-completion-stage="value"]').first()).toBeVisible();
+  await search.pressSequentially('que');
+  await expect(listbox.getByRole('option', { name: /Queued/ })).toBeVisible();
+  await search.press('Enter');
+  await expect(search).toHaveValue('--status=queued ');
+  await expect(listbox).toBeHidden();
+  await expect.poll(() => titles(page)).toEqual(['Blade Runner 2049']);
+
+  const statusCommit = page.waitForResponse(
+    (res) =>
+      res.url().endsWith('/api/explorers') &&
+      res.request().method() === 'PUT' &&
+      res.request().postDataJSON().kind === 'working' &&
+      res
+        .request()
+        .postDataJSON()
+        .working.query.filter.children.some(
+          (node: { kind: string; fieldId?: string; operator?: string; value?: unknown }) =>
+            node.kind === 'predicate' &&
+            node.fieldId === 'status' &&
+            node.operator === 'eq' &&
+            node.value === 'queued'
+        )
+  );
+  await search.press('Enter');
+  expect((await statusCommit).status()).toBe(200);
+  await expect(search).toHaveValue('');
+  await expect(
+    statusBar.getByRole('button', { name: 'Remove filter Status: Queued' })
+  ).toBeVisible();
+
+  // Reload confirms committed filters persist in query.filter while the search input stays empty.
+  await page.reload();
+  await expect(search).toHaveValue('');
+  await expect(statusBar.getByRole('button', { name: 'Remove filter Year > 2016' })).toBeVisible();
+  await expect(
+    statusBar.getByRole('button', { name: 'Remove filter Status: Queued' })
+  ).toBeVisible();
+  await expect.poll(() => titles(page)).toEqual(['Blade Runner 2049']);
+
+  // Removing committed filter chips restores the broader results.
+  await statusBar.getByRole('button', { name: 'Remove filter Status: Queued' }).click();
+  await expect.poll(async () => (await titles(page)).sort()).toEqual(['Blade Runner 2049', 'Dune']);
+  await statusBar.getByRole('button', { name: 'Remove filter Year > 2016' }).click();
+  await expect
+    .poll(async () => (await titles(page)).sort())
+    .toEqual(['Arrival', 'Blade Runner 2049', 'Dune']);
+});

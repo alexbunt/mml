@@ -196,7 +196,7 @@ describe('Dashboard.svelte', () => {
       expect(screen.queryByText('Loading library…')).toBeNull();
       if (!items.length) {
         expect(screen.getByRole('button', { name: 'Add your first entry' })).toBeTruthy();
-        expect(screen.queryByRole('searchbox', { name: 'Search library' })).toBeNull();
+        expect(screen.queryByRole('combobox', { name: 'Search library' })).toBeNull();
         expect(screen.queryByRole('button', { name: 'Add Explorer' })).toBeNull();
         return;
       }
@@ -380,7 +380,7 @@ describe('Dashboard.svelte', () => {
       expect(within(gridGroup).queryByRole('button')).toBeNull();
 
       await setLayout('Table');
-      await fireEvent.input(screen.getByRole('searchbox', { name: 'Search library' }), {
+      await fireEvent.input(screen.getByRole('combobox', { name: 'Search library' }), {
         target: { value: first.title }
       });
       const tableSummary = screen.getByText(series.title);
@@ -392,7 +392,7 @@ describe('Dashboard.svelte', () => {
       expect(screen.getByText('1 entry')).toBeTruthy();
 
       if (tracked) {
-        await fireEvent.input(screen.getByRole('searchbox', { name: 'Search library' }), {
+        await fireEvent.input(screen.getByRole('combobox', { name: 'Search library' }), {
           target: { value: series.title }
         });
         expect(screen.getByText(series.title).tagName).toBe('SUMMARY');
@@ -1367,7 +1367,7 @@ describe('Dashboard.svelte', () => {
       await screen.findByRole('button', { name: /Severance.*TV/ });
       expect(screen.queryByRole('heading', { name: episode.title })).toBeNull();
 
-      await fireEvent.input(screen.getByRole('searchbox', { name: 'Search library' }), {
+      await fireEvent.input(screen.getByRole('combobox', { name: 'Search library' }), {
         target: { value: '  cobel  ' }
       });
       expect(screen.getByRole('heading', { name: series.title })).toBeTruthy();
@@ -1381,7 +1381,7 @@ describe('Dashboard.svelte', () => {
 
       await setLayout('Table');
       await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
-      await fireEvent.input(screen.getByRole('searchbox', { name: 'Search library' }), {
+      await fireEvent.input(screen.getByRole('combobox', { name: 'Search library' }), {
         target: { value: '' }
       });
       await fireEvent.change(screen.getByLabelText('Filter by tag'), {

@@ -755,6 +755,8 @@ test('host field definitions filter supplied candidates without escaping scope',
     {
       id: 'host.title-length',
       label: 'Title length',
+      category: 'derived' as const,
+      cliFlag: 'title-length',
       type: 'number' as const,
       sortable: true,
       operators: [{ id: 'gte', label: 'at least', valueType: 'number' as const }],
@@ -1304,4 +1306,221 @@ test('explorer status helpers format selection, filter, and sort chips and mutat
       trackedPreset.sorts
     ).map((chip) => `${chip.label}:${chip.direction}`)
   ).toEqual(['Recent:asc']);
+});
+
+test('discovered Explorer fields have valid categories, unique kebab-case cliFlags, and ownership metadata', () => {
+  const validCategories = new Set(['catalog', 'tracking', 'ownership', 'derived']);
+  const flags = new Set<string>();
+  for (const field of explorerFields) {
+    expect(validCategories.has(field.category)).toBe(true);
+    expect(field.cliFlag).toMatch(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+    expect(flags.has(field.cliFlag)).toBe(false);
+    flags.add(field.cliFlag);
+  }
+
+  const byId = new Map(explorerFields.map((field) => [field.id, field]));
+  expect(byId.get('title')).toMatchObject({ category: 'catalog', cliFlag: 'title' });
+  expect(byId.get('catalog.year')).toMatchObject({ category: 'catalog', cliFlag: 'year' });
+  expect(byId.get('catalog.metadata.runtime')).toMatchObject({
+    category: 'catalog',
+    cliFlag: 'runtime'
+  });
+  expect(byId.get('catalog.editions.runtime')).toMatchObject({
+    category: 'catalog',
+    cliFlag: 'edition-runtime'
+  });
+  expect(byId.get('catalog.editions.pages')).toMatchObject({
+    category: 'catalog',
+    cliFlag: 'edition-pages'
+  });
+  expect(byId.get('tracking.progress.minutes')).toMatchObject({
+    category: 'tracking',
+    cliFlag: 'progress-minutes'
+  });
+  expect(byId.get('tracking.progress.pages')).toMatchObject({
+    category: 'tracking',
+    cliFlag: 'progress-pages'
+  });
+  expect(byId.get('tracking.history.started')).toMatchObject({
+    category: 'tracking',
+    cliFlag: 'started'
+  });
+  expect(byId.get('tracking.history.finished')).toMatchObject({
+    category: 'tracking',
+    cliFlag: 'finished'
+  });
+  expect(byId.get('owned')).toMatchObject({
+    category: 'ownership',
+    cliFlag: 'owned',
+    type: 'boolean',
+    present: false
+  });
+  expect(byId.get('ownedEditions')).toMatchObject({
+    category: 'ownership',
+    cliFlag: 'owned-editions',
+    type: 'number',
+    present: false
+  });
+  expect(byId.get('tracked')).toMatchObject({
+    category: 'derived',
+    cliFlag: 'tracked',
+    type: 'boolean'
+  });
+});
+
+test('ownership fields normalize edition IDs and support filtering and sorting', () => {
+  const editionA = 'd0000000-0000-4000-8000-000000000001';
+  const editionB = 'd0000000-0000-4000-8000-000000000002';
+  const editionC = 'd0000000-0000-4000-8000-000000000003';
+  const twoOwned: CatalogEntry = {
+    ...fields(40, 'Two Editions'),
+    format: 'movie',
+    metadata: { runtime: 110 },
+    editions: [
+      { id: editionA, title: 'DVD' },
+      { id: editionB, title: '4K Blu-ray' }
+    ]
+  };
+  const oneOwned: CatalogEntry = {
+    ...fields(41, 'One Edition'),
+    format: 'movie',
+    metadata: { runtime: 95 },
+    editions: [{ id: editionC, title: 'Blu-ray' }]
+  };
+  const unowned: CatalogEntry = {
+    ...fields(42, 'Unowned Movie'),
+    format: 'movie',
+    metadata: { runtime: 100 }
+  };
+  const context = prepareExplorer({
+    catalog: [unowned, oneOwned, twoOwned],
+    items: [trackEntry(unowned, 1), trackEntry(oneOwned, 2), trackEntry(twoOwned, 3)],
+    ownedEditionIds: new Set([editionA.toUpperCase(), editionB, editionC.toUpperCase()])
+  });
+
+  const ownedField = context.fields.find((field) => field.id === 'owned')!;
+  const countField = context.fields.find((field) => field.id === 'ownedEditions')!;
+  expect(ownedField.present).toBe(true);
+  expect(countField.present).toBe(true);
+
+  expect(
+    queryExplorer({
+      context,
+      filters: {
+        filter: {
+          kind: 'group',
+          op: 'all',
+          children: [{ kind: 'predicate', fieldId: 'owned', operator: 'eq', value: true }]
+        },
+        sorts: [{ fieldId: 'ownedEditions', direction: 'desc', missing: 'last' }]
+      }
+    }).matches.map((m) => m.entry.id)
+  ).toEqual([twoOwned.id, oneOwned.id]);
+
+  expect(
+    queryExplorer({ context, filters: { term: '--owned-editions>=2' } }).matches.map(
+      (m) => m.entry.id
+    )
+  ).toEqual([twoOwned.id]);
+
+  expect(
+    queryExplorer({ context, filters: { term: '--no-owned' } }).matches.map((m) => m.entry.id)
+  ).toEqual([unowned.id]);
+});
+
+test('queryExplorer evaluates CLI quick filters alongside title search without widening scope or failing on invalid tokens', () => {
+  const editionId = 'e0000000-0000-4000-8000-000000000001';
+  const yj: CatalogEntry = {
+    ...fields(50, 'Yellowjackets'),
+    year: 2021,
+    overview: 'Survival drama in the wilderness',
+    format: 'series',
+    metadata: {},
+    editions: [{ id: editionId, title: 'Collector Box' }]
+  };
+  const dune: CatalogEntry = {
+    ...fields(51, 'Dune'),
+    year: 2021,
+    overview: 'Desert planet sci-fi epic',
+    format: 'movie',
+    metadata: { runtime: 155 }
+  };
+  const matrix: CatalogEntry = {
+    ...fields(52, 'The Matrix'),
+    year: 1999,
+    overview: 'Simulated reality wilderness',
+    format: 'movie',
+    metadata: { runtime: 136 }
+  };
+
+  const yjItem = trackEntry(yj, 1);
+  yjItem.tracking.tags = ['thriller'];
+  yjItem.tracking.favourite = true;
+  const duneItem = trackEntry(dune, 2);
+  duneItem.tracking.tags = ['sci-fi'];
+  duneItem.tracking.notes = 'IMAX viewing';
+  const matrixItem = trackEntry(matrix, 3);
+  matrixItem.tracking.tags = ['sci-fi'];
+
+  const context = prepareExplorer({
+    catalog: [yj, dune, matrix],
+    items: [yjItem, duneItem, matrixItem],
+    ownedEditionIds: new Set([editionId])
+  });
+
+  // Plain text searches title only (does NOT match overview "wilderness")
+  expect(queryExplorer({ context, filters: { term: 'wilderness' } }).matches).toEqual([]);
+  expect(
+    queryExplorer({ context, filters: { term: '--overview=wilderness' } }).matches.map(
+      (m) => m.entry.id
+    )
+  ).toEqual([yj.id, matrix.id]);
+
+  // CLI flags filter any field & combine with plain text
+  expect(
+    queryExplorer({ context, filters: { term: '--title=Yellowjackets' } }).matches.map(
+      (m) => m.entry.id
+    )
+  ).toEqual([yj.id]);
+  expect(
+    queryExplorer({ context, filters: { term: '--year>2020 --tag=sci-fi' } }).matches.map(
+      (m) => m.entry.id
+    )
+  ).toEqual([dune.id]);
+  expect(
+    queryExplorer({ context, filters: { term: 'Dune --notes=imax' } }).matches.map(
+      (m) => m.entry.id
+    )
+  ).toEqual([dune.id]);
+  expect(
+    queryExplorer({ context, filters: { term: '--owned --favourite' } }).matches.map(
+      (m) => m.entry.id
+    )
+  ).toEqual([yj.id]);
+
+  // Invalid or incomplete tokens are ignored during live preview
+  expect(
+    queryExplorer({ context, filters: { term: '--unknown=foo --year>' } }).matches.map(
+      (m) => m.entry.id
+    )
+  ).toEqual([yj.id, dune.id, matrix.id]);
+  expect(
+    queryExplorer({ context, filters: { term: 'Dune --stat' } }).matches.map((m) => m.entry.id)
+  ).toEqual([dune.id]);
+
+  // Parent scopeIds is strictly preserved and never widened by CLI flags
+  expect(
+    queryExplorer({
+      context,
+      scopeIds: new Set([matrix.id]),
+      filters: { term: '--year>2020' }
+    }).matches
+  ).toEqual([]);
+  expect(
+    queryExplorer({
+      context,
+      scopeIds: new Set([matrix.id]),
+      filters: { term: '--tag=sci-fi' }
+    }).matches.map((m) => m.entry.id)
+  ).toEqual([matrix.id]);
 });

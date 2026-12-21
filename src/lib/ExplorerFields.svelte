@@ -17,48 +17,23 @@
   let open = $state(false);
   let search = $state('');
 
+  const categoryGroups = [
+    { category: 'catalog', label: 'Catalog' },
+    { category: 'tracking', label: 'Tracking' },
+    { category: 'ownership', label: 'Ownership' },
+    { category: 'derived', label: 'Derived' }
+  ] as const;
+
   const enabled = $derived(fields.filter((field) => preferences.isEnabled(field)).length);
   const groups = $derived.by(() => {
     const term = search.trim().toLowerCase();
     const matching = fields.filter((field) =>
-      `${field.label} ${field.id}`.toLowerCase().includes(term)
+      `${field.label} ${field.id} ${field.cliFlag}`.toLowerCase().includes(term)
     );
-    return [
-      {
-        label: 'Catalog',
-        fields: matching.filter(
-          (field) =>
-            field.id.startsWith('catalog.') || field.id === 'title' || field.id === 'format'
-        )
-      },
-      {
-        label: 'Tracking',
-        fields: matching.filter(
-          (field) =>
-            field.id.startsWith('tracking.') ||
-            ['status', 'priority', 'rating', 'favourite', 'tag', 'recent'].includes(field.id)
-        )
-      },
-      {
-        label: 'Derived',
-        fields: matching.filter(
-          (field) =>
-            field.id === 'tracked' ||
-            (!field.id.startsWith('catalog.') &&
-              !field.id.startsWith('tracking.') &&
-              ![
-                'title',
-                'format',
-                'status',
-                'priority',
-                'rating',
-                'favourite',
-                'tag',
-                'recent'
-              ].includes(field.id))
-        )
-      }
-    ];
+    return categoryGroups.map(({ category, label }) => ({
+      label,
+      fields: matching.filter((field) => field.category === category)
+    }));
   });
 </script>
 

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { isPart, type CatalogEntry } from './catalog';
 import { discoverLeaves, readLeaf, type Scalar } from './explorer-fields';
+import { parseQuickFilter } from './explorer-quick-filter';
 import {
   genericStatusLabels,
   groupLibrary,
@@ -59,17 +60,22 @@ const dateOperators = [
   }))
 ];
 type Option = { value: string; label: string };
+export type ExplorerFieldCategory = 'catalog' | 'tracking' | 'ownership' | 'derived';
 export type ExplorerFieldContext = {
   entry: CatalogEntry;
   tracking: Tracking | null;
   rollups: ExplorerContext['rollups'];
   childRollupStatus: ExplorerContext['childRollupStatus'];
   library: boolean;
+  ownedEditionIds: ReadonlySet<string>;
 };
 export type ExplorerFieldValue = Scalar | Scalar[] | null;
 export type ExplorerField = {
   id: string;
   label: string;
+  category: ExplorerFieldCategory;
+  cliFlag: string;
+  cliAliases?: readonly string[];
   type: 'string' | 'number' | 'date' | 'boolean';
   operators: readonly {
     id: string;
@@ -80,6 +86,7 @@ export type ExplorerField = {
   sortable: boolean;
   options?: readonly Option[];
   quick?: readonly Option[];
+  suggestions?: readonly Option[];
   present?: boolean;
   unit?: string;
   getValue: (context: ExplorerFieldContext) => ExplorerFieldValue;
@@ -110,16 +117,91 @@ const humanize = (name: string) =>
     .replace(/^./, (s) => s.toUpperCase());
 const options = (labels: Record<string, string>) =>
   Object.entries(labels).map(([value, label]) => ({ value, label }));
+const toKebab = (value: string) =>
+  value
+    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+    .replace(/[^a-z0-9-]+/gi, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .toLowerCase();
 
-function discoverExplorerFields(catalog: readonly CatalogEntry[], items: readonly LibraryEntry[]) {
+const fieldCliAliases: Readonly<Record<string, readonly string[]>> = {
+  tag: ['tags'],
+  favourite: ['favorite', 'fav'],
+  recent: ['updated-at', 'updated'],
+  'catalog.classifications': ['classification'],
+  'tracking.notes': ['note']
+};
+
+function deriveCliFlagCandidate(id: string, key: string, path: readonly string[]): string {
+  if (id !== key) return toKebab(id);
+  const [head, ...rest] = path;
+  if (head === 'editions' && rest.length) return `edition-${rest.map(toKebab).join('-')}`;
+  if (head === 'progress' && rest.length) return `progress-${rest.map(toKebab).join('-')}`;
+  if ((head === 'metadata' || head === 'history' || head === 'references') && rest.length) {
+    return rest.map(toKebab).join('-');
+  }
+  return path.map(toKebab).join('-');
+}
+
+function allocateCliFlag(
+  candidate: string,
+  source: string,
+  key: string,
+  used: Set<string>
+): string {
+  const full = toKebab(key) || 'field';
+  const base = candidate || full;
+  if (!used.has(base)) {
+    used.add(base);
+    return base;
+  }
+  const prefixed = toKebab(`${source}-${base}`) || full;
+  if (!used.has(prefixed)) {
+    used.add(prefixed);
+    return prefixed;
+  }
+  if (!used.has(full)) {
+    used.add(full);
+    return full;
+  }
+  let suffix = 2;
+  while (used.has(`${full}-${suffix}`)) suffix += 1;
+  const unique = `${full}-${suffix}`;
+  used.add(unique);
+  return unique;
+}
+
+function countOwnedEditions(entry: CatalogEntry, ownedEditionIds: ReadonlySet<string>): number {
+  if (!entry.editions?.length || !ownedEditionIds.size) return 0;
+  let count = 0;
+  for (const edition of entry.editions) {
+    if (ownedEditionIds.has(edition.id.toLowerCase())) count += 1;
+  }
+  return count;
+}
+
+function discoverExplorerFields(
+  catalog: readonly CatalogEntry[],
+  items: readonly LibraryEntry[],
+  ownedEditionIds: ReadonlySet<string> = new Set()
+) {
   const fields: ExplorerField[] = [];
+  // Reserve built-in ownership/derived flags so dynamic leaves cannot claim them first.
+  const usedFlags = new Set<string>(['owned', 'owned-editions', 'tracked']);
   const { leaves, present } = discoverLeaves(catalog, items);
   for (const [key, { type, multiple, choices }] of leaves) {
     const [source, ...path] = key.split('.');
     const id = savedIds.get(key) ?? key;
+    const category: ExplorerFieldCategory = source === 'catalog' ? 'catalog' : 'tracking';
+    const cliFlag = allocateCliFlag(deriveCliFlagCandidate(id, key, path), source, key, usedFlags);
+    const aliases = fieldCliAliases[id];
     const field: ExplorerField = {
       id,
       label: humanize(id === key ? path.join('.') : id),
+      category,
+      cliFlag,
+      ...(aliases ? { cliAliases: aliases } : {}),
       present: present.has(key),
       type,
       operators:
@@ -169,32 +251,70 @@ function discoverExplorerFields(catalog: readonly CatalogEntry[], items: readonl
     else if (key === 'tracking.progress.pages') field.unit = ' pages';
     else if (key === 'tracking.progress.percentage') field.unit = '%';
 
-    if (path.length === 1) {
-      if (type === 'boolean') field.quick = booleanChoices;
-      else if (field.options) field.quick = field.options;
-      else if (multiple && type === 'string') {
-        const values = new Set<string>();
-        const collect = (row: CatalogEntry | Tracking) => {
-          const list = Reflect.get(row, path[0]);
-          if (Array.isArray(list))
-            for (const value of list) {
-              if (typeof value === 'string' && value.length <= 200) values.add(value);
+    if (type === 'boolean') {
+      field.suggestions = booleanChoices;
+      if (path.length === 1) field.quick = booleanChoices;
+    } else if (field.options) {
+      field.suggestions = field.options;
+      if (path.length === 1) field.quick = field.options;
+    } else if (multiple && type === 'string') {
+      const values = new Set<string>();
+      const collect = (row: CatalogEntry | Tracking) => {
+        const list = readLeaf(row, path);
+        if (Array.isArray(list)) {
+          for (const value of list) {
+            if (typeof value === 'string' && value.length > 0 && value.length <= 200) {
+              values.add(value);
             }
-        };
-        if (source === 'catalog') for (const entry of catalog) collect(entry);
-        else for (const { tracking } of items) collect(tracking);
-        if (values.size) field.quick = [...values].sort().map((value) => ({ value, label: value }));
+          }
+        }
+      };
+      if (source === 'catalog') for (const entry of catalog) collect(entry);
+      else for (const { tracking } of items) collect(tracking);
+      if (values.size) {
+        const distinct = [...values].sort().map((value) => ({ value, label: value }));
+        field.suggestions = distinct;
+        if (path.length === 1) field.quick = distinct;
       }
     }
     fields.push(field);
   }
+  const hasOwnershipData =
+    ownedEditionIds.size > 0 || catalog.some((entry) => Boolean(entry.editions?.length));
   fields.push({
-    id: 'tracked',
-    label: 'Tracked',
+    id: 'owned',
+    label: 'Owned',
+    category: 'ownership',
+    cliFlag: 'owned',
     type: 'boolean',
     operators: booleanOperators,
     sortable: true,
     quick: booleanChoices,
+    suggestions: booleanChoices,
+    present: hasOwnershipData,
+    getValue: ({ entry, ownedEditionIds: owned }) => countOwnedEditions(entry, owned) > 0
+  });
+  fields.push({
+    id: 'ownedEditions',
+    label: 'Owned editions',
+    category: 'ownership',
+    cliFlag: 'owned-editions',
+    type: 'number',
+    operators: numberOperators,
+    sortable: true,
+    present: hasOwnershipData,
+    getValue: ({ entry, ownedEditionIds: owned }) => countOwnedEditions(entry, owned)
+  });
+  fields.push({
+    id: 'tracked',
+    label: 'Tracked',
+    category: 'derived',
+    cliFlag: 'tracked',
+    type: 'boolean',
+    operators: booleanOperators,
+    sortable: true,
+    quick: booleanChoices,
+    suggestions: booleanChoices,
     present: true,
     getValue: ({ tracking }) => tracking !== null
   });
@@ -291,6 +411,10 @@ function boundedFilter(maxNodes: number, maxDepth: number) {
 }
 // A full v3 tree may gain an outer AND group and one tracking predicate.
 const boundedFilterSchema = boundedFilter(102, 9);
+export function validateExplorerFilter(filter: ExplorerFilterGroup): string | null {
+  const parsed = boundedFilterSchema.safeParse(filter);
+  return parsed.success ? null : (parsed.error.issues[0]?.message ?? 'Invalid filter.');
+}
 const sortRuleSchema = z.strictObject({
   fieldId: z.string().min(1).max(100),
   direction: z.enum(['asc', 'desc']),
@@ -753,13 +877,18 @@ export function prepareExplorer({
   catalog,
   items,
   records,
-  aliases
+  aliases,
+  ownedEditionIds
 }: {
   catalog: readonly CatalogEntry[];
   items: readonly LibraryEntry[];
   records?: readonly LibraryEntry[];
   aliases?: ReadonlyMap<string, string>;
+  ownedEditionIds?: ReadonlySet<string>;
 }) {
+  const normalizedOwnedEditionIds: ReadonlySet<string> = ownedEditionIds?.size
+    ? new Set(Array.from(ownedEditionIds, (id) => id.toLowerCase()))
+    : new Set<string>();
   const permitted = new Set(catalog.map((entry) => entry.id));
   const active = items.filter((item) => !item.tracking.deleted && permitted.has(item.entry.id));
   const consumption = (records ?? items).filter((item) => permitted.has(item.entry.id));
@@ -793,12 +922,13 @@ export function prepareExplorer({
     catalog,
     active,
     aliases,
+    ownedEditionIds: normalizedOwnedEditionIds,
     groups: allGroups,
     rollups,
     nonTvSeries,
     childRollupStatus,
     trackedRootIds,
-    fields: discoverExplorerFields(catalog, active)
+    fields: discoverExplorerFields(catalog, active, normalizedOwnedEditionIds)
   };
 }
 
@@ -854,14 +984,26 @@ export function queryExplorer(
         items: readonly LibraryEntry[];
         records?: readonly LibraryEntry[];
         aliases?: ReadonlyMap<string, string>;
+        ownedEditionIds?: ReadonlySet<string>;
       }
   )
 ) {
   const { filters = {}, scopeIds, library = true } = options;
   const context = 'context' in options ? options.context : prepareExplorer(options);
-  const { catalog, active, aliases, groups, rollups, childRollupStatus, trackedRootIds } = context;
+  const {
+    catalog,
+    active,
+    aliases,
+    ownedEditionIds,
+    groups,
+    rollups,
+    childRollupStatus,
+    trackedRootIds
+  } = context;
   const fields = options.fields ?? context.fields;
-  const term = (filters.term ?? '').trim().toLowerCase();
+  const parsedTerm = parseQuickFilter(filters.term ?? '', fields);
+  const term = parsedTerm.textTerm.toLowerCase();
+  const quickPredicates = parsedTerm.predicates;
   const selection =
     filters.selectedIds == null
       ? null
@@ -887,6 +1029,7 @@ export function queryExplorer(
   const valid =
     boundedFilterSchema.safeParse(filter).success &&
     validNode(filter) &&
+    quickPredicates.every(validNode) &&
     sorts.length <= 20 &&
     sorts.every(
       (sort) => sortRuleSchema.safeParse(sort).success && fieldMap.get(sort.fieldId)?.sortable
@@ -896,7 +1039,8 @@ export function queryExplorer(
     tracking,
     rollups,
     childRollupStatus,
-    library
+    library,
+    ownedEditionIds
   });
   const matchesNode = (node: ExplorerFilterNode, candidate: Candidate): boolean => {
     if (node.kind === 'group') {
@@ -928,7 +1072,12 @@ export function queryExplorer(
     )
       return;
     const candidate = item ?? { entry, tracking: null };
-    if (matchesNode(filter, candidate)) matches.push(candidate);
+    if (
+      matchesNode(filter, candidate) &&
+      quickPredicates.every((predicate) => matchesNode(predicate, candidate))
+    ) {
+      matches.push(candidate);
+    }
   }
   if (valid) {
     for (const item of active) consider(item.entry, item);
@@ -969,6 +1118,7 @@ export function queryExplorer(
     !scopeIds &&
     !selection &&
     !term &&
+    quickPredicates.length === 0 &&
     filter.op === 'all' &&
     filter.children.length === 0 &&
     sorts.length === 0;

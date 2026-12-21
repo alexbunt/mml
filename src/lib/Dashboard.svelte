@@ -106,7 +106,12 @@
     if (!library.layoutError) renaming = undefined;
   }
   const explorer = $derived(
-    prepareExplorer({ catalog: library.catalog, items: library.items, records: library.records })
+    prepareExplorer({
+      catalog: library.catalog,
+      items: library.items,
+      records: library.records,
+      ownedEditionIds: library.ownedEditionIds
+    })
   );
   const libraryExplorer = $derived.by(() => {
     const hidden = new Set(library.explorerScope?.hiddenIds ?? []);
@@ -120,7 +125,8 @@
       records: library.records.filter(
         (item) => visible(item.entry.id) && permitted.has(item.entry.id)
       ),
-      aliases
+      aliases,
+      ownedEditionIds: library.ownedEditionIds
     });
   });
   const rollups = $derived(explorer.rollups);
