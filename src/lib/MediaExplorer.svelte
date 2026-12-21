@@ -4,7 +4,6 @@
     Tv,
     Heart,
     Star,
-    Search,
     SlidersHorizontal,
     Palette,
     Grid2X2,
@@ -21,7 +20,6 @@
   import { Button } from './components/ui/button/index.js';
   import * as Card from './components/ui/card/index.js';
   import { Checkbox } from './components/ui/checkbox/index.js';
-  import { Input } from './components/ui/input/index.js';
   import { Label } from './components/ui/label/index.js';
   import { NativeSelect } from './components/ui/native-select/index.js';
   import { Separator } from './components/ui/separator/index.js';
@@ -37,6 +35,7 @@
   import ExplorerFilterGroupEditor from './ExplorerFilterGroup.svelte';
   import ExplorerFields from './ExplorerFields.svelte';
   import ExplorerCardSettings from './ExplorerCardSettings.svelte';
+  import ExplorerSearchInput from './ExplorerSearchInput.svelte';
   import ExplorerStatusBar from './ExplorerStatusBar.svelte';
   import InlineEditor from './InlineEditor.svelte';
   import TagChip from './TagChip.svelte';
@@ -52,14 +51,17 @@
   import type { ExplorerPresets } from './explorer-presets.svelte';
   import {
     queryExplorer,
+    validateExplorerFilter,
     type ExplorerContext,
     type ExplorerDisplayConfig,
     type ExplorerField,
     type ExplorerFilterGroup,
+    type ExplorerFilterPredicate,
     type ExplorerPresetKind,
     type ExplorerQueryConfig,
     type ExplorerSortRule
   } from './explorer';
+  import { mergeQuickFilterPredicates, parseQuickFilter } from './explorer-quick-filter';
   import type { ExplorerController } from './explorer-store.svelte';
   import type { ExplorerFieldPreferences } from './explorer-field-preferences.svelte';
 
@@ -321,7 +323,18 @@
   let activePanel = $state<'filters' | 'display' | null>(null);
   let viewport: HTMLDivElement;
   let viewportWidth = $state(0);
-  const query = $derived(controller.working.query.search);
+  let searchDraft = $state(untrack(() => controller.working.query.search));
+  let lastSyncedSearch = untrack(() => controller.working.query.search);
+  let lastController = untrack(() => controller);
+  $effect(() => {
+    const currentController = controller;
+    const currentSearch = currentController.working.query.search;
+    if (currentController !== lastController || currentSearch !== lastSyncedSearch) {
+      lastController = currentController;
+      lastSyncedSearch = currentSearch;
+      searchDraft = currentSearch;
+    }
+  });
   const isEnabled = (field: ExplorerField) => fieldPreferences?.isEnabled(field) ?? true;
   const sortableFields = $derived(
     context.fields.filter((field) => field.sortable && isEnabled(field))
@@ -369,18 +382,23 @@
   function itemStatus(item: LibraryEntry) {
     return trackedIds.has(item.entry.id) ? displayStatus(item) : 'Untracked';
   }
-  const term = $derived(query.trim().toLowerCase());
-  const groupingFilters = $derived(
-    activeFilter.op === 'all'
-      ? activeFilter.children.filter(
-          (node) =>
-            node.kind !== 'predicate' || (node.fieldId !== 'format' && node.fieldId !== 'tracked')
-        )
-      : [activeFilter]
-  );
-  const filtering = $derived(!!(term || groupingFilters.length));
+  const parsedSearch = $derived(parseQuickFilter(searchDraft, context.fields));
+  const groupingFilters = $derived.by(() => {
+    const base =
+      activeFilter.op === 'all'
+        ? activeFilter.children.filter(
+            (node) =>
+              node.kind !== 'predicate' || (node.fieldId !== 'format' && node.fieldId !== 'tracked')
+          )
+        : [activeFilter];
+    const quick = parsedSearch.predicates.filter(
+      (node) => node.fieldId !== 'format' && node.fieldId !== 'tracked'
+    );
+    return quick.length ? [...base, ...quick] : base;
+  });
+  const filtering = $derived(!!(parsedSearch.textTerm || groupingFilters.length));
   const onlyRollupStatus = $derived(
-    !term &&
+    !parsedSearch.textTerm &&
       groupingFilters.length === 1 &&
       groupingFilters[0].kind === 'predicate' &&
       groupingFilters[0].fieldId === 'status' &&
@@ -391,7 +409,7 @@
     queryExplorer({
       context,
       filters: {
-        term,
+        term: searchDraft,
         filter: activeFilter,
         sorts: activeSorts,
         selectedIds: controller.working.query.selectedIds
@@ -668,7 +686,8 @@
       tracking,
       rollups: context.rollups,
       childRollupStatus: context.childRollupStatus,
-      library: true
+      library: true,
+      ownedEditionIds: context.ownedEditionIds
     });
     if (value === null || value === '') return '—';
     if (typeof value === 'boolean') return value ? 'Yes' : 'No';
@@ -686,6 +705,24 @@
   }
   function setQuery(value: string) {
     controller.updateQuery({ search: value });
+  }
+  function handleSearchChange(nextRaw: string) {
+    searchDraft = nextRaw;
+    const nextText = parseQuickFilter(nextRaw, context.fields).textTerm.slice(0, 200);
+    lastSyncedSearch = nextText;
+    setQuery(nextText);
+  }
+  function handleSearchCommit(
+    predicates: ExplorerFilterPredicate[],
+    remainingRaw: string
+  ): string | void {
+    const nextFilter = mergeQuickFilterPredicates(activeFilter, predicates);
+    const filterError = validateExplorerFilter(nextFilter);
+    if (filterError) return filterError;
+    searchDraft = remainingRaw;
+    const nextText = parseQuickFilter(remainingRaw, context.fields).textTerm.slice(0, 200);
+    lastSyncedSearch = nextText;
+    controller.updateQuery({ search: nextText, filter: nextFilter }, { immediate: true });
   }
   function updateFilter(filter: ExplorerFilterGroup) {
     controller.updateQuery({ filter }, { immediate: true });
@@ -719,6 +756,8 @@
   }
   async function resetFilters() {
     if (!(await controller.resetFilters())) return;
+    lastSyncedSearch = controller.working.query.search;
+    searchDraft = controller.working.query.search;
     activePanel = null;
   }
   async function resetDisplay() {
@@ -837,7 +876,11 @@
           size="xs"
           class="h-auto px-1"
           disabled={controller.pending}
-          onclick={() => controller.loadLatest()}
+          onclick={() => {
+            controller.loadLatest();
+            lastSyncedSearch = controller.working.query.search;
+            searchDraft = controller.working.query.search;
+          }}
         >
           Load latest
         </Button>
@@ -855,20 +898,16 @@
   </Alert.Root>
 {/if}
 
-<div class="mb-4 flex flex-wrap items-center gap-2.5">
-  <div class="relative mr-auto w-full min-[821px]:w-[min(380px,100%)]">
-    <Search
-      size={17}
-      aria-hidden="true"
-      class="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-muted-foreground"
-    />
-    <Input
-      type="search"
-      placeholder="Search library"
-      aria-label="Search library"
-      class="h-10 bg-card pr-3 pl-10"
-      value={query}
-      oninput={(e) => setQuery(e.currentTarget.value)}
+<div class="mb-4 flex flex-wrap items-start gap-2.5">
+  <div
+    class="mr-auto w-full min-w-0 min-[821px]:w-auto min-[821px]:max-w-[560px] min-[821px]:flex-1"
+  >
+    <ExplorerSearchInput
+      value={searchDraft}
+      fields={context.fields}
+      {isEnabled}
+      onchange={handleSearchChange}
+      oncommit={handleSearchCommit}
     />
   </div>
   <Button
@@ -999,8 +1038,11 @@
       changed={filtersModified}
       resetting={controller.resetting}
       resetError={controller.resetError}
-      onApply={(preset) =>
-        controller.applyFilterPreset(preset as { id: string; config: ExplorerQueryConfig })}
+      onApply={(preset) => {
+        controller.applyFilterPreset(preset as { id: string; config: ExplorerQueryConfig });
+        lastSyncedSearch = controller.working.query.search;
+        searchDraft = controller.working.query.search;
+      }}
       onReset={resetFilters}
       onOpenDialog={(mode, trigger, fallback) => openPresets('filter', mode, trigger, fallback)}
     />
@@ -1682,6 +1724,8 @@
           variant="link"
           class="h-auto px-0"
           onclick={() => {
+            searchDraft = '';
+            lastSyncedSearch = '';
             setQuery('');
             updateFilter({ kind: 'group', op: 'all', children: [] });
           }}
