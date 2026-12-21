@@ -45,8 +45,18 @@
     today,
     type LibraryEntry
   } from './tracking';
+  import * as Alert from './components/ui/alert/index.js';
+  import * as Avatar from './components/ui/avatar/index.js';
+  import { Button } from './components/ui/button/index.js';
+  import * as Card from './components/ui/card/index.js';
+  import * as Dialog from './components/ui/dialog/index.js';
+  import * as DropdownMenu from './components/ui/dropdown-menu/index.js';
+  import { Input } from './components/ui/input/index.js';
+  import { Label } from './components/ui/label/index.js';
+  import { Separator } from './components/ui/separator/index.js';
 
   let { session, user }: { session: Session; user: NonNullable<Session['user']> } = $props();
+  const idPrefix = $props.id();
   const library = new Library(untrack(() => user.id));
   onMount(() => library.start());
   const tabs = [
@@ -60,11 +70,10 @@
     CatalogEntry,
     { format: 'movie' | 'series' | 'season' | 'episode' }
   > | null>(null);
-  let account: HTMLDialogElement;
-  let closeAccount: HTMLButtonElement;
+  let accountOpen = $state(false);
+  let closeAccount = $state<HTMLButtonElement | null>(null);
   let userMenuOpen = $state(false);
-  let userMenuEl: HTMLDivElement | undefined;
-  let explorerMenu = $state.raw<{ id: string; trigger: HTMLButtonElement }>();
+  let explorerMenu = $state.raw<{ id: string; trigger: HTMLElement }>();
   let presetDialog = $state.raw<{
     controller: ExplorerController;
     presetKind: ExplorerPresetKind;
@@ -292,7 +301,7 @@
   }
   function openAccount() {
     accountError = '';
-    account.showModal();
+    accountOpen = true;
   }
   async function linkProvider(provider: string) {
     if (linkingProvider || signingOut) return;
@@ -345,118 +354,133 @@
 
 <svelte:window
   onkeydown={(e) => {
-    if (e.key === 'Escape' && userMenuOpen) userMenuOpen = false;
     if (e.key === 'Escape' && explorerMenu) closeExplorerMenu();
   }}
   onclick={(e) => {
-    if (userMenuOpen && userMenuEl && !userMenuEl.contains(e.target as Node)) {
-      userMenuOpen = false;
-    }
     if (explorerMenu && !explorerMenu.trigger.parentElement?.contains(e.target as Node)) {
       explorerMenu = undefined;
     }
   }}
 />
 
-<header>
-  <div class="wrap between">
+<header class="border-b border-border bg-card">
+  <div class="wrap between min-h-[76px]">
     <div class="brand"><img src="/mark.svg" width="34" alt="" />mml</div>
     <nav aria-label="Library views">
       {#each tabs as [name, Icon] (name)}
-        <button
-          class:active={tab === name}
+        <Button
+          variant="ghost"
+          class={[
+            'nav-tab h-auto rounded-lg px-4 py-2.5 text-sm font-semibold',
+            tab === name
+              ? 'bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary'
+              : 'text-muted-foreground hover:bg-primary/10 hover:text-primary'
+          ]}
           onclick={() => {
             tab = name;
           }}
         >
           <Icon size={18} />{name}
-        </button>
+        </Button>
       {/each}
     </nav>
     <div class="line">
-      <button
-        class="icon"
+      <Button
+        variant="ghost"
+        size="icon"
+        class="text-muted-foreground hover:text-foreground"
         aria-label="Refresh library"
         aria-busy={library.syncing}
         disabled={library.syncing || library.pending}
         onclick={() => void act(library.refresh())}
       >
         <RefreshCw class={library.syncing ? 'motion-safe:animate-spin' : ''} size={17} />
-      </button>
-      <div class="user-menu" bind:this={userMenuEl}>
-        <button
-          class="avatar"
-          aria-label="Account menu"
-          aria-haspopup="menu"
-          aria-expanded={userMenuOpen}
-          onclick={() => (userMenuOpen = !userMenuOpen)}
-        >
-          {user.name.slice(0, 1).toUpperCase()}
-        </button>
-        {#if userMenuOpen}
-          <div class="dropdown" role="menu" aria-label="Account menu">
-            <div class="dropdown-header">
-              <strong class="truncate">{user.name}</strong>
-              <small class="truncate">{user.email}</small>
-            </div>
+      </Button>
+      <DropdownMenu.Root bind:open={userMenuOpen}>
+        <DropdownMenu.Trigger aria-label="Account menu">
+          {#snippet child({ props })}
             <button
+              {...props}
               type="button"
-              role="menuitem"
-              class="dropdown-item"
-              onclick={() => {
-                userMenuOpen = false;
-                openAccount();
+              aria-label="Account menu"
+              class="avatar inline-flex size-9 shrink-0 items-center justify-center rounded-full focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+            >
+              <Avatar.Root class="size-9">
+                <Avatar.Fallback class="bg-[#cba6f7] font-semibold text-background">
+                  {user.name.slice(0, 1).toUpperCase()}
+                </Avatar.Fallback>
+              </Avatar.Root>
+            </button>
+          {/snippet}
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Content align="end" aria-label="Account menu" class="w-auto min-w-52">
+          <DropdownMenu.Label class="grid gap-0.5 font-normal">
+            <strong class="truncate text-sm font-semibold text-foreground">{user.name}</strong>
+            <small class="truncate text-xs text-muted-foreground">{user.email}</small>
+          </DropdownMenu.Label>
+          <DropdownMenu.Separator />
+          <DropdownMenu.Item onSelect={openAccount}>
+            <Settings size={15} />Account settings
+          </DropdownMenu.Item>
+          {#if user.admin === true}
+            <DropdownMenu.Item
+              class={tab === 'Admin' ? 'bg-primary/10 text-primary' : ''}
+              onSelect={() => {
+                tab = 'Admin';
               }}
             >
-              <Settings size={15} />Account settings
-            </button>
-            {#if user.admin === true}
-              <button
-                type="button"
-                role="menuitem"
-                class={['dropdown-item', { active: tab === 'Admin' }]}
-                onclick={() => {
-                  userMenuOpen = false;
-                  tab = 'Admin';
-                }}
-              >
-                <Shield size={15} />Admin panel
-              </button>
-            {/if}
-          </div>
-        {/if}
-      </div>
+              <Shield size={15} />Admin panel
+            </DropdownMenu.Item>
+          {/if}
+        </DropdownMenu.Content>
+      </DropdownMenu.Root>
     </div>
   </div>
 </header>
 <main class="wrap">
-  {#if message}<p role="alert" class="mb-4">
-      {message} <button class="link" onclick={() => (message = '')}>Dismiss</button>
-    </p>{/if}
-  {#if library.warning || library.stale}<p role="alert" class="mb-4">
-      {#if library.stale}Data may be stale.
-      {/if}{library.warning}
+  {#if message}
+    <Alert.Root variant="destructive" class="mb-4 flex items-center justify-between gap-3">
+      <Alert.Description>{message}</Alert.Description>
+      <Button variant="link" size="sm" class="h-auto p-0" onclick={() => (message = '')}>
+        Dismiss
+      </Button>
+    </Alert.Root>
+  {/if}
+  {#if library.warning || library.stale}
+    <Alert.Root
+      variant="destructive"
+      class="mb-4 flex flex-wrap items-center justify-between gap-3"
+    >
+      <Alert.Description>
+        {#if library.stale}Data may be stale.
+        {/if}{library.warning}
+      </Alert.Description>
       {#if editing === undefined && editingUntracked === null}
-        <button
-          class="link"
+        <Button
+          variant="link"
+          size="sm"
+          class="h-auto p-0"
           aria-busy={library.syncing || library.pending}
           disabled={library.syncing || library.pending}
           onclick={sync}
         >
           {library.syncing || library.pending ? 'Retrying…' : 'Retry'}
-        </button>
+        </Button>
       {/if}
-    </p>{/if}
+    </Alert.Root>
+  {/if}
   <div class="between mb-7">
     <h1>{tab === 'Library' ? 'My library' : tab === 'Admin' ? 'Admin panel' : tab}</h1>
     {#if tab !== 'Admin'}
-      <button class="primary" onclick={() => openEditor(null)}><Plus size={19} />Add</button>
+      <Button size="lg" class="font-bold" onclick={() => openEditor(null)}>
+        <Plus size={19} />Add
+      </Button>
     {/if}
   </div>
   {#if tab === 'Admin' && user.admin === true}
     <AdminPanel {library} onRevoked={() => (tab = 'Library')} />
   {:else if library.loading}
-    <p class="line" role="status">
+    <p class="line text-muted-foreground" role="status">
       <LoaderCircle class="motion-safe:animate-spin" size={18} />Loading library…
     </p>
   {:else if library.stale && !library.items.length && !library.catalog.length}
@@ -464,7 +488,11 @@
   {:else if tab === 'History'}
     {#each views as view, i (`${view.item.entry.id}-${i}`)}
       {#if isEditableEntry(view.item.entry)}
-        <button class="row" onclick={() => openEditor(view.item)}>
+        <button
+          type="button"
+          class="row transition-colors hover:bg-secondary/60"
+          onclick={() => openEditor(view.item)}
+        >
           {@render historyLabel(view)}
         </button>
       {:else}
@@ -478,21 +506,27 @@
       <div class="row">
         <span>{i + 1}</span>
         {#if isEditableEntry(item.entry)}
-          <button class="grow min-w-0 justify-start!" onclick={() => openEditor(item)}>
+          <button
+            type="button"
+            class="flex min-w-0 grow items-center justify-start gap-3 rounded-md py-1 text-left transition-colors hover:text-primary"
+            onclick={() => openEditor(item)}
+          >
             {@render poster(item.entry)}<strong>
               {item.entry.title}
             </strong>{#if partContext(item.entry)}<span>{partContext(item.entry)}</span>{/if}
           </button>
         {:else}
-          <div class="line grow min-w-0">
+          <div class="line min-w-0 grow">
             {@render poster(item.entry)}<strong>
               {item.entry.title}
             </strong>{#if partContext(item.entry)}<span>{partContext(item.entry)}</span>{/if}
           </div>
         {/if}
         <span>{priorities[item.tracking.priority]}</span>
-        <button
-          class="icon"
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          class="text-muted-foreground hover:text-foreground"
           aria-label={moveUp ? `Moving ${item.entry.title} up…` : `Move ${item.entry.title} up`}
           aria-busy={moveUp}
           disabled={!!moving || i === 0}
@@ -500,9 +534,11 @@
         >
           {#if moveUp}<LoaderCircle class="motion-safe:animate-spin" size={18} />
           {:else}<ChevronUp size={18} />{/if}
-        </button>
-        <button
-          class="icon"
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          class="text-muted-foreground hover:text-foreground"
           aria-label={moveDown
             ? `Moving ${item.entry.title} down…`
             : `Move ${item.entry.title} down`}
@@ -512,7 +548,7 @@
         >
           {#if moveDown}<LoaderCircle class="motion-safe:animate-spin" size={18} />
           {:else}<ChevronDown size={18} />{/if}
-        </button>
+        </Button>
       </div>
     {:else}<p>Set a movie’s status to Queued to plan what to watch next.</p>{/each}
   {:else if tab === 'Library' && !library.items.length}
@@ -521,9 +557,9 @@
       <p>
         Save movies and TV for later, pick what to watch next and keep a record of every viewing.
       </p>
-      <button class="primary" onclick={() => openEditor(null)}>
+      <Button size="lg" class="font-bold" onclick={() => openEditor(null)}>
         <Plus size={18} />Add your first entry
-      </button>
+      </Button>
     </section>
   {:else}
     {#if tab === 'Library' && (watching.length || watchingSeries.length)}
@@ -533,21 +569,31 @@
           {#if item.entry.format === 'movie' && item.tracking.progress.format === 'movie'}
             {@const runtime = item.entry.metadata.runtime}
             {@const minutes = item.tracking.progress.minutes}
-            <button class="watching-card watching-movie" onclick={() => openEditor(item)}>
+            <button
+              type="button"
+              class="watching-card watching-movie border border-border bg-card text-card-foreground transition-colors hover:border-input hover:bg-secondary/50"
+              onclick={() => openEditor(item)}
+            >
               {@render poster(item.entry)}
               <div class="min-w-0 grow">
                 <h3 class="truncate">{item.entry.title}</h3>
                 <p>{minutes}{runtime ? ' / ' + runtime : ''} min</p>
                 {#if runtime}<progress value={minutes} max={runtime}></progress>{/if}
               </div>
-              <Play size={19} class="shrink-0 text-[var(--muted)]" />
+              <Play size={19} class="shrink-0 text-muted-foreground" />
             </button>
           {/if}
         {/each}
         {#each watchingSeries as { root, next, rollup } (root.id)}
           {@const nextText = `Next: ${partLabel(next)} · ${next.title}`}
-          <div class="watching-card watching-series">
-            <button class="watching-main" onclick={() => openSeriesGroup(root)}>
+          <Card.Root
+            class="watching-card watching-series gap-0 border border-border py-0 ring-0 transition-colors hover:border-input"
+          >
+            <button
+              type="button"
+              class="watching-main transition-colors hover:bg-secondary/50"
+              onclick={() => openSeriesGroup(root)}
+            >
               {@render poster(root)}
               <div class="min-w-0 grow">
                 <h3 class="truncate">{root.title}</h3>
@@ -556,15 +602,16 @@
                   ></progress>{/if}
               </div>
             </button>
-            <button
-              class="watching-action"
+            <Button
+              variant="ghost"
+              class="watching-action h-auto rounded-none border-t border-border bg-white/[0.02] py-2.5 text-[13px] font-medium text-foreground hover:bg-secondary/60 hover:text-primary"
               disabled={library.pending}
               aria-busy={library.pending}
               onclick={() => act(library.setEpisodeWatched(next.id, true))}
             >
               <Check size={15} />Mark watched
-            </button>
-          </div>
+            </Button>
+          </Card.Root>
         {/each}
       </div>
     {/if}
@@ -572,6 +619,7 @@
       <MediaExplorer
         context={libraryExplorer}
         {controller}
+        {library}
         fieldPreferences={library.fieldPreferences}
         filterPresets={library.filterPresets}
         displayPresets={library.displayPresets}
@@ -591,25 +639,32 @@
       />
     {/snippet}
     {#if tab === 'Library'}
-      {#if library.layoutPending}<p role="status">Saving Explorers…</p>{/if}
+      {#if library.layoutPending}
+        <p class="mb-3 text-sm text-muted-foreground" role="status">Saving Explorers…</p>
+      {/if}
       {#if library.layoutError}
-        <p role="alert">
-          {library.layoutError}
+        <Alert.Root
+          variant="destructive"
+          class="mb-4 flex flex-wrap items-center justify-between gap-3"
+        >
+          <Alert.Description>{library.layoutError}</Alert.Description>
           {#if library.layoutRetryable}
-            <button
-              class="secondary"
+            <Button
+              variant="secondary"
+              size="sm"
               disabled={library.layoutPending}
               onclick={() => void library.retryExplorerLayout()}
             >
               Retry Explorers
-            </button>
+            </Button>
           {/if}
-        </p>
+        </Alert.Root>
       {/if}
       {#snippet explorerAction(label: string, action: () => void, disabled: boolean, name = label)}
-        <button
-          type="button"
-          class="dropdown-item"
+        <Button
+          variant="ghost"
+          size="sm"
+          class="w-full justify-start px-2.5 font-normal text-foreground hover:bg-accent hover:text-accent-foreground"
           aria-label={name}
           {disabled}
           onclick={() => {
@@ -618,28 +673,37 @@
           }}
         >
           {label}
-        </button>
+        </Button>
       {/snippet}
       {#each library.explorers as controller, index (controller.id)}
         {@const layoutBusy = library.layoutPending || library.layoutRetryable}
         {@const expanded = explorerMenu?.id === controller.id}
+        {@const renameInputId = `${idPrefix}-rename-${controller.id}`}
         <section aria-label={controller.name} class="mb-6">
           <div class="between mb-4">
             <div class="flex flex-wrap items-center gap-2.5">
               <h2>{controller.name}</h2>
               {#if controller.pendingAction === 'working'}
-                <span class="explorer-status" role="status">
+                <span
+                  class="inline-flex items-center gap-1.5 text-[13px] text-muted-foreground"
+                  role="status"
+                >
                   <LoaderCircle class="motion-safe:animate-spin" size={14} />
                   Saving view…
                 </span>
               {:else if controller.statusMessage}
-                <span class="explorer-status" role="status">{controller.statusMessage}</span>
+                <span
+                  class="inline-flex items-center gap-1.5 text-[13px] text-muted-foreground"
+                  role="status"
+                >
+                  {controller.statusMessage}
+                </span>
               {/if}
             </div>
             <div class="relative">
-              <button
-                type="button"
-                class="secondary"
+              <Button
+                variant="secondary"
+                size="icon-sm"
                 aria-label={`${controller.name} options`}
                 title="Explorer options"
                 aria-expanded={expanded}
@@ -650,9 +714,11 @@
                 }}
               >
                 <Ellipsis size={18} />
-              </button>
+              </Button>
               {#if expanded}
-                <div class="dropdown">
+                <div
+                  class="absolute top-[calc(100%+0.5rem)] right-0 z-30 grid min-w-44 gap-0.5 rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md"
+                >
                   {@render explorerAction(
                     'Rename',
                     () => {
@@ -686,36 +752,42 @@
           </div>
           {#if renaming === controller.id}
             <form
-              class="flex gap-2 mb-4"
+              class="mb-4 flex flex-wrap items-end gap-2"
               onsubmit={(event) => {
                 event.preventDefault();
                 void renameExplorer(controller.id);
               }}
             >
-              <label>
-                Explorer name <input required maxlength="120" bind:value={explorerName} />
-              </label>
-              <button
-                class="secondary"
+              <div class="grid min-w-0 flex-1 gap-1.5">
+                <Label for={renameInputId}>Explorer name</Label>
+                <Input
+                  id={renameInputId}
+                  class="bg-card"
+                  required
+                  maxlength={120}
+                  bind:value={explorerName}
+                />
+              </div>
+              <Button
+                type="submit"
+                variant="secondary"
                 disabled={library.layoutPending || library.layoutRetryable || !explorerName.trim()}
               >
                 Rename
-              </button>
-              <button type="button" class="secondary" onclick={() => (renaming = undefined)}>
-                Cancel
-              </button>
+              </Button>
+              <Button variant="outline" onclick={() => (renaming = undefined)}>Cancel</Button>
             </form>
           {/if}
           {@render explorerView(controller)}
         </section>
       {/each}
-      <button
-        class="secondary"
+      <Button
+        variant="secondary"
         disabled={library.layoutPending || library.layoutRetryable}
         onclick={() => void library.addExplorer()}
       >
         <Plus size={16} />Add Explorer
-      </button>
+      </Button>
     {/if}
   {/if}
 </main>
@@ -741,139 +813,105 @@
     untracked={editingUntracked}
     close={closeEditor}
   />{/if}
-<dialog
-  bind:this={account}
-  onclose={() => {
-    accountError = '';
+<Dialog.Root
+  bind:open={accountOpen}
+  onOpenChange={(next) => {
+    if (!next) accountError = '';
   }}
-  aria-label="Account settings"
 >
-  <div class="between mb-4">
-    <h2>{user.name}</h2>
-    <button
-      bind:this={closeAccount}
-      class="icon"
-      onclick={() => account.close()}
-      aria-label="Close"
-    >
-      <X size={20} />
-    </button>
-  </div>
-  <p>{user.email}</p>
-  {#if user.admin === true}
-    {#key user.id}
-      <Administrators
-        {library}
-        userId={user.id}
-        visible={true}
-        disabled={signingOut || !!linkingProvider}
-        focusAccount={() => closeAccount.focus()}
-      />
-    {/key}
-  {/if}
-  {#each session.providers as provider (provider.id)}
-    <button
-      class="secondary mt-4 w-full"
-      aria-busy={linkingProvider === provider.id}
-      disabled={!!linkingProvider || signingOut || session.linked.includes(provider.id)}
-      onclick={() => linkProvider(provider.id)}
-    >
-      {#if linkingProvider === provider.id}
-        <LoaderCircle class="motion-safe:animate-spin" size={16} />{provider.name} · Linking…
-      {:else}
-        {provider.name} · {session.linked.includes(provider.id) ? 'Linked' : 'Link account'}
-      {/if}
-    </button>
-  {/each}
-  <div class="between my-6">
-    <button class="secondary" disabled={library.loading} onclick={download}>
-      <Download size={16} />Export JSON
-    </button>
-    <button
-      class="link"
-      aria-busy={signingOut}
-      disabled={signingOut || !!linkingProvider || library.pending}
-      onclick={() => signOut()}
-    >
-      {#if signingOut}<LoaderCircle class="motion-safe:animate-spin" size={16} />Signing out…
-      {:else}<LogOut size={16} />Sign out{/if}
-    </button>
-  </div>
-  {#if accountError}<p role="alert">{accountError}</p>{/if}
-  <small>This product uses the TMDB API but is not endorsed or certified by TMDB.</small>
-</dialog>
+  <Dialog.Content
+    showCloseButton={false}
+    class="max-h-[92dvh] gap-4 overflow-y-auto sm:max-w-[520px]"
+  >
+    <Dialog.Header class="flex flex-row items-start justify-between gap-3 space-y-0">
+      <div class="grid min-w-0 gap-1">
+        <Dialog.Title class="font-display text-xl font-extrabold tracking-tight">
+          Account settings
+        </Dialog.Title>
+        <Dialog.Description class="truncate text-sm font-medium text-foreground">
+          {user.name}
+        </Dialog.Description>
+        <p class="truncate text-xs text-muted-foreground">{user.email}</p>
+      </div>
+      <Button
+        bind:ref={closeAccount}
+        variant="ghost"
+        size="icon-sm"
+        class="shrink-0 text-muted-foreground hover:text-foreground"
+        onclick={() => {
+          accountOpen = false;
+          accountError = '';
+        }}
+        aria-label="Close"
+      >
+        <X size={20} />
+      </Button>
+    </Dialog.Header>
+    {#if user.admin === true}
+      {#key user.id}
+        <Administrators
+          {library}
+          userId={user.id}
+          visible={true}
+          disabled={signingOut || !!linkingProvider}
+          focusAccount={() => closeAccount?.focus()}
+        />
+      {/key}
+    {/if}
+    {#if session.providers.length}
+      <div class="grid gap-2">
+        {#each session.providers as provider (provider.id)}
+          <Button
+            variant="secondary"
+            class="w-full"
+            aria-busy={linkingProvider === provider.id}
+            disabled={!!linkingProvider || signingOut || session.linked.includes(provider.id)}
+            onclick={() => linkProvider(provider.id)}
+          >
+            {#if linkingProvider === provider.id}
+              <LoaderCircle class="motion-safe:animate-spin" size={16} />{provider.name} · Linking…
+            {:else}
+              {provider.name} · {session.linked.includes(provider.id) ? 'Linked' : 'Link account'}
+            {/if}
+          </Button>
+        {/each}
+      </div>
+    {/if}
+    <Separator />
+    <div class="between">
+      <Button variant="secondary" disabled={library.loading} onclick={download}>
+        <Download size={16} />Export JSON
+      </Button>
+      <Button
+        variant="link"
+        class="h-auto px-1"
+        aria-busy={signingOut}
+        disabled={signingOut || !!linkingProvider || library.pending}
+        onclick={() => signOut()}
+      >
+        {#if signingOut}<LoaderCircle class="motion-safe:animate-spin" size={16} />Signing out…
+        {:else}<LogOut size={16} />Sign out{/if}
+      </Button>
+    </div>
+    {#if accountError}
+      <Alert.Root variant="destructive">
+        <Alert.Description>{accountError}</Alert.Description>
+      </Alert.Root>
+    {/if}
+    <small class="text-xs text-muted-foreground">
+      This product uses the TMDB API but is not endorsed or certified by TMDB.
+    </small>
+  </Dialog.Content>
+</Dialog.Root>
 
 <style>
   .wrap {
     width: min(1160px, 92%);
     margin: auto;
   }
-  header {
-    border-bottom: 1px solid var(--line);
-    background: var(--base);
-  }
-  header .wrap {
-    min-height: 76px;
-  }
   nav {
     display: flex;
     gap: 5px;
-  }
-  nav button {
-    padding: 11px 16px;
-    color: var(--muted);
-  }
-  nav button:hover,
-  .active {
-    color: var(--accent);
-    background: #b4befe16;
-  }
-  .avatar {
-    width: 36px;
-    height: 36px;
-    border-radius: 50%;
-    color: var(--panel);
-    background: #cba6f7;
-  }
-  .user-menu {
-    position: relative;
-  }
-  .dropdown {
-    position: absolute;
-    right: 0;
-    top: calc(100% + 8px);
-    min-width: 210px;
-    padding: 6px;
-    border-radius: 12px;
-    background: var(--panel);
-    border: 1px solid var(--line);
-    box-shadow: 0 12px 28px #00000055;
-    display: grid;
-    gap: 2px;
-    z-index: 30;
-  }
-  .dropdown-header {
-    display: grid;
-    padding: 8px 10px;
-    border-bottom: 1px solid var(--line);
-    margin-bottom: 4px;
-  }
-  .dropdown-item {
-    width: 100%;
-    justify-content: flex-start;
-    padding: 9px 10px;
-    border-radius: 8px;
-    color: var(--text);
-  }
-  .dropdown-item:hover {
-    background: var(--surface);
-  }
-  .explorer-status {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 13px;
-    color: var(--muted);
   }
   main.wrap {
     padding: 44px 0 100px;
@@ -889,7 +927,7 @@
   .empty p {
     margin: 12px 0 28px;
     max-width: 320px;
-    color: var(--text);
+    color: var(--foreground);
     font-size: 16px;
   }
   .empty h2 {
@@ -925,7 +963,7 @@
   .row span {
     font-weight: 400;
     font-size: 13px;
-    color: var(--muted);
+    color: var(--muted-foreground);
   }
   .row {
     display: flex;
@@ -934,7 +972,7 @@
     text-align: left;
     width: 100%;
     padding: 12px;
-    border-bottom: 1px solid var(--line);
+    border-bottom: 1px solid var(--border);
   }
   .row .poster,
   .watching .poster {
@@ -963,13 +1001,8 @@
   .watching-card {
     flex: 0 0 min(340px, 88%);
     min-width: 0;
-    background: var(--base);
-    border: 1px solid var(--line);
     border-radius: 12px;
     overflow: hidden;
-  }
-  .watching-card:hover {
-    border-color: #45475a;
   }
   .watching-movie,
   .watching-main {
@@ -991,26 +1024,17 @@
   }
   .watching-action {
     width: 100%;
-    padding: 9px 14px;
-    border-radius: 0;
-    border-top: 1px solid var(--line);
-    background: #ffffff05;
-    color: var(--text);
-    font-size: 13px;
     gap: 6px;
   }
   .watching-card p {
     margin-top: 4px;
     font-weight: 400;
     font-size: 13px;
-    color: var(--muted);
+    color: var(--muted-foreground);
   }
   .watching-movie:focus-visible,
-  .watching-card > button:focus-visible {
+  .watching-card > :global(button:focus-visible) {
     outline-offset: -2px;
-  }
-  .watching-card > button:enabled:active {
-    translate: none;
   }
   progress {
     appearance: none;
@@ -1021,25 +1045,16 @@
     border: 0;
     border-radius: 4px;
     overflow: hidden;
-    background: #45475a;
+    background: var(--input);
   }
   progress::-webkit-progress-bar {
-    background: #45475a;
+    background: var(--input);
   }
   progress::-webkit-progress-value {
-    background: var(--accent);
+    background: var(--primary);
   }
   progress::-moz-progress-bar {
-    background: var(--accent);
-  }
-  button.row:hover,
-  .watching-movie:hover,
-  .watching-main:hover {
-    background: var(--surface);
-  }
-  .watching-action:hover:not(:disabled) {
-    background: var(--surface);
-    color: var(--accent);
+    background: var(--primary);
   }
   @media (max-width: 820px) {
     nav {
@@ -1047,10 +1062,10 @@
       z-index: 2;
       inset: auto 0 0;
       padding: 10px 4px calc(10px + env(safe-area-inset-bottom));
-      background: var(--base);
-      border-top: 1px solid var(--line);
+      background: var(--card);
+      border-top: 1px solid var(--border);
     }
-    nav button {
+    nav :global(.nav-tab) {
       flex: 1;
       flex-direction: column;
       padding: 6px 0;

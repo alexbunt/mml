@@ -1,5 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { Button } from './components/ui/button/index.js';
+  import { Textarea } from './components/ui/textarea/index.js';
+  import { Label } from './components/ui/label/index.js';
+  import * as Alert from './components/ui/alert/index.js';
   import type { Library } from './library.svelte';
   import type { CatalogEntry } from './catalog';
 
@@ -98,60 +102,80 @@
   }
 </script>
 
-<h3>{entry.title}</h3>
-{#if loading}
-  <p role="status">Loading notes…</p>
-{:else if loaded}
-  <form
-    class="grid gap-5"
-    onsubmit={(event) => {
-      event.preventDefault();
-      void save();
-    }}
+<div class="grid gap-4">
+  <h3 class="text-base font-bold text-foreground">{entry.title}</h3>
+  {#if loading}
+    <p role="status" class="text-sm text-muted-foreground">Loading notes…</p>
+  {:else if loaded}
+    <form
+      class="grid gap-4"
+      onsubmit={(event) => {
+        event.preventDefault();
+        void save();
+      }}
+    >
+      <Label class="grid gap-1.5 text-sm font-medium text-foreground">
+        Private notes
+        <Textarea
+          bind:value={notes}
+          maxlength={20000}
+          rows={4}
+          readonly={saving || conflict || library.retryableWrite}
+        />
+      </Label>
+      {#if conflict}
+        <p class="text-sm font-medium text-foreground">Confirmed notes:</p>
+        <Textarea aria-label="Confirmed notes" value={confirmed} readonly rows={4} />
+        <p class="text-sm text-muted-foreground">Copy your draft before starting a new edit.</p>
+        <div class="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" onclick={() => navigator.clipboard.writeText(notes)}>
+            Copy draft
+          </Button>
+          <Button
+            variant="secondary"
+            disabled={!confirmedLoaded}
+            onclick={() => {
+              notes = confirmed;
+              version = confirmedVersion;
+              conflict = false;
+              error = '';
+            }}
+          >
+            Start new edit
+          </Button>
+        </div>
+      {:else}
+        <Button type="submit" disabled={saving || library.retryableWrite}>Save notes</Button>
+      {/if}
+    </form>
+  {/if}
+  {#if error}
+    <Alert.Root variant="destructive">
+      <Alert.Description>{error}</Alert.Description>
+    </Alert.Root>
+  {/if}
+  {#if !loading && !loaded}
+    <div>
+      <Button variant="secondary" onclick={() => void load()}>Retry</Button>
+    </div>
+  {:else if conflict && !confirmedLoaded && !loading}
+    <div>
+      <Button variant="secondary" onclick={() => void load(true)}>Retry read</Button>
+    </div>
+  {:else if retryDraft && library.retryableWrite}
+    <div>
+      <Button variant="secondary" disabled={saving} onclick={() => void save(true)}>Retry</Button>
+    </div>
+  {/if}
+  {#if status}
+    <p role="status" class="text-sm text-muted-foreground">{status}</p>
+  {/if}
+  <Button
+    variant="link"
+    class="h-auto justify-self-start px-0"
+    disabled={saving || loading}
+    onclick={close}
   >
-    <label>
-      Private notes<textarea
-        bind:value={notes}
-        maxlength="20000"
-        rows="4"
-        readonly={saving || conflict || library.retryableWrite}></textarea>
-    </label>
-    {#if conflict}
-      <p>Confirmed notes:</p>
-      <textarea aria-label="Confirmed notes" value={confirmed} readonly rows="4"></textarea>
-      <p>Copy your draft before starting a new edit.</p>
-      <button type="button" class="secondary" onclick={() => navigator.clipboard.writeText(notes)}>
-        Copy draft
-      </button>
-      <button
-        type="button"
-        class="secondary"
-        disabled={!confirmedLoaded}
-        onclick={() => {
-          notes = confirmed;
-          version = confirmedVersion;
-          conflict = false;
-          error = '';
-        }}
-      >
-        Start new edit
-      </button>
-    {:else}
-      <button type="submit" class="primary" disabled={saving || library.retryableWrite}>
-        Save notes
-      </button>
-    {/if}
-  </form>
-{/if}
-{#if error}<p role="alert">{error}</p>{/if}
-{#if !loading && !loaded}
-  <button type="button" class="secondary" onclick={() => void load()}>Retry</button>
-{:else if conflict && !confirmedLoaded && !loading}
-  <button type="button" class="secondary" onclick={() => void load(true)}>Retry read</button>
-{:else if retryDraft && library.retryableWrite}
-  <button type="button" class="secondary" disabled={saving} onclick={() => void save(true)}>
-    Retry
-  </button>
-{/if}
-{#if status}<p role="status">{status}</p>{/if}
-<button type="button" class="link" disabled={saving || loading} onclick={close}>Back</button>
+    Back
+  </Button>
+</div>

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import {
     ArrowLeft,
@@ -16,6 +16,16 @@
     RefreshCw
   } from '@lucide/svelte';
   import { z } from 'zod';
+  import { Badge } from './components/ui/badge/index.js';
+  import { Button } from './components/ui/button/index.js';
+  import { Input } from './components/ui/input/index.js';
+  import { Label } from './components/ui/label/index.js';
+  import { NativeSelect } from './components/ui/native-select/index.js';
+  import { Textarea } from './components/ui/textarea/index.js';
+  import { Toggle } from './components/ui/toggle/index.js';
+  import * as Alert from './components/ui/alert/index.js';
+  import * as Dialog from './components/ui/dialog/index.js';
+  import * as Tabs from './components/ui/tabs/index.js';
   import {
     catalogCandidateSchema,
     catalogEntrySchema,
@@ -29,6 +39,8 @@
   import type { Library } from './library.svelte';
   import SeasonBrowser from './SeasonBrowser.svelte';
   import PrivateNotes from './PrivateNotes.svelte';
+  import TagInput from './TagInput.svelte';
+  import { collectTags } from './tag-colors';
   import {
     changeStatus,
     libraryEntrySchema,
@@ -156,7 +168,8 @@
     sourceItem: SeriesItem;
     isUntracked: boolean;
     hasSavedRecord: boolean;
-    tags: string;
+    tags: string[];
+    tagDraft: string;
     originalStatus: TrackingStatus | undefined;
     originalHistory: HistoryEntry[];
     autoHistory: boolean;
@@ -199,7 +212,12 @@
     untracked?: EditableEntry | null;
     close: () => void;
   } = $props();
-  let dialog: HTMLDialogElement;
+
+  let dialogOpen = $state(false);
+  let searchInputEl = $state<HTMLInputElement | null>(null);
+  let titleInputEl = $state<HTMLInputElement | null>(null);
+  let statusSelectEl = $state<HTMLSelectElement | null>(null);
+  let cancelDeleteBtn = $state<HTMLElement | null>(null);
   let item = $state<EditableItem>();
   let sourceItem = $state.raw<EditableItem>();
   let isUntracked = $state(false);
@@ -209,9 +227,12 @@
   let entry = $state<MediaEntry>();
   let notesEntry = $state<EditableEntry>();
   let previewSeasonCount = $state<number | null>(null);
+  const uid = $props.id();
+  const tagsInputId = `${uid}-tags`;
   let query = $state('');
   let searchFormat = $state<SearchFormat>('all');
-  let tags = $state('');
+  let tags = $state<string[]>([]);
+  let tagDraft = $state('');
   let results = $state.raw<MediaCandidate[]>([]);
   let searchedQuery = $state('');
   let searchedFormat = $state<SearchFormat>('all');
@@ -304,6 +325,18 @@
         normalize(candidate.title) === title
     );
   });
+
+  $effect(() => {
+    if (titleInputEl) {
+      titleInputEl.focus();
+      titleInputEl.select();
+    }
+  });
+
+  $effect(() => {
+    if (cancelDeleteBtn) cancelDeleteBtn.focus();
+  });
+
   async function cacheSeason(season: SeasonEntry) {
     const id = library.canonicalIdOf(season.id);
     if (!isTmdbSeason(season)) return;
@@ -330,7 +363,8 @@
     item = structuredClone(target);
     isUntracked = targetUntracked;
     hasSavedRecord = savedRecord;
-    tags = target.tracking.tags.join(', ');
+    tags = [...target.tracking.tags];
+    tagDraft = '';
     originalStatus = target.tracking.status;
     originalProgress = progressValueOf(target) ?? 0;
     autoProgress = false;
@@ -389,7 +423,8 @@
         sourceItem: structuredClone(sourceItem),
         isUntracked,
         hasSavedRecord,
-        tags,
+        tags: [...tags],
+        tagDraft,
         originalStatus,
         originalHistory: $state.snapshot(originalHistory),
         autoHistory,
@@ -416,7 +451,8 @@
     sourceItem = structuredClone(saved.sourceItem);
     isUntracked = saved.isUntracked;
     hasSavedRecord = saved.hasSavedRecord;
-    tags = saved.tags;
+    tags = [...saved.tags];
+    tagDraft = saved.tagDraft;
     originalStatus = saved.originalStatus;
     originalHistory = structuredClone(saved.originalHistory);
     autoHistory = saved.autoHistory;
@@ -436,7 +472,7 @@
     } else if (untracked) {
       void loadCatalogEntry(untracked, recordFor(untracked.id));
     }
-    dialog.showModal();
+    dialogOpen = true;
     if (refreshTarget && hasTmdbMediaReference(refreshTarget)) {
       void library.refreshMedia(refreshTarget).catch(() => {});
     }
@@ -488,16 +524,6 @@
 
   function focus(element: HTMLElement) {
     element.focus();
-  }
-
-  function focusSearch(input: HTMLInputElement) {
-    // The search field can mount before the dialog opens.
-    void tick().then(() => input.focus());
-  }
-
-  function focusTitle(input: HTMLInputElement) {
-    input.focus();
-    input.select();
   }
 
   function appendViewing() {
@@ -624,14 +650,7 @@
   function draftTracking() {
     if (!item) return undefined;
     const tracking = $state.snapshot(item.tracking);
-    tracking.tags = [
-      ...new Set(
-        tags
-          .split(',')
-          .map((tag) => tag.trim())
-          .filter(Boolean)
-      )
-    ];
+    tracking.tags = collectTags(tags, tagDraft);
     return tracking;
   }
 
@@ -839,16 +858,16 @@
 </script>
 
 {#snippet preview(data: CatalogCandidate, focusHeading = false)}
-  <div class="line">
-    {#if data.poster}<img src={data.poster} alt="" width="92" />{/if}
-    <div>
-      <h3 tabindex="-1" {@attach focusHeading && focus}>
+  <div class="flex items-start gap-3">
+    {#if data.poster}<img src={data.poster} alt="" width="92" class="rounded-md" />{/if}
+    <div class="min-w-0">
+      <h3 class="text-base font-bold text-foreground" tabindex="-1" {@attach focusHeading && focus}>
         {data.title}{data.format !== 'series' && data.year ? ` ${data.year}` : ''}
       </h3>
       {#if data.format === 'movie' && data.metadata.runtime !== null}
-        <p class="text-sm">{data.metadata.runtime} min</p>
+        <p class="text-sm text-muted-foreground">{data.metadata.runtime} min</p>
       {:else if data.format === 'series'}
-        <p class="text-sm">
+        <p class="text-sm text-muted-foreground">
           {[
             'TV series',
             data.year,
@@ -860,7 +879,7 @@
             .join(' · ')}
         </p>
       {:else if data.format === 'season'}
-        <p class="text-sm">
+        <p class="text-sm text-muted-foreground">
           {[
             `Season ${data.metadata.number}`,
             data.metadata.airDate,
@@ -871,7 +890,7 @@
             .join(' · ')}
         </p>
       {:else if data.format === 'episode'}
-        <p class="text-sm">
+        <p class="text-sm text-muted-foreground">
           {[
             `Episode ${data.metadata.number}`,
             data.metadata.runtime != null && `${data.metadata.runtime} min`,
@@ -881,897 +900,843 @@
             .join(' · ')}
         </p>
       {/if}
-      {#if data.overview}<p class="mt-2 text-sm line-clamp-4">{data.overview}</p>{/if}
+      {#if data.overview}<p class="mt-2 line-clamp-4 text-sm text-muted-foreground">
+          {data.overview}
+        </p>{/if}
     </div>
   </div>
 {/snippet}
 
 {#snippet resultLabel(data: MediaCandidate)}
   {#if data.poster}
-    <img width="44" src={data.poster} alt="" />
+    <img width="44" src={data.poster} alt="" class="rounded-md" />
   {:else if data.format === 'series'}
-    <Tv size={22} />
+    <Tv class="size-5 shrink-0 text-muted-foreground" />
   {:else}
-    <Film size={22} />
+    <Film class="size-5 shrink-0 text-muted-foreground" />
   {/if}
-  <span class="grow">
+  <span class="min-w-0 grow">
     {data.title}
-    <small>{data.year ?? ''}</small>
-    <span class="badge">{data.format === 'series' ? 'TV' : 'Movie'}</span>
+    <small class="text-muted-foreground">{data.year ?? ''}</small>
+    <Badge
+      variant="secondary"
+      class="ml-1.5 h-5 px-1.5 text-[0.72rem] font-semibold text-muted-foreground"
+    >
+      {data.format === 'series' ? 'TV' : 'Movie'}
+    </Badge>
   </span>
 {/snippet}
 
-<dialog
-  bind:this={dialog}
-  onclose={close}
-  oncancel={(event) => {
-    event.preventDefault();
-    void requestClose();
+<Dialog.Root
+  open={dialogOpen}
+  onOpenChange={(next) => {
+    if (!next) void requestClose();
   }}
-  aria-labelledby="editor-title"
 >
-  <div class="between mb-6">
-    <h2 id="editor-title">{item ? formatMeta[item.entry.format].heading : 'Add media'}</h2>
-    <div class="header-actions">
-      {#if item && !confirmDelete && !notesEntry}
-        <button
-          type="button"
-          class={['fav-badge', { loved: item.tracking.favourite }]}
-          disabled={busy}
-          aria-pressed={item.tracking.favourite}
-          onclick={() => {
-            if (item) item.tracking.favourite = !item.tracking.favourite;
-          }}
-        >
-          <Heart size={15} fill={item.tracking.favourite ? 'currentColor' : 'none'} />Favourite
-        </button>
-      {/if}
-      <button class="icon" aria-label="Close" disabled={busy} onclick={() => void requestClose()}>
-        <X size={20} />
-      </button>
-    </div>
-  </div>
-  {#if notesEntry}
-    <PrivateNotes
-      {library}
-      entry={notesEntry}
-      close={() => (notesEntry = undefined)}
-      onBusy={(value) => (pending = value ? 'notes' : undefined)}
-    />
-  {:else if !item && !entry}
-    <div class="format-toggle mb-3" role="group" aria-label="Search format">
-      {#each [['all', 'All'], ['movie', 'Movies'], ['tv', 'TV']] as [value, label] (value)}
-        <button
-          type="button"
-          class={{ active: searchFormat === value }}
-          aria-pressed={searchFormat === value}
-          disabled={busy}
-          onclick={() => (searchFormat = value as SearchFormat)}
-        >
-          {label}
-        </button>
-      {/each}
-    </div>
-    <form
-      id="catalog-search"
-      class="line"
-      onsubmit={(e) => {
+  <Dialog.Content
+    showCloseButton={false}
+    class="max-h-[92dvh] gap-0 overflow-y-auto rounded-[18px] border border-border p-4.5 sm:max-w-[560px] sm:p-6"
+    onEscapeKeydown={(e) => {
+      e.preventDefault();
+      void requestClose();
+    }}
+    onInteractOutside={(e) => {
+      e.preventDefault();
+      void requestClose();
+    }}
+    onOpenAutoFocus={(e) => {
+      const target = searchInputEl ?? statusSelectEl;
+      if (target) {
         e.preventDefault();
-        void search();
-      }}
-    >
-      <input
-        type="search"
-        aria-label="Search movies and TV"
-        placeholder="Search catalog and TMDB"
-        {@attach focusSearch}
-        bind:value={query}
-        maxlength="200"
-        readonly={busy}
-        oninput={() => (message = '')}
-        required
-      />
-    </form>
-    <button class="link my-4" disabled={busy} onclick={() => startManual()}>
-      <Plus size={17} />Add manually
-    </button>
-    {#if matches.local.length}
-      <h3 class="my-2">Catalog</h3>
-      {#each matches.local as candidate (candidate.id)}
-        {@const inLibrary = library.isInLibrary(candidate)}
-        <button
-          type="button"
-          class="result"
-          disabled={inLibrary || busy}
-          aria-busy={pending === candidate.id}
-          onclick={() => add(candidate, true, candidate.id, true)}
-        >
-          {@render resultLabel(candidate)}
-          {#if pending === candidate.id}<LoaderCircle
-              size={16}
-              class="motion-safe:animate-spin"
-            />{/if}
-          <small>{inLibrary ? 'In library' : 'In catalog · Add to library'}</small>
-        </button>
-        {#if !inLibrary}
-          <button
-            type="button"
-            class="link"
+        target.focus();
+      }
+    }}
+  >
+    <div class="mb-6 flex items-center justify-between gap-3">
+      <Dialog.Title
+        class="font-display text-[22px] leading-[1.2] font-extrabold tracking-[-0.035em] text-foreground"
+      >
+        {item ? formatMeta[item.entry.format].heading : 'Add media'}
+      </Dialog.Title>
+      <div class="flex items-center gap-2">
+        {#if item && !confirmDelete && !notesEntry}
+          <Toggle
+            size="sm"
+            class={[
+              'h-8 gap-1.5 rounded-full px-3 text-xs',
+              item.tracking.favourite
+                ? 'bg-destructive/15 text-destructive hover:bg-destructive/20 hover:text-destructive aria-pressed:bg-destructive/15'
+                : 'bg-secondary text-muted-foreground hover:bg-secondary/80 hover:text-foreground'
+            ]}
             disabled={busy}
-            onclick={() => (notesEntry = candidate)}
-          >
-            Edit notes
-          </button>
-        {/if}
-        {#if candidate.format === 'series' && !inLibrary}
-          <button
-            type="button"
-            class="link"
-            disabled={busy}
-            aria-label={`Browse seasons for ${candidate.title}`}
-            onclick={() => {
-              void loadCatalogEntry(candidate);
-              if (hasTmdbMediaReference(candidate)) {
-                void library.refreshMedia(candidate).catch(() => {});
-              }
+            pressed={item.tracking.favourite}
+            onPressedChange={(pressed) => {
+              if (item) item.tracking.favourite = pressed;
             }}
           >
-            Browse seasons
-          </button>
+            <Heart
+              class="size-3.5"
+              fill={item.tracking.favourite ? 'currentColor' : 'none'}
+            />Favourite
+          </Toggle>
         {/if}
-      {/each}
-    {/if}
-    <button
-      class="link my-4"
-      type="submit"
-      form="catalog-search"
-      disabled={busy || !query.trim()}
-      aria-busy={pending === 'search'}
-    >
-      {#if pending === 'search'}
-        <LoaderCircle size={18} class="motion-safe:animate-spin" />Searching TMDB…
-      {:else}
-        <ChevronDown size={18} />Show more — search TMDB beyond catalog
-      {/if}
-    </button>
-    {#if matches.remote.length}
-      <h3 class="my-2">TMDB</h3>
-      {#each matches.remote as result (providerReferenceKey(result.references[0]))}
-        {@const externalId = result.references[0].externalId}
-        {@const reqKey = `${result.format}:${externalId}`}
-        <button
-          type="button"
-          class="result"
+        <Button
+          variant="ghost"
+          size="icon"
+          class="text-muted-foreground hover:text-foreground"
+          aria-label="Close"
           disabled={busy}
-          aria-busy={pending === reqKey}
-          onclick={() => search({ externalId, format: result.format })}
+          onclick={() => void requestClose()}
         >
-          {@render resultLabel(result)}
-          {#if pending === reqKey}
-            <LoaderCircle size={16} class="motion-safe:animate-spin" />
-            <small>Loading…</small>
-          {:else}
-            <Plus size={16} />
-          {/if}
-        </button>
-      {/each}
-    {:else if !busy && !matches.local.length && query.trim() && query.trim() === searchedQuery && searchedFormat === searchFormat}
-      <p role="status">No results found. Try a different title.</p>
-    {/if}
-  {:else if entry}
-    <form
-      class="grid gap-5"
-      onsubmit={(event) => {
-        event.preventDefault();
-        const track = event.submitter?.getAttribute('value') === 'library';
-        if (entry) void add(entry, track, track ? 'library' : 'catalog');
-      }}
-    >
-      {#if entry.references.length === 0}
-        <label>
-          Format<select
-            value={entry.format}
-            disabled={busy}
-            onchange={(e) => startManual(e.currentTarget.value as 'movie' | 'series')}
-          >
-            <option value="movie">Movie</option>
-            <option value="series">TV series</option>
-          </select>
-        </label>
-        <label>
-          Title<input
-            bind:value={entry.title}
-            {@attach focusTitle}
-            maxlength="500"
-            required
-            readonly={busy}
-          />
-        </label>
-        <div class="grid grid-cols-2 gap-4">
-          <label>
-            Year<input
-              type="number"
-              bind:value={entry.year}
-              min="1800"
-              max="9999"
-              readonly={busy}
-            />
-          </label>
-          {#if entry.format === 'movie'}
-            <label>
-              Runtime (min)<input
-                type="number"
-                min="1"
-                bind:value={entry.metadata.runtime}
-                readonly={busy}
-              />
-            </label>
-          {:else}
-            <label>
-              Airing status<select
-                value={entry.metadata.seriesStatus ?? 'unknown'}
-                disabled={busy}
-                onchange={(e) => {
-                  if (entry?.format === 'series') {
-                    entry.metadata.seriesStatus = seriesStatusSchema.parse(e.currentTarget.value);
-                  }
-                }}
-              >
-                {#each Object.entries(seriesStatusLabels) as [key, label] (key)}
-                  <option value={key}>{label}</option>
-                {/each}
-              </select>
-            </label>
-          {/if}
-        </div>
-        {#if manualMatch}
-          <p role="status">
-            Matches {manualMatch.title}{manualMatch.year ? ` (${manualMatch.year})` : ''} in the catalog.
-            You can still add a separate entry.
-          </p>
-        {/if}
-      {:else}
-        {@render preview(entry, true)}
-      {/if}
-      <div class="between actions">
-        <button class="link" type="button" disabled={busy} onclick={backToSearch}>Back</button>
-        <div class="add-actions">
-          <button type="submit" class="secondary" disabled={busy} aria-busy={pending === 'catalog'}>
-            {#if pending === 'catalog'}<LoaderCircle
-                size={18}
-                class="motion-safe:animate-spin"
-              />{/if}
-            Add to catalog
-          </button>
-          <button
-            type="submit"
-            value="library"
-            class="primary"
-            disabled={busy}
-            aria-busy={pending === 'library'}
-          >
-            {#if pending === 'library'}<LoaderCircle
-                size={18}
-                class="motion-safe:animate-spin"
-              />{/if}
-            Add to library
-          </button>
-        </div>
+          <X class="size-5" />
+        </Button>
       </div>
-    </form>
-  {:else if item && confirmDelete}
-    <p>
-      Remove {item.entry.title} from your library? Its tracking and viewing history will be retained.
-    </p>
-    <div class="line mt-5">
-      <button
-        class="secondary"
-        {@attach focus}
-        disabled={busy}
-        onclick={() => {
-          confirmDelete = false;
-          message = '';
+    </div>
+
+    {#if notesEntry}
+      <PrivateNotes
+        {library}
+        entry={notesEntry}
+        close={() => (notesEntry = undefined)}
+        onBusy={(value) => (pending = value ? 'notes' : undefined)}
+      />
+    {:else if !item && !entry}
+      <div
+        class="mb-3 inline-flex w-fit gap-1 rounded-lg bg-secondary p-1"
+        role="group"
+        aria-label="Search format"
+      >
+        {#each [['all', 'All'], ['movie', 'Movies'], ['tv', 'TV']] as [value, label] (value)}
+          <Button
+            variant="ghost"
+            size="sm"
+            class={[
+              'h-7 rounded-md px-3 text-sm',
+              searchFormat === value
+                ? 'bg-background font-semibold text-foreground hover:bg-background'
+                : 'text-muted-foreground hover:bg-transparent hover:text-foreground'
+            ]}
+            aria-pressed={searchFormat === value}
+            disabled={busy}
+            onclick={() => (searchFormat = value as SearchFormat)}
+          >
+            {label}
+          </Button>
+        {/each}
+      </div>
+      <form
+        id="catalog-search"
+        class="flex items-center gap-3"
+        onsubmit={(e) => {
+          e.preventDefault();
+          void search();
         }}
       >
-        Cancel
-      </button>
-      <button
-        class="danger"
+        <Input
+          bind:ref={searchInputEl}
+          type="search"
+          aria-label="Search movies and TV"
+          placeholder="Search catalog and TMDB"
+          bind:value={query}
+          maxlength={200}
+          readonly={busy}
+          oninput={() => (message = '')}
+          required
+        />
+      </form>
+      <Button
+        variant="link"
+        class="my-2 h-auto justify-self-start px-0"
         disabled={busy}
-        aria-busy={pending === 'remove'}
-        onclick={() => void remove()}
+        onclick={() => startManual()}
       >
-        {#if pending === 'remove'}
-          <LoaderCircle size={18} class="motion-safe:animate-spin" />Removing…
-        {:else}
-          {formatMeta[item.entry.format].remove}
-        {/if}
-      </button>
-    </div>
-  {:else if item}
-    {@const labels = statusLabels(item.entry.format)}
-    <form class="grid gap-5" onsubmit={(e) => e.preventDefault()}>
-      <fieldset disabled={!!saveError && !validationDraft} class="grid gap-5">
-        {#if stashedSeries}
-          <button
-            type="button"
-            class="link justify-self-start"
-            disabled={busy}
-            onclick={() => void backToSeries()}
-          >
-            <ArrowLeft size={15} />Back to {stashedSeries.canonicalSeries.title}
-          </button>
-        {/if}
-        {@render preview(item.entry)}
-        {#if refreshTarget && hasTmdbMediaReference(refreshTarget)}
-          <button
-            type="button"
-            class="link justify-self-start"
-            disabled={refreshingCatalog}
-            aria-busy={refreshingCatalog}
-            onclick={async () => {
-              refreshingCatalog = true;
-              refreshError = '';
-              try {
-                if (refreshTarget) await library.refreshMedia(refreshTarget, true);
-              } catch (error) {
-                refreshError =
-                  error instanceof Error ? error.message : 'Could not refresh from TMDB.';
-              } finally {
-                refreshingCatalog = false;
-              }
-            }}
-          >
-            <RefreshCw size={15} class={refreshingCatalog ? 'motion-safe:animate-spin' : ''} />
-            {refreshingCatalog ? 'Refreshing from TMDB…' : 'Refresh from TMDB'}
-          </button>
-          {#if refreshError}<p role="alert">{refreshError}</p>{/if}
-        {/if}
-        {#if canonicalSeries}
-          <div
-            class="format-toggle justify-self-start"
-            role="tablist"
-            aria-label="TV series sections"
-          >
+        <Plus class="size-4" />Add manually
+      </Button>
+      {#if matches.local.length}
+        <h3 class="my-2 text-sm font-bold text-foreground">Catalog</h3>
+        <div class="grid gap-1">
+          {#each matches.local as candidate (candidate.id)}
+            {@const inLibrary = library.isInLibrary(candidate)}
             <button
               type="button"
-              role="tab"
-              class={{ active: seriesTab === 'details' }}
-              aria-selected={seriesTab === 'details'}
-              disabled={busy}
-              onclick={() => {
-                syncAutoTrackedSeries();
-                seriesTab = 'details';
-              }}
+              class="flex w-full items-center gap-3.5 rounded-lg p-2 text-left transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-60"
+              disabled={inLibrary || busy}
+              aria-busy={pending === candidate.id}
+              onclick={() => add(candidate, true, candidate.id, true)}
             >
-              Details
+              {@render resultLabel(candidate)}
+              {#if pending === candidate.id}<LoaderCircle
+                  class="size-4 shrink-0 motion-safe:animate-spin"
+                />{/if}
+              <small class="shrink-0 text-xs text-muted-foreground">
+                {inLibrary ? 'In library' : 'In catalog · Add to library'}
+              </small>
             </button>
-            <button
-              type="button"
-              role="tab"
-              class={{ active: seriesTab === 'seasons' }}
-              aria-selected={seriesTab === 'seasons'}
-              disabled={busy}
-              onclick={() => (seriesTab = 'seasons')}
-            >
-              Seasons ({seriesSeasonCount})
-            </button>
-          </div>
-        {/if}
-        {#if canonicalSeries && seriesTab === 'seasons'}
-          <SeasonBrowser
-            {library}
-            series={canonicalSeries}
-            {busy}
-            expanded={expandedSeasons}
-            onEditEntry={(part) => void openPartEditor(part)}
-            onError={(err) => {
-              message = err;
-              retryAction = err && library.retryableWrite ? 'part' : undefined;
-            }}
-          />
-        {:else}
-          <div class="grid grid-cols-2 gap-4">
-            <label>
-              Status<select
-                {@attach focus}
-                disabled={busy}
-                value={item.tracking.status}
-                onchange={(e) => setStatus(trackingStatusSchema.parse(e.currentTarget.value))}
-              >
-                {#each Object.entries(labels) as [key, label] (key)}<option value={key}>
-                    {label}
-                  </option>{/each}
-              </select>
-            </label>
-            <label>
-              Priority<select bind:value={item.tracking.priority} disabled={busy}>
-                {#each Object.entries(priorities) as [key, label] (key)}<option value={key}>
-                    {label}
-                  </option>{/each}
-              </select>
-            </label>
-            {#if hasMinuteProgress(item)}
-              <label>
-                Progress (min)<input
-                  type="number"
-                  required
-                  min="0"
-                  disabled={busy ||
-                    (item.tracking.status === 'completed' && !!item.entry.metadata.runtime)}
-                  bind:value={item.tracking.progress.minutes}
-                  oninput={() => (autoProgress = false)}
-                />
-              </label>
-            {:else if isSeasonItem(item)}
-              <label>
-                Progress (%)<input
-                  type="number"
-                  required
-                  min="0"
-                  max="100"
-                  step="1"
+            {#if !inLibrary}
+              <div class="flex flex-wrap items-center gap-3 px-2 pb-1">
+                <Button
+                  variant="link"
+                  size="sm"
+                  class="h-auto px-0 py-0.5"
                   disabled={busy}
-                  bind:value={item.tracking.progress.percentage}
-                  oninput={() => (autoProgress = false)}
-                />
-              </label>
-            {/if}
-            <div class="rating-field">
-              <span class="field-label" id="rating-label">Rating</span>
-              <div class="rating-control">
-                <div
-                  class="stars"
-                  role="radiogroup"
-                  tabindex="-1"
-                  aria-labelledby="rating-label"
-                  onmouseleave={() => (hoverRating = null)}
+                  onclick={() => (notesEntry = candidate)}
                 >
-                  {#each [1, 2, 3, 4, 5] as star (star)}
-                    {@const fill = starFill(star, displayRating)}
-                    {@const halfScore = star * 2 - 1}
-                    {@const fullScore = star * 2}
-                    <span class="star-slot">
-                      <span class="star-empty" aria-hidden="true">
-                        <Star size={22} />
-                      </span>
-                      {#if fill > 0}
-                        <span
-                          class="star-fill"
-                          style:clip-path={`inset(0 ${100 - fill}% 0 0)`}
-                          aria-hidden="true"
-                        >
-                          <Star size={22} fill="currentColor" />
-                        </span>
-                      {/if}
-                      <button
-                        type="button"
-                        role="radio"
-                        class="star-half left"
-                        aria-label={starLabel(halfScore)}
-                        aria-checked={item.tracking.rating === halfScore}
-                        disabled={busy}
-                        onmouseenter={() => (hoverRating = halfScore)}
-                        onclick={() => {
-                          if (item) {
-                            item.tracking.rating =
-                              item.tracking.rating === halfScore ? null : halfScore;
-                          }
-                        }}
-                      ></button>
-                      <button
-                        type="button"
-                        role="radio"
-                        class="star-half right"
-                        aria-label={starLabel(fullScore)}
-                        aria-checked={item.tracking.rating === fullScore}
-                        disabled={busy}
-                        onmouseenter={() => (hoverRating = fullScore)}
-                        onclick={() => {
-                          if (item) {
-                            item.tracking.rating =
-                              item.tracking.rating === fullScore ? null : fullScore;
-                          }
-                        }}
-                      ></button>
-                    </span>
-                  {/each}
-                </div>
-                <span class="rating-value">
-                  {displayRating !== null ? `${displayRating / 2} / 5` : 'Unrated'}
-                </span>
-                {#if item.tracking.rating !== null}
-                  <button
-                    type="button"
-                    class="rating-clear"
-                    aria-label="Clear rating"
+                  Edit notes
+                </Button>
+                {#if candidate.format === 'series'}
+                  <Button
+                    variant="link"
+                    size="sm"
+                    class="h-auto px-0 py-0.5"
                     disabled={busy}
+                    aria-label={`Browse seasons for ${candidate.title}`}
                     onclick={() => {
-                      if (item) item.tracking.rating = null;
-                      hoverRating = null;
+                      void loadCatalogEntry(candidate);
+                      if (hasTmdbMediaReference(candidate)) {
+                        void library.refreshMedia(candidate).catch(() => {});
+                      }
                     }}
                   >
-                    <X size={14} />
-                  </button>
+                    Browse seasons
+                  </Button>
                 {/if}
               </div>
-            </div>
-          </div>
-          {#if (item.entry.format === 'movie' && item.tracking.status === 'completed' && originalStatus === 'completed') || (item.entry.format === 'episode' && item.tracking.status === 'completed')}
-            <div class="between">
-              {#if item.entry.format === 'movie' && item.tracking.status === 'completed' && originalStatus === 'completed'}<button
-                  type="button"
-                  class="link"
+            {/if}
+          {/each}
+        </div>
+      {/if}
+      <Button
+        variant="link"
+        class="my-2 h-auto justify-self-start px-0"
+        type="submit"
+        form="catalog-search"
+        disabled={busy || !query.trim()}
+        aria-busy={pending === 'search'}
+      >
+        {#if pending === 'search'}
+          <LoaderCircle class="size-4 motion-safe:animate-spin" />Searching TMDB…
+        {:else}
+          <ChevronDown class="size-4" />Show more — search TMDB beyond catalog
+        {/if}
+      </Button>
+      {#if matches.remote.length}
+        <h3 class="my-2 text-sm font-bold text-foreground">TMDB</h3>
+        <div class="grid gap-1">
+          {#each matches.remote as result (providerReferenceKey(result.references[0]))}
+            {@const externalId = result.references[0].externalId}
+            {@const reqKey = `${result.format}:${externalId}`}
+            <button
+              type="button"
+              class="flex w-full items-center gap-3.5 rounded-lg p-2 text-left transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-60"
+              disabled={busy}
+              aria-busy={pending === reqKey}
+              onclick={() => search({ externalId, format: result.format })}
+            >
+              {@render resultLabel(result)}
+              {#if pending === reqKey}
+                <LoaderCircle class="size-4 shrink-0 motion-safe:animate-spin" />
+                <small class="shrink-0 text-xs text-muted-foreground">Loading…</small>
+              {:else}
+                <Plus class="size-4 shrink-0 text-muted-foreground" />
+              {/if}
+            </button>
+          {/each}
+        </div>
+      {:else if !busy && !matches.local.length && query.trim() && query.trim() === searchedQuery && searchedFormat === searchFormat}
+        <p role="status" class="text-sm text-muted-foreground">
+          No results found. Try a different title.
+        </p>
+      {/if}
+    {:else if entry}
+      <form
+        class="grid gap-5"
+        onsubmit={(event) => {
+          event.preventDefault();
+          const track = event.submitter?.getAttribute('value') === 'library';
+          if (entry) void add(entry, track, track ? 'library' : 'catalog');
+        }}
+      >
+        {#if entry.references.length === 0}
+          <Label class="grid gap-1.5 text-sm font-medium text-foreground">
+            Format
+            <NativeSelect
+              disabled={busy}
+              bind:value={
+                () => entry?.format ?? 'movie', (value) => startManual(value as 'movie' | 'series')
+              }
+            >
+              <option value="movie">Movie</option>
+              <option value="series">TV series</option>
+            </NativeSelect>
+          </Label>
+          <Label class="grid gap-1.5 text-sm font-medium text-foreground">
+            Title
+            <Input
+              bind:ref={titleInputEl}
+              bind:value={entry.title}
+              maxlength={500}
+              required
+              readonly={busy}
+            />
+          </Label>
+          <div class="grid grid-cols-2 gap-4">
+            <Label class="grid gap-1.5 text-sm font-medium text-foreground">
+              Year
+              <Input type="number" bind:value={entry.year} min={1800} max={9999} readonly={busy} />
+            </Label>
+            {#if entry.format === 'movie'}
+              <Label class="grid gap-1.5 text-sm font-medium text-foreground">
+                Runtime (min)
+                <Input type="number" min={1} bind:value={entry.metadata.runtime} readonly={busy} />
+              </Label>
+            {:else}
+              <Label class="grid gap-1.5 text-sm font-medium text-foreground">
+                Airing status
+                <NativeSelect
                   disabled={busy}
-                  onclick={() => setStatus('in-progress')}
+                  bind:value={
+                    () =>
+                      entry?.format === 'series'
+                        ? (entry.metadata.seriesStatus ?? 'unknown')
+                        : 'unknown',
+                    (value) => {
+                      if (entry?.format === 'series') {
+                        entry.metadata.seriesStatus = seriesStatusSchema.parse(value);
+                      }
+                    }
+                  }
                 >
-                  <RotateCcw size={15} />Rewatch
-                </button>{:else}<button
-                  type="button"
-                  class="link"
+                  {#each Object.entries(seriesStatusLabels) as [key, label] (key)}
+                    <option value={key}>{label}</option>
+                  {/each}
+                </NativeSelect>
+              </Label>
+            {/if}
+          </div>
+          {#if manualMatch}
+            <p role="status" class="text-sm text-muted-foreground">
+              Matches {manualMatch.title}{manualMatch.year ? ` (${manualMatch.year})` : ''} in the catalog.
+              You can still add a separate entry.
+            </p>
+          {/if}
+        {:else}
+          {@render preview(entry, true)}
+        {/if}
+        <div
+          class="sticky -bottom-4.5 -mb-3 flex items-center justify-between gap-3 border-t border-border bg-popover py-3 sm:-bottom-6"
+        >
+          <Button variant="link" class="h-auto px-0" disabled={busy} onclick={backToSearch}>
+            Back
+          </Button>
+          <div class="flex flex-wrap justify-end gap-2">
+            <Button
+              type="submit"
+              variant="secondary"
+              disabled={busy}
+              aria-busy={pending === 'catalog'}
+            >
+              {#if pending === 'catalog'}<LoaderCircle
+                  class="size-4 motion-safe:animate-spin"
+                />{/if}
+              Add to catalog
+            </Button>
+            <Button type="submit" value="library" disabled={busy} aria-busy={pending === 'library'}>
+              {#if pending === 'library'}<LoaderCircle
+                  class="size-4 motion-safe:animate-spin"
+                />{/if}
+              Add to library
+            </Button>
+          </div>
+        </div>
+      </form>
+    {:else if item && confirmDelete}
+      <p class="text-sm text-muted-foreground">
+        Remove {item.entry.title} from your library? Its tracking and viewing history will be retained.
+      </p>
+      <div class="mt-5 flex items-center gap-3">
+        <Button
+          bind:ref={cancelDeleteBtn}
+          variant="secondary"
+          disabled={busy}
+          onclick={() => {
+            confirmDelete = false;
+            message = '';
+          }}
+        >
+          Cancel
+        </Button>
+        <Button
+          variant="destructive"
+          disabled={busy}
+          aria-busy={pending === 'remove'}
+          onclick={() => void remove()}
+        >
+          {#if pending === 'remove'}
+            <LoaderCircle class="size-4 motion-safe:animate-spin" />Removing…
+          {:else}
+            {formatMeta[item.entry.format].remove}
+          {/if}
+        </Button>
+      </div>
+    {:else if item}
+      {@const labels = statusLabels(item.entry.format)}
+      <form class="grid gap-5" onsubmit={(e) => e.preventDefault()}>
+        <fieldset disabled={!!saveError && !validationDraft} class="grid min-w-0 gap-5">
+          {#if stashedSeries}
+            <Button
+              variant="link"
+              class="h-auto justify-self-start px-0"
+              disabled={busy}
+              onclick={() => void backToSeries()}
+            >
+              <ArrowLeft class="size-4" />Back to {stashedSeries.canonicalSeries.title}
+            </Button>
+          {/if}
+          {@render preview(item.entry)}
+          {#if refreshTarget && hasTmdbMediaReference(refreshTarget)}
+            <Button
+              variant="link"
+              class="h-auto justify-self-start px-0"
+              disabled={refreshingCatalog}
+              aria-busy={refreshingCatalog}
+              onclick={async () => {
+                refreshingCatalog = true;
+                refreshError = '';
+                try {
+                  if (refreshTarget) await library.refreshMedia(refreshTarget, true);
+                } catch (error) {
+                  refreshError =
+                    error instanceof Error ? error.message : 'Could not refresh from TMDB.';
+                } finally {
+                  refreshingCatalog = false;
+                }
+              }}
+            >
+              <RefreshCw class={['size-4', { 'motion-safe:animate-spin': refreshingCatalog }]} />
+              {refreshingCatalog ? 'Refreshing from TMDB…' : 'Refresh from TMDB'}
+            </Button>
+            {#if refreshError}
+              <Alert.Root variant="destructive">
+                <Alert.Description>{refreshError}</Alert.Description>
+              </Alert.Root>
+            {/if}
+          {/if}
+          {#if canonicalSeries}
+            <Tabs.Root
+              value={seriesTab}
+              activationMode="manual"
+              onValueChange={(value) => {
+                if (value === 'details') syncAutoTrackedSeries();
+                if (value === 'details' || value === 'seasons') seriesTab = value;
+              }}
+              class="justify-self-start"
+            >
+              <Tabs.List aria-label="TV series sections" class="bg-secondary">
+                <Tabs.Trigger
+                  value="details"
+                  disabled={busy}
+                  class="data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-sm"
+                >
+                  Details
+                </Tabs.Trigger>
+                <Tabs.Trigger
+                  value="seasons"
+                  disabled={busy}
+                  class="data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-sm"
+                >
+                  Seasons ({seriesSeasonCount})
+                </Tabs.Trigger>
+              </Tabs.List>
+            </Tabs.Root>
+          {/if}
+          {#if canonicalSeries && seriesTab === 'seasons'}
+            <SeasonBrowser
+              {library}
+              series={canonicalSeries}
+              {busy}
+              expanded={expandedSeasons}
+              onEditEntry={(part) => void openPartEditor(part)}
+              onError={(err) => {
+                message = err;
+                retryAction = err && library.retryableWrite ? 'part' : undefined;
+              }}
+            />
+          {:else}
+            <div class="grid grid-cols-2 gap-4">
+              <Label class="grid gap-1.5 text-sm font-medium text-foreground">
+                Status
+                <NativeSelect
+                  bind:ref={statusSelectEl}
+                  disabled={busy}
+                  bind:value={
+                    () => item?.tracking.status ?? 'backlog',
+                    (value) => setStatus(trackingStatusSchema.parse(value))
+                  }
+                >
+                  {#each Object.entries(labels) as [key, label] (key)}<option value={key}>
+                      {label}
+                    </option>{/each}
+                </NativeSelect>
+              </Label>
+              <Label class="grid gap-1.5 text-sm font-medium text-foreground">
+                Priority
+                <NativeSelect bind:value={item.tracking.priority} disabled={busy}>
+                  {#each Object.entries(priorities) as [key, label] (key)}<option value={key}>
+                      {label}
+                    </option>{/each}
+                </NativeSelect>
+              </Label>
+              {#if hasMinuteProgress(item)}
+                <Label class="grid gap-1.5 text-sm font-medium text-foreground">
+                  Progress (min)
+                  <Input
+                    type="number"
+                    required
+                    min={0}
+                    disabled={busy ||
+                      (item.tracking.status === 'completed' && !!item.entry.metadata.runtime)}
+                    bind:value={item.tracking.progress.minutes}
+                    oninput={() => (autoProgress = false)}
+                  />
+                </Label>
+              {:else if isSeasonItem(item)}
+                <Label class="grid gap-1.5 text-sm font-medium text-foreground">
+                  Progress (%)
+                  <Input
+                    type="number"
+                    required
+                    min={0}
+                    max={100}
+                    step={1}
+                    disabled={busy}
+                    bind:value={item.tracking.progress.percentage}
+                    oninput={() => (autoProgress = false)}
+                  />
+                </Label>
+              {/if}
+              <div class="grid min-w-0 gap-1.5">
+                <span class="text-sm font-medium text-foreground" id="rating-label">Rating</span>
+                <div class="flex min-h-9 flex-wrap items-center gap-2">
+                  <div
+                    class="inline-flex items-center gap-0.5"
+                    role="radiogroup"
+                    tabindex="-1"
+                    aria-labelledby="rating-label"
+                    onmouseleave={() => (hoverRating = null)}
+                  >
+                    {#each [1, 2, 3, 4, 5] as star (star)}
+                      {@const fill = starFill(star, displayRating)}
+                      {@const halfScore = star * 2 - 1}
+                      {@const fullScore = star * 2}
+                      <span class="relative size-6 shrink-0">
+                        <span
+                          class="pointer-events-none absolute inset-0 flex items-center justify-center text-input"
+                          aria-hidden="true"
+                        >
+                          <Star class="size-5.5" />
+                        </span>
+                        {#if fill > 0}
+                          <span
+                            class="pointer-events-none absolute inset-0 flex items-center justify-center text-amber-200"
+                            style:clip-path={`inset(0 ${100 - fill}% 0 0)`}
+                            aria-hidden="true"
+                          >
+                            <Star class="size-5.5" fill="currentColor" />
+                          </span>
+                        {/if}
+                        <button
+                          type="button"
+                          role="radio"
+                          class="absolute inset-y-0 left-0 w-1/2 rounded-l bg-transparent p-0"
+                          aria-label={starLabel(halfScore)}
+                          aria-checked={item.tracking.rating === halfScore}
+                          disabled={busy}
+                          onmouseenter={() => (hoverRating = halfScore)}
+                          onclick={() => {
+                            if (item) {
+                              item.tracking.rating =
+                                item.tracking.rating === halfScore ? null : halfScore;
+                            }
+                          }}
+                        ></button>
+                        <button
+                          type="button"
+                          role="radio"
+                          class="absolute inset-y-0 right-0 w-1/2 rounded-r bg-transparent p-0"
+                          aria-label={starLabel(fullScore)}
+                          aria-checked={item.tracking.rating === fullScore}
+                          disabled={busy}
+                          onmouseenter={() => (hoverRating = fullScore)}
+                          onclick={() => {
+                            if (item) {
+                              item.tracking.rating =
+                                item.tracking.rating === fullScore ? null : fullScore;
+                            }
+                          }}
+                        ></button>
+                      </span>
+                    {/each}
+                  </div>
+                  <span class="text-xs text-muted-foreground tabular-nums">
+                    {displayRating !== null ? `${displayRating / 2} / 5` : 'Unrated'}
+                  </span>
+                  {#if item.tracking.rating !== null}
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      class="size-5.5 rounded-full text-muted-foreground hover:text-foreground"
+                      aria-label="Clear rating"
+                      disabled={busy}
+                      onclick={() => {
+                        if (item) item.tracking.rating = null;
+                        hoverRating = null;
+                      }}
+                    >
+                      <X class="size-3.5" />
+                    </Button>
+                  {/if}
+                </div>
+              </div>
+            </div>
+            {#if (item.entry.format === 'movie' && item.tracking.status === 'completed' && originalStatus === 'completed') || (item.entry.format === 'episode' && item.tracking.status === 'completed')}
+              <div class="flex items-center justify-between gap-3">
+                {#if item.entry.format === 'movie' && item.tracking.status === 'completed' && originalStatus === 'completed'}
+                  <Button
+                    variant="link"
+                    class="h-auto px-0"
+                    disabled={busy}
+                    onclick={() => setStatus('in-progress')}
+                  >
+                    <RotateCcw class="size-4" />Rewatch
+                  </Button>
+                {:else}
+                  <Button
+                    variant="link"
+                    class="h-auto px-0"
+                    disabled={busy}
+                    onclick={appendViewing}
+                  >
+                    <RotateCcw class="size-4" />Watch again
+                  </Button>
+                {/if}
+              </div>
+            {/if}
+            {#if item.tracking.history.length}
+              <details bind:open={historyOpen}>
+                <summary
+                  class="cursor-pointer text-sm text-muted-foreground select-none hover:text-foreground"
+                >
+                  Viewing history ({item.tracking.history.length})
+                </summary>
+                {#each item.tracking.history as view, i (view)}
+                  <div class="mt-3 grid grid-cols-[1fr_1fr_auto] items-end gap-2">
+                    <Label class="grid gap-1.5 text-sm font-medium text-foreground">
+                      Started
+                      <Input
+                        type="date"
+                        value={view.started ?? ''}
+                        readonly={busy}
+                        onchange={(e) => {
+                          view.started = e.currentTarget.value || null;
+                          autoHistory = false;
+                        }}
+                      />
+                    </Label>
+                    <Label class="grid gap-1.5 text-sm font-medium text-foreground">
+                      Finished
+                      <Input
+                        type="date"
+                        value={view.finished ?? ''}
+                        readonly={busy}
+                        onchange={(e) => {
+                          view.finished = e.currentTarget.value || null;
+                          autoHistory = false;
+                        }}
+                      />
+                    </Label>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      class="self-end text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      aria-label={`Remove viewing ${i + 1}`}
+                      disabled={busy}
+                      onclick={() => removeViewing(i)}
+                    >
+                      <Trash2 class="size-4" />
+                    </Button>
+                  </div>
+                {/each}
+                <Button
+                  variant="link"
+                  class="mt-2 h-auto px-0"
                   disabled={busy}
                   onclick={appendViewing}
                 >
-                  <RotateCcw size={15} />Watch again
-                </button>{/if}
+                  <Plus class="size-4" />Add viewing
+                </Button>
+              </details>
+            {:else}
+              <div>
+                <Button variant="link" class="h-auto px-0" disabled={busy} onclick={appendViewing}>
+                  <Plus class="size-4" />Add viewing
+                </Button>
+              </div>
+            {/if}
+            <div class="grid gap-1.5">
+              <Label for={tagsInputId} class="text-sm font-medium text-foreground">Tags</Label>
+              <TagInput
+                id={tagsInputId}
+                bind:tags
+                bind:draft={tagDraft}
+                placeholder="Add tag, separate with comma"
+                readonly={busy}
+              />
             </div>
-          {/if}
-          {#if item.tracking.history.length}
-            <details bind:open={historyOpen}>
-              <summary>Viewing history ({item.tracking.history.length})</summary>
-              {#each item.tracking.history as view, i (view)}
-                <div class="history-row mt-3">
-                  <label>
-                    Started<input
-                      type="date"
-                      value={view.started ?? ''}
-                      readonly={busy}
-                      onchange={(e) => {
-                        view.started = e.currentTarget.value || null;
-                        autoHistory = false;
-                      }}
-                    />
-                  </label>
-                  <label>
-                    Finished<input
-                      type="date"
-                      value={view.finished ?? ''}
-                      readonly={busy}
-                      onchange={(e) => {
-                        view.finished = e.currentTarget.value || null;
-                        autoHistory = false;
-                      }}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    class="icon danger self-end mb-1"
-                    aria-label={`Remove viewing ${i + 1}`}
-                    disabled={busy}
-                    onclick={() => removeViewing(i)}
-                  >
-                    <Trash2 size={15} />
-                  </button>
-                </div>
-              {/each}
-              <button type="button" class="link mt-2" disabled={busy} onclick={appendViewing}>
-                <Plus size={15} />Add viewing
-              </button>
-            </details>
-          {:else}
-            <div>
-              <button type="button" class="link" disabled={busy} onclick={appendViewing}>
-                <Plus size={15} />Add viewing
-              </button>
-            </div>
-          {/if}
-          <label>
-            Tags<input bind:value={tags} placeholder="Separate tags with commas" readonly={busy} />
-          </label>
-          {#if !hasSavedRecord}
-            <button
-              type="button"
-              class="link justify-self-start"
-              disabled={busy}
-              onclick={() => {
-                if (item) notesEntry = { ...item.entry, id: library.canonicalIdOf(item.entry.id) };
-              }}
-            >
-              Edit notes
-            </button>
-          {:else}
-            <label>
-              Private notes<textarea
-                bind:value={item.tracking.notes}
-                maxlength="20000"
-                rows="2"
-                readonly={busy}></textarea>
-            </label>
-          {/if}
-          <div class="between actions">
-            {#if !isUntracked}
-              <button
-                type="button"
-                class="icon danger"
-                aria-label={formatMeta[item.entry.format].remove}
+            {#if !hasSavedRecord}
+              <Button
+                variant="link"
+                class="h-auto justify-self-start px-0"
                 disabled={busy}
                 onclick={() => {
-                  confirmDelete = true;
-                  message = '';
+                  if (item)
+                    notesEntry = { ...item.entry, id: library.canonicalIdOf(item.entry.id) };
                 }}
               >
-                <Trash2 size={18} />
-              </button>
-            {:else if item.entry.format === 'movie' || item.entry.format === 'series'}
-              <button
-                type="button"
-                class="secondary"
-                disabled={busy}
-                onclick={() => void trackNow()}
-              >
-                <Plus size={16} />Add to library
-              </button>
+                Edit notes
+              </Button>
             {:else}
-              <span></span>
+              <Label class="grid gap-1.5 text-sm font-medium text-foreground">
+                Private notes
+                <Textarea
+                  bind:value={item.tracking.notes}
+                  maxlength={20000}
+                  rows={2}
+                  readonly={busy}
+                />
+              </Label>
             {/if}
-            {#if saveStatus}<span role="status">{saveStatus}</span>{/if}
-          </div>
-        {/if}
-      </fieldset>
-    </form>
-  {/if}
-  {#if library.stale}
-    <p role="alert" class="mt-3">
-      Data may be stale.
-      <button
-        type="button"
-        class="link"
-        disabled={library.syncing}
-        onclick={() => void library.refresh().catch(() => {})}
-      >
-        {library.syncing ? 'Refreshing…' : 'Retry read'}
-      </button>
-    </p>
-  {/if}
-  {#if message}
-    <p role="alert" class="mt-3">{message}</p>
-    {#if retryAction && retryAction !== 'save'}
-      <button
-        type="button"
-        class="secondary"
-        disabled={busy}
-        aria-busy={busy}
-        onclick={() => void retryWrite()}
-      >
-        {busy ? 'Retrying…' : 'Retry'}
-      </button>
+            <div
+              class="sticky -bottom-4.5 -mb-3 flex items-center justify-between gap-3 border-t border-border bg-popover py-3 sm:-bottom-6"
+            >
+              {#if !isUntracked}
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  class="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  aria-label={formatMeta[item.entry.format].remove}
+                  disabled={busy}
+                  onclick={() => {
+                    confirmDelete = true;
+                    message = '';
+                  }}
+                >
+                  <Trash2 class="size-4.5" />
+                </Button>
+              {:else if item.entry.format === 'movie' || item.entry.format === 'series'}
+                <Button variant="secondary" disabled={busy} onclick={() => void trackNow()}>
+                  <Plus class="size-4" />Add to library
+                </Button>
+              {:else}
+                <span></span>
+              {/if}
+              {#if saveStatus}<span role="status" class="text-sm text-muted-foreground">
+                  {saveStatus}
+                </span>{/if}
+            </div>
+          {/if}
+        </fieldset>
+      </form>
     {/if}
-  {/if}
-  {#if saveError}
-    <p role="alert" class="mt-3">{saveError}</p>
-    {#if conflictDraft}
-      <p>
-        Your draft is preserved for copying. Review the confirmed data before starting a new edit.
-      </p>
-      <textarea aria-label="Conflict draft" readonly rows="8" value={conflictDraft}></textarea>
-      <div class="line mt-3">
-        <button
-          type="button"
-          class="secondary"
-          onclick={() => navigator.clipboard.writeText(conflictDraft)}
+
+    {#if library.stale}
+      <Alert.Root variant="destructive" class="mt-3 flex items-center justify-between gap-2">
+        <Alert.Description>Data may be stale.</Alert.Description>
+        <Button
+          variant="link"
+          size="sm"
+          class="h-auto px-0"
+          disabled={library.syncing}
+          onclick={() => void library.refresh().catch(() => {})}
         >
-          Copy draft
-        </button>
-        <button
-          type="button"
-          class="secondary"
-          disabled={library.stale || library.syncing}
-          onclick={startNewEdit}
-        >
-          Start new edit
-        </button>
-        <button type="button" class="danger" onclick={discardAndClose}>
-          Discard draft and close
-        </button>
-      </div>
-    {:else}
-      <div class="line mt-3">
-        {#if retryAction === 'save'}
-          <button
-            type="button"
-            class="secondary"
+          {library.syncing ? 'Refreshing…' : 'Retry read'}
+        </Button>
+      </Alert.Root>
+    {/if}
+
+    {#if message}
+      <Alert.Root variant="destructive" class="mt-3">
+        <Alert.Description>{message}</Alert.Description>
+      </Alert.Root>
+      {#if retryAction && retryAction !== 'save'}
+        <div class="mt-2">
+          <Button
+            variant="secondary"
             disabled={busy}
             aria-busy={busy}
             onclick={() => void retryWrite()}
           >
-            {busy ? 'Retrying…' : 'Retry save'}
-          </button>
-        {:else if !validationDraft}
-          <button
-            type="button"
-            class="secondary"
-            disabled={busy}
-            onclick={() => {
-              saveError = '';
-              void flushChanges();
-            }}
-          >
-            Try again
-          </button>
-        {/if}
-        <button type="button" class="danger" disabled={busy} onclick={discardAndClose}>
-          Discard changes and close
-        </button>
-      </div>
+            {busy ? 'Retrying…' : 'Retry'}
+          </Button>
+        </div>
+      {/if}
     {/if}
-  {/if}
-</dialog>
 
-<style>
-  img {
-    border-radius: 6px;
-  }
-  .format-toggle {
-    display: inline-flex;
-    gap: 4px;
-    padding: 3px;
-    border-radius: 8px;
-    background: var(--surface);
-  }
-  .format-toggle button {
-    padding: 4px 12px;
-    border-radius: 6px;
-    font-size: 0.875rem;
-  }
-  .format-toggle button.active {
-    background: var(--panel);
-    font-weight: 600;
-  }
-  .badge {
-    display: inline-block;
-    margin-left: 6px;
-    padding: 1px 6px;
-    border-radius: 999px;
-    font-size: 0.72rem;
-    font-weight: 600;
-    background: var(--surface);
-    color: var(--muted);
-  }
-  .history-row {
-    display: grid;
-    grid-template-columns: 1fr 1fr auto;
-    gap: 8px;
-    align-items: end;
-  }
-  .actions {
-    position: sticky;
-    bottom: -24px;
-    padding: 12px 0;
-    margin-bottom: -12px;
-    border-top: 1px solid var(--line);
-    background: var(--panel);
-  }
-  @media (max-width: 600px) {
-    .actions {
-      bottom: -18px;
-    }
-  }
-  .add-actions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 8px;
-  }
-  .header-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .fav-badge {
-    padding: 5px 12px;
-    border-radius: 999px;
-    font-size: 0.8rem;
-    background: var(--surface);
-    color: var(--muted);
-    gap: 6px;
-  }
-  .fav-badge:hover {
-    background: #45475a;
-    color: var(--text);
-  }
-  .fav-badge.loved {
-    color: var(--red);
-    background: color-mix(in srgb, var(--red) 15%, var(--surface));
-  }
-  .rating-field {
-    display: grid;
-    gap: 7px;
-    min-width: 0;
-  }
-  .field-label {
-    font-size: 13px;
-    font-weight: 600;
-  }
-  .rating-control {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    min-height: 40px;
-  }
-  .stars {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-  }
-  .star-slot {
-    position: relative;
-    width: 24px;
-    height: 24px;
-    flex-shrink: 0;
-  }
-  .star-empty,
-  .star-fill {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    pointer-events: none;
-  }
-  .star-empty {
-    color: #45475a;
-  }
-  .star-fill {
-    color: #f9e2af;
-  }
-  .star-half {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    width: 50%;
-    padding: 0;
-    border-radius: 0;
-    background: transparent;
-  }
-  .star-half.left {
-    left: 0;
-    border-radius: 4px 0 0 4px;
-  }
-  .star-half.right {
-    right: 0;
-    border-radius: 0 4px 4px 0;
-  }
-  .rating-value {
-    font-size: 0.8rem;
-    color: var(--muted);
-    font-variant-numeric: tabular-nums;
-  }
-  .rating-clear {
-    width: 22px;
-    height: 22px;
-    padding: 0;
-    border-radius: 999px;
-    color: var(--muted);
-  }
-  .rating-clear:hover {
-    background: var(--surface);
-    color: var(--text);
-  }
-  .loved {
-    color: var(--red);
-  }
-  summary {
-    cursor: pointer;
-    color: var(--muted);
-  }
-  .result {
-    width: 100%;
-    text-align: left;
-    padding: 9px;
-    gap: 14px;
-  }
-  .result:hover {
-    background: var(--surface);
-  }
-</style>
+    {#if saveError}
+      <Alert.Root variant="destructive" class="mt-3">
+        <Alert.Description>{saveError}</Alert.Description>
+      </Alert.Root>
+      {#if conflictDraft}
+        <p class="mt-2 text-sm text-muted-foreground">
+          Your draft is preserved for copying. Review the confirmed data before starting a new edit.
+        </p>
+        <Textarea
+          class="mt-2 font-mono text-xs"
+          aria-label="Conflict draft"
+          readonly
+          rows={8}
+          value={conflictDraft}
+        />
+        <div class="mt-3 flex flex-wrap items-center gap-2">
+          <Button variant="secondary" onclick={() => navigator.clipboard.writeText(conflictDraft)}>
+            Copy draft
+          </Button>
+          <Button
+            variant="secondary"
+            disabled={library.stale || library.syncing}
+            onclick={startNewEdit}
+          >
+            Start new edit
+          </Button>
+          <Button variant="destructive" onclick={discardAndClose}>Discard draft and close</Button>
+        </div>
+      {:else}
+        <div class="mt-3 flex flex-wrap items-center gap-2">
+          {#if retryAction === 'save'}
+            <Button
+              variant="secondary"
+              disabled={busy}
+              aria-busy={busy}
+              onclick={() => void retryWrite()}
+            >
+              {busy ? 'Retrying…' : 'Retry save'}
+            </Button>
+          {:else if !validationDraft}
+            <Button
+              variant="secondary"
+              disabled={busy}
+              onclick={() => {
+                saveError = '';
+                void flushChanges();
+              }}
+            >
+              Try again
+            </Button>
+          {/if}
+          <Button variant="destructive" disabled={busy} onclick={discardAndClose}>
+            Discard changes and close
+          </Button>
+        </div>
+      {/if}
+    {/if}
+  </Dialog.Content>
+</Dialog.Root>

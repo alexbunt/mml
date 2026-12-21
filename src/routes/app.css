@@ -1,193 +1,154 @@
 @import 'tailwindcss';
+@import 'tw-animate-css';
 @import '@fontsource-variable/inter/index.css';
 @import '@fontsource-variable/manrope/index.css';
+
+@custom-variant dark (&:is(.dark *));
+@custom-variant data-open (&:where([data-open], [data-state='open']));
+@custom-variant data-closed (&:where([data-closed], [data-state='closed']));
+@custom-variant data-checked (&:where([data-checked], [data-state='checked']));
+@custom-variant data-active (&:where([data-active], [data-state='active']));
+@custom-variant data-horizontal (&:where([data-horizontal], [data-orientation='horizontal']));
+@custom-variant data-vertical (&:where([data-vertical], [data-orientation='vertical']));
+
 :root {
   color-scheme: dark;
-  --base: #1e1e2e;
-  --panel: #181825;
-  --line: #36364c;
-  --surface: #313244;
-  --text: #cdd6f4;
-  --muted: #a6adc8;
-  --accent: #b4befe;
-  --red: #f38ba8;
   --display: 'Manrope Variable', sans-serif;
-  background: var(--panel);
-  color: var(--text);
-  font:
-    14px/1.5 'Inter Variable',
-    sans-serif;
+
+  /* shadcn-svelte semantic theme tokens mapped to Catppuccin Mocha */
+  --radius: 0.5625rem;
+  --background: #181825;
+  --foreground: #cdd6f4;
+  --card: #1e1e2e;
+  --card-foreground: #cdd6f4;
+  --popover: #181825;
+  --popover-foreground: #cdd6f4;
+  --primary: #b4befe;
+  --primary-foreground: #11111b;
+  --secondary: #313244;
+  --secondary-foreground: #cdd6f4;
+  --ui-muted: #262738;
+  --muted-foreground: #a6adc8;
+  --ui-accent: #313244;
+  --accent-foreground: #cdd6f4;
+  --destructive: #f38ba8;
+  --destructive-foreground: #11111b;
+  --border: #36364c;
+  --input: #45475a;
+  --ring: #b4befe;
 }
-body:has(dialog[open]) {
-  overflow: hidden;
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--ui-muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--ui-accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --font-display: var(--display);
 }
-h1,
-h2,
-h3,
-.brand {
-  font-family: var(--display);
-  font-weight: 800;
-  letter-spacing: -0.035em;
-  line-height: 1.2;
-}
-h1 {
-  font-size: 32px;
-}
-h2 {
-  font-size: 22px;
-}
-h3 {
-  font-size: 16px;
-}
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 28px;
-  font-weight: 850;
-  letter-spacing: -0.065em;
-}
-p,
-small {
-  color: var(--muted);
-}
-button,
-.primary,
-.secondary,
-.icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  cursor: pointer;
-  border-radius: 9px;
-  font-weight: 600;
-}
-button:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-button:focus-visible,
-a:focus-visible,
-summary:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
-}
-.primary,
-.secondary {
-  padding: 10px 16px;
-  min-height: 40px;
-}
-.primary {
-  color: #11111b;
-  background: var(--accent);
-  font-weight: 700;
-}
-.primary:hover {
-  background: #cdd6f4;
-}
-.secondary {
-  background: var(--surface);
-}
-.secondary:hover,
-.icon:hover {
-  background: #45475a;
-}
-.icon {
-  width: 36px;
-  height: 36px;
-  flex-shrink: 0;
-  color: var(--muted);
-}
-.link {
-  color: var(--accent);
-  padding: 3px;
-}
-.link:hover {
-  text-decoration: underline;
-}
-.danger,
-[role='alert'] {
-  color: var(--red);
-}
-label {
-  display: grid;
-  gap: 7px;
-  font-size: 13px;
-  font-weight: 600;
-  min-width: 0;
-}
-input,
-select,
-textarea {
-  font:
-    400 14px/1.5 'Inter Variable',
-    sans-serif;
-  background: var(--base);
-  color: var(--text);
-  border: 1px solid #45475a;
-  padding: 10px 13px;
-  border-radius: 9px;
-  width: 100%;
-  min-width: 0;
-  outline: none;
-}
-input:focus,
-select:focus,
-textarea:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px #b4befe16;
-}
-input::placeholder,
-textarea::placeholder {
-  color: #9399b2;
-}
-dialog {
-  color: var(--text);
-  background: var(--panel);
-  margin: auto;
-  width: min(560px, 95vw);
-  max-height: 92dvh;
-  border: 1px solid var(--line);
-  border-radius: 18px;
-  padding: 24px;
-}
-dialog::backdrop {
-  background: #090912bc;
-  backdrop-filter: blur(4px);
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  :root,
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    font:
+      14px/1.5 'Inter Variable',
+      sans-serif;
+  }
+
+  h1,
+  h2,
+  h3,
+  .brand {
+    font-family: var(--display);
+    font-weight: 800;
+    letter-spacing: -0.035em;
+    line-height: 1.2;
+  }
+  h1 {
+    font-size: 32px;
+  }
+  h2 {
+    font-size: 22px;
+  }
+  h3 {
+    font-size: 16px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 28px;
+    font-weight: 850;
+    letter-spacing: -0.065em;
+  }
+  p,
+  small {
+    color: var(--muted-foreground);
+  }
+  button {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  button:focus-visible,
+  a:focus-visible,
+  summary:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  option {
+    background: var(--card);
+    color: var(--foreground);
+  }
+  @media (max-width: 600px) {
+    input,
+    select,
+    textarea {
+      font-size: 16px;
+    }
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  button {
-    transition:
-      background-color 140ms ease-out,
-      color 140ms ease-out,
-      translate 120ms ease-out;
-  }
   @media (hover: hover) {
     :is(button.card, button.avatar):enabled:hover:not(:focus-visible) {
       translate: 0 -1px;
     }
   }
-  button:enabled:active {
-    translate: 0 1px;
-  }
-  :is(input, select, textarea) {
-    transition: box-shadow 120ms ease-out;
-  }
 
   .welcome > .landscape,
   .signin > :is(.session-status, h2),
-  main.wrap > :is(.between, .watching, .toolbar + .toolbar, section:not(.notice)),
-  dialog[open],
-  dialog[open] > :is(p:has(+ .line), p + .line, p ~ .between) {
+  main.wrap > :is(.between, .watching, .toolbar + .toolbar, section:not(.notice)) {
     animation: enter 150ms ease-out;
   }
 
   .signin > form:not(:has(input[autocomplete='name'])),
-  .signin > form > label:has(input[autocomplete='name']),
-  dialog[open] > form,
-  dialog[open]::backdrop {
+  .signin > form > label:has(input[autocomplete='name']) {
     animation: fade-in 150ms ease-out;
   }
 
@@ -220,14 +181,4 @@ dialog::backdrop {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-}
-@media (max-width: 600px) {
-  dialog {
-    padding: 18px;
-  }
-  input,
-  select,
-  textarea {
-    font-size: 16px;
-  }
 }

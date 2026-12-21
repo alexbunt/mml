@@ -1,5 +1,9 @@
 <script lang="ts">
   import { Plus, X } from '@lucide/svelte';
+  import { Button } from './components/ui/button/index.js';
+  import { Input } from './components/ui/input/index.js';
+  import { Label } from './components/ui/label/index.js';
+  import { NativeSelect } from './components/ui/native-select/index.js';
   import type { ExplorerField, ExplorerFilterGroup, ExplorerFilterNode } from './explorer';
   import ExplorerFilterGroupEditor from './ExplorerFilterGroup.svelte';
 
@@ -18,6 +22,8 @@
     nested?: boolean;
     onremove?: () => void;
   } = $props();
+
+  const id = $props.id();
   const filterableFields = $derived(
     fields.filter((field) => field.operators.length && isEnabled(field))
   );
@@ -60,12 +66,21 @@
   }
 </script>
 
-<fieldset class={['filter-group', { nested }]}>
+<fieldset
+  class={[
+    'm-0 min-w-0 border-0 p-0',
+    nested &&
+      'rounded-lg border border-border border-l-2 border-l-primary bg-background/50 px-2.5 py-2'
+  ]}
+>
   <legend class="sr-only">Filter group</legend>
-  <div class="group-bar">
-    <label class="match-field">
-      <span>Match</span>
-      <select
+  <div class="flex flex-wrap items-center gap-2">
+    <div class="inline-flex items-center gap-1.5">
+      <Label for="{id}-match" class="text-[12.5px] font-medium text-muted-foreground">Match</Label>
+      <NativeSelect
+        id="{id}-match"
+        size="sm"
+        class="w-auto bg-background text-base sm:text-[13px]"
         value={group.op}
         onchange={(event) =>
           onchange({ ...group, op: event.currentTarget.value as ExplorerFilterGroup['op'] })}
@@ -73,32 +88,44 @@
         <option value="all">All</option>
         <option value="any">Any</option>
         <option value="none">None</option>
-      </select>
-    </label>
-    <div class="group-actions">
-      <button type="button" class="chip-btn" onclick={addRule} disabled={!filterableFields.length}>
-        <Plus size={14} aria-hidden="true" />Add rule
-      </button>
-      <button type="button" class="chip-btn" onclick={addGroup}>
-        <Plus size={14} aria-hidden="true" />Add group
-      </button>
+      </NativeSelect>
+    </div>
+    <div class="inline-flex flex-wrap items-center gap-1.5 sm:ml-auto">
+      <Button
+        variant="secondary"
+        size="sm"
+        class="h-[30px] gap-1.5 text-[12.5px] font-semibold"
+        onclick={addRule}
+        disabled={!filterableFields.length}
+      >
+        <Plus class="size-3.5" aria-hidden="true" />Add rule
+      </Button>
+      <Button
+        variant="secondary"
+        size="sm"
+        class="h-[30px] gap-1.5 text-[12.5px] font-semibold"
+        onclick={addGroup}
+      >
+        <Plus class="size-3.5" aria-hidden="true" />Add group
+      </Button>
       {#if onremove}
-        <button
-          type="button"
-          class="icon-btn remove"
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          class="size-7 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
           aria-label="Remove group"
           title="Remove group"
           onclick={onremove}
         >
-          <X size={15} aria-hidden="true" />
-        </button>
+          <X class="size-3.5" aria-hidden="true" />
+        </Button>
       {/if}
     </div>
   </div>
   {#if group.children.length}
-    <div class="children">
+    <div class="mt-2 grid gap-2">
       {#each group.children as child, index (index)}
-        <div class="filter-child">
+        <div class="min-w-0">
           {#if child.kind === 'group'}
             <ExplorerFilterGroupEditor
               group={child}
@@ -112,13 +139,15 @@
             {@const field = fields.find((item) => item.id === child.fieldId)}
             {@const operator = field?.operators.find((item) => item.id === child.operator)}
             {#if !field || !operator}
-              <p role="alert" class="rule-error">
+              <p role="alert" class="mb-1 text-[12.5px] text-destructive">
                 This filter cannot be applied: unknown {!field ? 'field' : 'operator'}.
               </p>
             {/if}
-            <div class="rule">
-              <select
+            <div class="flex flex-wrap items-center gap-1.5">
+              <NativeSelect
+                size="sm"
                 aria-label="Field"
+                class="w-auto max-w-full bg-background text-base sm:text-[13px]"
                 value={child.fieldId}
                 onchange={(event) => {
                   const next = fields.find((item) => item.id === event.currentTarget.value);
@@ -141,9 +170,11 @@
                 {#each filterableFields as item (item.id)}<option value={item.id}>
                     {item.label}
                   </option>{/each}
-              </select>
-              <select
+              </NativeSelect>
+              <NativeSelect
+                size="sm"
                 aria-label="Operator"
+                class="w-auto max-w-full bg-background text-base sm:text-[13px]"
                 value={child.operator}
                 onchange={(event) => {
                   const op = field?.operators.find((item) => item.id === event.currentTarget.value);
@@ -161,13 +192,13 @@
                 {#each field?.operators ?? [] as item (item.id)}<option value={item.id}>
                     {item.label}
                   </option>{/each}
-              </select>
+              </NativeSelect>
               {#if operator?.valueType === 'number'}
-                <input
+                <Input
                   type="number"
                   step="any"
                   aria-label="Value"
-                  class="value-number"
+                  class="h-8 w-[84px] bg-background px-2.5 text-base sm:text-[13px]"
                   value={typeof child.value === 'number' ? child.value : ''}
                   oninput={(event) => {
                     if (event.currentTarget.value !== '')
@@ -175,19 +206,21 @@
                   }}
                 />
               {:else if operator?.valueType === 'boolean'}
-                <select
+                <NativeSelect
+                  size="sm"
                   aria-label="Value"
+                  class="w-auto bg-background text-base sm:text-[13px]"
                   value={String(child.value)}
                   onchange={(event) =>
                     updateChild(index, { ...child, value: event.currentTarget.value === 'true' })}
                 >
                   <option value="true">True</option>
                   <option value="false">False</option>
-                </select>
+                </NativeSelect>
               {:else if operator?.valueType === 'strings'}
-                <input
+                <Input
                   aria-label="Values, comma separated"
-                  class="value-text"
+                  class="h-8 w-[170px] max-w-full bg-background px-2.5 text-base sm:text-[13px]"
                   placeholder="Values, comma separated"
                   value={Array.isArray(child.value) ? child.value.join(', ') : ''}
                   onchange={(event) =>
@@ -200,8 +233,10 @@
                     })}
                 />
               {:else if operator?.valueType === 'string' && field?.options}
-                <select
+                <NativeSelect
+                  size="sm"
                   aria-label="Value"
+                  class="w-auto max-w-full bg-background text-base sm:text-[13px]"
                   value={typeof child.value === 'string' ? child.value : ''}
                   onchange={(event) =>
                     updateChild(index, { ...child, value: event.currentTarget.value })}
@@ -214,29 +249,32 @@
                   {#each field.options as option (option.value)}<option value={option.value}>
                       {option.label}
                     </option>{/each}
-                </select>
+                </NativeSelect>
               {:else if operator?.valueType === 'string'}
-                <input
+                <Input
                   aria-label="Value"
-                  class="value-text"
+                  class="h-8 w-[170px] max-w-full bg-background px-2.5 text-base sm:text-[13px]"
                   placeholder="Value"
-                  maxlength="200"
+                  maxlength={200}
                   value={typeof child.value === 'string' ? child.value : ''}
                   oninput={(event) =>
                     updateChild(index, { ...child, value: event.currentTarget.value })}
                 />
               {:else if !operator}
-                <span class="unknown-value">Value: {JSON.stringify(child.value)}</span>
+                <span class="text-[12.5px] text-muted-foreground">
+                  Value: {JSON.stringify(child.value)}
+                </span>
               {/if}
-              <button
-                type="button"
-                class="icon-btn remove"
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                class="size-7 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                 aria-label="Remove rule"
                 title="Remove rule"
                 onclick={() => removeChild(index)}
               >
-                <X size={15} aria-hidden="true" />
-              </button>
+                <X class="size-3.5" aria-hidden="true" />
+              </Button>
             </div>
           {/if}
         </div>
@@ -244,119 +282,3 @@
     </div>
   {/if}
 </fieldset>
-
-<style>
-  .filter-group {
-    border: 0;
-    padding: 0;
-    margin: 0;
-    min-width: 0;
-  }
-  .filter-group.nested {
-    padding: 8px 10px;
-    border-radius: 8px;
-    background: #18182575;
-    border: 1px solid var(--line);
-    border-left: 2px solid var(--accent);
-  }
-  .group-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-  }
-  .match-field {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 12.5px;
-    font-weight: 500;
-    color: var(--muted);
-  }
-  .group-actions {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-    margin-left: auto;
-  }
-  .children {
-    display: grid;
-    gap: 8px;
-    margin-top: 8px;
-  }
-  .filter-child {
-    min-width: 0;
-  }
-  .rule {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-  }
-  .rule-error {
-    margin-bottom: 4px;
-    font-size: 12.5px;
-  }
-  .unknown-value {
-    font-size: 12.5px;
-    color: var(--muted);
-  }
-  .filter-group :is(select, input) {
-    width: auto;
-    min-height: 32px;
-    padding: 4px 10px;
-    font-size: 13px;
-    line-height: 1.35;
-    border-radius: 7px;
-    background: var(--panel);
-    border-color: var(--line);
-  }
-  .filter-group :is(select, input):hover:not(:disabled) {
-    border-color: #45475a;
-  }
-  .value-number {
-    width: 84px;
-  }
-  .value-text {
-    width: 170px;
-    max-width: 100%;
-  }
-  .chip-btn {
-    min-height: 30px;
-    padding: 4px 10px;
-    gap: 5px;
-    font-size: 12.5px;
-    font-weight: 600;
-    border-radius: 7px;
-    background: var(--surface);
-    color: var(--text);
-  }
-  .chip-btn:hover:enabled {
-    background: #45475a;
-  }
-  .icon-btn {
-    width: 28px;
-    height: 28px;
-    border-radius: 7px;
-    color: var(--muted);
-    background: transparent;
-    flex-shrink: 0;
-  }
-  .icon-btn:hover:enabled {
-    background: var(--surface);
-    color: var(--text);
-  }
-  .icon-btn.remove:hover:enabled {
-    color: var(--red);
-    background: #f38ba818;
-  }
-  @media (max-width: 600px) {
-    .filter-group :is(select, input) {
-      font-size: 16px;
-    }
-    .group-actions {
-      margin-left: 0;
-    }
-  }
-</style>

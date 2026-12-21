@@ -7,6 +7,7 @@ import {
   type CatalogEntry
 } from '../../src/lib/catalog';
 import Editor from '../../src/lib/Editor.svelte';
+import { CATPPUCCIN_MOCHA_TAG_COLORS, tagColor } from '../../src/lib/tag-colors';
 import type { Library } from '../../src/lib/library.svelte';
 import { trackEntry, today, type LibraryEntry, type Tracking } from '../../src/lib/tracking';
 
@@ -308,6 +309,7 @@ describe('Editor.svelte', () => {
     render(Editor, { library, initial, close });
 
     expect(screen.queryByRole('button', { name: /save/i })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove tag old' }));
     await fireEvent.input(screen.getByLabelText('Tags'), {
       target: { value: '  sci-fi , noir, sci-fi , , classic  ' }
     });
@@ -319,20 +321,33 @@ describe('Editor.svelte', () => {
     expect(close).not.toHaveBeenCalled();
   });
 
-  it('keeps a trailing tag separator when autosave completes mid-entry', async () => {
+  it('turns typed comma-delimited tags into removable Catppuccin Mocha chips and autosaves', async () => {
     vi.useFakeTimers();
     const { library, saveEntryTracking } = makeLibrary();
     render(Editor, { library, initial: makeLibraryEntry(), close: vi.fn() });
     const tags = screen.getByLabelText<HTMLInputElement>('Tags');
 
-    await fireEvent.input(tags, { target: { value: 'sci-fi, ' } });
+    await fireEvent.input(tags, { target: { value: 'sci-fi,' } });
     await vi.advanceTimersByTimeAsync(250);
     expect(saveEntryTracking.mock.calls[0][1].tags).toEqual(['sci-fi']);
-    expect(tags.value).toBe('sci-fi, ');
+    expect(tags.value).toBe('');
+    const sciFiRemove = screen.getByRole('button', { name: 'Remove tag sci-fi' });
+    const sciFiChip = sciFiRemove.closest('[data-tag-chip]') as HTMLElement;
+    expect(sciFiChip).toBeTruthy();
+    const expectedColor = tagColor('sci-fi');
+    expect(CATPPUCCIN_MOCHA_TAG_COLORS).toContain(expectedColor);
+    expect(tagColor('  SCI-FI ')).toBe(expectedColor);
+    expect(sciFiChip.getAttribute('style')).toContain(`--tag-color: ${expectedColor}`);
 
-    await fireEvent.input(tags, { target: { value: `${tags.value}noir` } });
+    await fireEvent.input(tags, { target: { value: 'noir,' } });
     await vi.advanceTimersByTimeAsync(250);
     expect(saveEntryTracking.mock.calls[1][1].tags).toEqual(['sci-fi', 'noir']);
+    expect(tags.value).toBe('');
+
+    await fireEvent.click(sciFiRemove);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(saveEntryTracking.mock.calls[2][1].tags).toEqual(['noir']);
+    expect(screen.queryByRole('button', { name: 'Remove tag sci-fi' })).toBeNull();
   });
 
   it('flushes the latest draft on close without waiting for the debounce', async () => {

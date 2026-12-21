@@ -607,10 +607,10 @@ describe('Dashboard.svelte', () => {
     ).toEqual(['2', '3']);
     expect(within(firstRow).getByRole('cell', { name: 'In progress' })).toBeTruthy();
     expect(within(firstRow).getByRole('cell', { name: '12 min' })).toBeTruthy();
-    expect(within(firstRow).getByRole('cell', { name: '7' })).toBeTruthy();
+    expect(within(firstRow).getByRole('radio', { name: '3.5 stars', checked: true })).toBeTruthy();
     expect(within(secondRow).getByRole('cell', { name: 'Completed' })).toBeTruthy();
     expect(within(secondRow).getByRole('cell', { name: '42 min' })).toBeTruthy();
-    expect(within(secondRow).getByRole('cell', { name: '9' })).toBeTruthy();
+    expect(within(secondRow).getByRole('radio', { name: '4.5 stars', checked: true })).toBeTruthy();
 
     for (const [row, title, position] of [
       [firstRow, first.title, 'S1E1'],
@@ -1387,7 +1387,7 @@ describe('Dashboard.svelte', () => {
       await fireEvent.change(screen.getByLabelText('Filter by tag'), {
         target: { value: 'rewatch' }
       });
-      const seasonMatch = screen.getByRole('button', { name: /Season 2/ });
+      const seasonMatch = screen.getByRole('button', { name: /Open Season 2/ });
       expect(screen.getByText('1 entry')).toBeTruthy();
       expect(screen.queryByText(episode.title)).toBeNull();
       await fireEvent.click(seasonMatch);
@@ -2395,6 +2395,47 @@ describe('Dashboard.svelte', () => {
     expect(filtersButton.querySelector('.filter-dot')).not.toBeNull();
     expect(screen.queryByRole('table')).toBeNull();
     expect(screen.getByText('1 movie')).toBeTruthy();
+  });
+
+  it('divides Filters and Display sections, opens inline dropdowns on one click, and renders tag chips', async () => {
+    const movie = makeLibraryEntry({ title: 'Chip Movie' }, { tags: ['sci-fi', 'noir'] });
+    renderDashboard([movie]);
+    await screen.findByRole('heading', { name: 'Chip Movie' });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    expect(document.querySelectorAll('.filter-panel [data-slot="separator"]').length).toBe(4);
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
+    const displayPanel = screen.getByRole('region', { name: 'Display settings' });
+    expect(displayPanel.querySelectorAll('[data-slot="separator"]').length).toBe(4);
+
+    await setLayout('Table');
+    const tagsButton = screen.getByRole('button', { name: 'Edit Tag for Chip Movie' });
+    const cellChips = tagsButton.querySelectorAll('[data-tag-chip]');
+    expect(cellChips.length).toBe(2);
+    expect(cellChips[0].textContent).toContain('sci-fi');
+    expect(cellChips[1].textContent).toContain('noir');
+
+    const showPicker = vi.fn();
+    const originalShowPicker = HTMLSelectElement.prototype.showPicker;
+    HTMLSelectElement.prototype.showPicker = showPicker;
+    try {
+      const statusButton = screen.getByRole('button', { name: 'Edit Status for Chip Movie' });
+      await fireEvent.click(statusButton, { detail: 1 });
+      expect(screen.getByLabelText('Status for Chip Movie')).toBeTruthy();
+      expect(showPicker).toHaveBeenCalledTimes(1);
+    } finally {
+      HTMLSelectElement.prototype.showPicker = originalShowPicker;
+    }
+
+    await fireEvent.click(tagsButton);
+    const tagInput = screen.getByLabelText<HTMLInputElement>('Tag for Chip Movie');
+    expect(screen.getByRole('button', { name: 'Remove tag sci-fi' })).toBeTruthy();
+    await fireEvent.input(tagInput, { target: { value: 'classic,' } });
+    expect(tagInput.value).toBe('');
+    expect(screen.getByRole('button', { name: 'Remove tag classic' })).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove tag noir' }));
+    expect(screen.queryByRole('button', { name: 'Remove tag noir' })).toBeNull();
   });
 });
 
