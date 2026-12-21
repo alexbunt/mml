@@ -12,9 +12,11 @@
     Plus,
     ChevronUp,
     ChevronDown,
+    LoaderCircle,
+    RotateCcw,
     X
   } from '@lucide/svelte';
-  import { tick, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import {
     createTable,
     functionalUpdate,
@@ -25,12 +27,14 @@
   import { createVirtualizer, defaultRangeExtractor } from '@tanstack/svelte-virtual';
   import type { CatalogEntry } from './catalog';
   import type { SeriesEntry, EpisodeEntry } from './tv';
-  import type { LibraryEntry } from './tracking';
+  import type { LibraryEntry, Tracking } from './tracking';
   import { groupLibrary } from './tracking';
   import ExplorerCatalogPicker from './ExplorerCatalogPicker.svelte';
   import ExplorerFilterGroupEditor from './ExplorerFilterGroup.svelte';
   import ExplorerFields from './ExplorerFields.svelte';
   import ExplorerCardSettings from './ExplorerCardSettings.svelte';
+  import InlineEditor from './InlineEditor.svelte';
+  import type { Library } from './library.svelte';
   import ExplorerPresetBar from './ExplorerPresetBar.svelte';
   import type { PresetDialogMode } from './ExplorerPresets.svelte';
   import type { ExplorerPresets } from './explorer-presets.svelte';
@@ -50,6 +54,7 @@
   let {
     context,
     controller,
+    library,
     filterPresets,
     displayPresets,
     fieldPreferences,
@@ -67,6 +72,7 @@
   }: {
     context: ExplorerContext;
     controller: ExplorerController;
+    library: Library;
     filterPresets: ExplorerPresets<'filter'>;
     displayPresets: ExplorerPresets<'display'>;
     fieldPreferences?: ExplorerFieldPreferences;
@@ -87,6 +93,214 @@
     draftFor: (entry: CatalogEntry) => LibraryEntry;
     completeSeries: (series: SeriesEntry) => void;
   } = $props();
+  type InlineField =
+    'status' | 'rating' | 'favourite' | 'progress' | 'priority' | 'tags' | 'history' | 'notes';
+  type EditorField = Exclude<InlineField, 'favourite' | 'rating'>;
+  type RevertEntry = {
+    entry: CatalogEntry;
+    previous: Tracking;
+    timer: ReturnType<typeof setTimeout>;
+  };
+  let editingCell = $state.raw<{ rowId: string; fieldId: string; rowIndex?: number }>();
+  let reverts = $state.raw<Record<string, RevertEntry>>({});
+  let cellBusy = $state.raw<Record<string, boolean>>({});
+  let cellErrors = $state.raw<Record<string, string>>({});
+  let hoverRating = $state.raw<{ key: string; score: number }>();
+  onDestroy(() => {
+    for (const entry of Object.values(reverts)) clearTimeout(entry.timer);
+  });
+  function inlineField(id: string): InlineField | undefined {
+    if (id === 'status' || id === 'rating' || id === 'favourite' || id === 'priority') return id;
+    if (id === 'tag') return 'tags';
+    if (id === 'tracking.notes') return 'notes';
+    if (id.startsWith('tracking.history.')) return 'history';
+    if (id.startsWith('tracking.progress.') && id !== 'tracking.progress.format') return 'progress';
+    return undefined;
+  }
+  function cellKey(entryId: string, field: InlineField) {
+    return `${library.canonicalIdOf(entryId.toLowerCase())}:${field}`;
+  }
+  function clearRevert(key: string) {
+    const existing = reverts[key];
+    if (!existing) return;
+    clearTimeout(existing.timer);
+    const next = { ...reverts };
+    delete next[key];
+    reverts = next;
+  }
+  function scheduleRevert(entry: CatalogEntry, field: InlineField, previous: Tracking) {
+    const key = cellKey(entry.id, field);
+    clearRevert(key);
+    const timer = setTimeout(() => clearRevert(key), 6000);
+    reverts = { ...reverts, [key]: { entry, previous: structuredClone(previous), timer } };
+  }
+  async function saveDirectField(
+    entry: CatalogEntry,
+    field: 'favourite' | 'rating',
+    nextValue: boolean | number | null
+  ) {
+    const canonicalId = library.canonicalIdOf(entry.id);
+    const key = cellKey(canonicalId, field);
+    if (cellBusy[key]) return;
+    const record = library.recordFor(canonicalId);
+    const base = structuredClone(
+      library.draftFor(entry, record?.tracking.deleted ?? false).tracking
+    );
+    const tracked = Boolean(record && !record.tracking.deleted);
+    if (base[field] === nextValue) return;
+    const targetEntry =
+      library.catalog.find((candidate) => candidate.id === canonicalId) ?? {
+        ...entry,
+        id: canonicalId
+      };
+    const next = structuredClone(base);
+    if (field === 'favourite') next.favourite = nextValue as boolean;
+    else next.rating = nextValue as number | null;
+    const isPart = targetEntry.format === 'season' || targetEntry.format === 'episode';
+    next.deleted = isPart ? base.deleted : false;
+
+    cellBusy = { ...cellBusy, [key]: true };
+    if (cellErrors[key]) {
+      const nextErrors = { ...cellErrors };
+      delete nextErrors[key];
+      cellErrors = nextErrors;
+    }
+    try {
+      await library.saveEntryTracking(targetEntry, next, { base, tracked });
+      scheduleRevert(targetEntry, field, {
+        ...base,
+        deleted: record ? record.tracking.deleted : true
+      });
+    } catch (cause) {
+      cellErrors = {
+        ...cellErrors,
+        [key]: cause instanceof Error ? cause.message : 'Could not save changes.'
+      };
+    } finally {
+      const nextBusy = { ...cellBusy };
+      delete nextBusy[key];
+      cellBusy = nextBusy;
+    }
+  }
+  async function revertCell(entryId: string, field: InlineField) {
+    const key = cellKey(entryId, field);
+    const entry = reverts[key];
+    if (!entry || cellBusy[key]) return;
+    const canonicalId = library.canonicalIdOf(entry.entry.id);
+    const record = library.recordFor(canonicalId);
+    const current = structuredClone(
+      library.draftFor(entry.entry, record?.tracking.deleted ?? false).tracking
+    );
+    const tracked = Boolean(record && !record.tracking.deleted);
+    const targetEntry =
+      library.catalog.find((candidate) => candidate.id === canonicalId) ?? entry.entry;
+    const restored: Tracking = {
+      ...structuredClone(entry.previous),
+      entryId: canonicalId,
+      version: current.version
+    };
+    cellBusy = { ...cellBusy, [key]: true };
+    try {
+      await library.saveEntryTracking(targetEntry, restored, { base: current, tracked });
+      clearRevert(key);
+      if (cellErrors[key]) {
+        const nextErrors = { ...cellErrors };
+        delete nextErrors[key];
+        cellErrors = nextErrors;
+      }
+    } catch (cause) {
+      cellErrors = {
+        ...cellErrors,
+        [key]: cause instanceof Error ? cause.message : 'Could not revert changes.'
+      };
+    } finally {
+      const nextBusy = { ...cellBusy };
+      delete nextBusy[key];
+      cellBusy = nextBusy;
+    }
+  }
+  function columnTrack(field: ExplorerField): { min: number; track: string } {
+    if (field.id === 'title') return { min: 200, track: 'minmax(200px, 2fr)' };
+    const kind = inlineField(field.id);
+    if (kind === 'notes') return { min: 220, track: 'minmax(220px, 1.5fr)' };
+    if (kind === 'history') return { min: 216, track: 'minmax(216px, 1.4fr)' };
+    if (kind === 'tags') return { min: 192, track: 'minmax(192px, 1.3fr)' };
+    if (kind === 'status') return { min: 156, track: 'minmax(156px, 1.05fr)' };
+    if (kind === 'rating') return { min: 156, track: 'minmax(156px, 1.05fr)' };
+    if (kind === 'priority') return { min: 140, track: 'minmax(140px, 0.9fr)' };
+    if (kind === 'progress') return { min: 156, track: 'minmax(156px, 1fr)' };
+    if (kind === 'favourite') return { min: 96, track: 'minmax(96px, 0.65fr)' };
+    if (field.id === 'tracked' || field.id === 'format')
+      return { min: 100, track: 'minmax(100px, 0.75fr)' };
+    return { min: 128, track: 'minmax(128px, 1fr)' };
+  }
+  function starFill(star: number, rating: number | null): number {
+    if (rating === null) return 0;
+    return Math.max(0, Math.min(1, rating / 2 - (star - 1))) * 100;
+  }
+  function starLabel(score: number): string {
+    const stars = score / 2;
+    return `${stars} ${stars === 1 ? 'star' : 'stars'}`;
+  }
+  function ratingCellKeyboard(event: KeyboardEvent, entry: CatalogEntry, rating: number | null) {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    let next: number | null | undefined;
+    if (event.key >= '1' && event.key <= '5') next = Number(event.key) * 2;
+    else if (event.key === '0' || event.key === 'Backspace' || event.key === 'Delete') next = null;
+    if (next === undefined || next === rating) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void saveDirectField(entry, 'rating', next);
+  }
+  function focusCellControl(cell: HTMLElement | undefined) {
+    const control =
+      cell?.querySelector<HTMLElement>('button[tabindex="0"], button:not([tabindex="-1"])') ??
+      cell?.querySelector<HTMLElement>('button') ??
+      cell;
+    control?.focus();
+  }
+  function closeCell(direction = 0, restoreFocus = true) {
+    const current = editingCell;
+    editingCell = undefined;
+    if (!current || !restoreFocus) return;
+    void tick().then(() => {
+      const cells = Array.from(viewport.querySelectorAll<HTMLElement>('[data-inline-cell]'));
+      const index = cells.findIndex(
+        (cell) => cell.dataset.rowId === current.rowId && cell.dataset.fieldId === current.fieldId
+      );
+      if (index >= 0) {
+        const target = cells[index + direction] ?? cells[index];
+        focusCellControl(target);
+        return;
+      }
+      if (current.rowIndex !== undefined && rows.length) {
+        const fallback = rows[Math.min(current.rowIndex, rows.length - 1)];
+        const target = cells.find(
+          (cell) => cell.dataset.rowId === fallback.id && cell.dataset.fieldId === current.fieldId
+        );
+        focusCellControl(target ?? viewport);
+      }
+    });
+  }
+  function navigateCell(event: KeyboardEvent, rowId: string, fieldId: string) {
+    if (editingCell || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const offset = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+    const vertical = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+    if (!offset && !vertical) return;
+    event.preventDefault();
+    const rowIndex = rows.findIndex((row) => row.id === rowId);
+    const fieldIndex = tableFields.findIndex((field) => field.id === fieldId);
+    const nextRow = rows[rowIndex + vertical];
+    const nextField = tableFields[fieldIndex + offset];
+    if (!nextRow || !nextField) return;
+    $virtualizer.scrollToIndex(rowIndex + vertical);
+    void tick().then(() => {
+      const target = Array.from(viewport.querySelectorAll<HTMLElement>('[data-inline-cell]')).find(
+        (cell) => cell.dataset.rowId === nextRow.id && cell.dataset.fieldId === nextField.id
+      );
+      focusCellControl(target);
+    });
+  }
   let activePanel = $state<'filters' | 'display' | null>(null);
   let viewport: HTMLDivElement;
   let viewportWidth = $state(0);
@@ -102,6 +316,9 @@
     const rank = (field: ExplorerField) => (field.id === 'title' ? 0 : field.quick ? 1 : 2);
     return visible.sort((a, b) => rank(a) - rank(b));
   });
+  const tableColumns = $derived(tableFields.map(columnTrack));
+  const tableGridTemplate = $derived(tableColumns.map((col) => col.track).join(' '));
+  const tableMinWidth = $derived(tableColumns.reduce((sum, col) => sum + col.min, 0));
   const activeFilter = $derived(controller.working.query.filter);
   const activeSorts = $derived(controller.working.query.sorts);
   const filtersModified = $derived(controller.changedFromFilterPreset);
@@ -224,6 +441,39 @@
   const rows = $derived.by(() => {
     table.setOptions((options) => ({ ...options, columns, data: resultRows, state: tableState }));
     return table.getRowModel().rows;
+  });
+  let previousRowIds: string[] = [];
+  $effect.pre(() => {
+    const ids = rows.map((row) => row.id);
+    const previous = previousRowIds;
+    previousRowIds = ids;
+    untrack(() => {
+      if (isGrid || !viewport) return;
+      const active = document.activeElement;
+      if (!(active instanceof HTMLElement) || !viewport.contains(active)) return;
+      const cell = active.closest<HTMLElement>('[data-inline-cell]');
+      const rowId = cell?.dataset.rowId;
+      const fieldId = cell?.dataset.fieldId;
+      if (!rowId || !previous.includes(rowId)) return;
+      const nextIndex = ids.indexOf(rowId);
+      if (nextIndex === previous.indexOf(rowId)) return;
+      const destination =
+        nextIndex >= 0 ? rowId : ids[Math.min(previous.indexOf(rowId), ids.length - 1)];
+      void tick().then(() => {
+        if (document.activeElement !== active && document.activeElement !== document.body) return;
+        const currentCell = active.closest<HTMLElement>('[data-inline-cell]');
+        if (
+          active.isConnected &&
+          currentCell?.dataset.rowId === destination &&
+          currentCell.dataset.fieldId === fieldId
+        )
+          return;
+        const target = Array.from(
+          viewport.querySelectorAll<HTMLElement>('[data-inline-cell]')
+        ).find((node) => node.dataset.rowId === destination && node.dataset.fieldId === fieldId);
+        (target?.querySelector<HTMLElement>('button') ?? target ?? viewport).focus();
+      });
+    });
   });
   const columnCount = $derived(
     isShelf
@@ -916,6 +1166,174 @@
   {/if}
 {/snippet}
 
+{#snippet inlineFieldControl(
+  kind: InlineField,
+  field: ExplorerField,
+  rowId: string,
+  target: LibraryEntry,
+  item: LibraryEntry | undefined,
+  value: string,
+  rowIndex?: number
+)}
+  {@const tracked = item && trackedIds.has(item.entry.id) ? item.tracking : null}
+  {@const key = cellKey(target.entry.id, kind)}
+  {@const busy = !!cellBusy[key]}
+  {@const revertable = !!reverts[key]}
+  {@const cellError = cellErrors[key]}
+  {#if kind === 'favourite'}
+    {@const loved = !!tracked?.favourite}
+    <div class="cell-inline">
+      <button
+        type="button"
+        class={['heart-toggle', { loved }]}
+        aria-label="Edit {field.label} for {target.entry.title}"
+        aria-pressed={loved}
+        aria-busy={busy}
+        disabled={busy}
+        title={loved ? 'Favourite' : 'Not favourite'}
+        onclick={() => void saveDirectField(target.entry, 'favourite', !loved)}
+      >
+        {#if busy}
+          <LoaderCircle size={14} class="motion-safe:animate-spin text-[var(--muted)]" aria-hidden="true" />
+        {:else}
+          <Heart
+            size={15}
+            fill={loved ? 'var(--red)' : 'none'}
+            color={loved ? 'var(--red)' : '#585b70'}
+            aria-hidden="true"
+          />
+        {/if}
+        <span class="sr-only">{loved ? 'Yes' : 'No'}</span>
+      </button>
+      {#if revertable}
+        <button
+          type="button"
+          class="revert-btn"
+          aria-label="Revert {field.label} for {target.entry.title}"
+          title="Revert"
+          disabled={busy}
+          onclick={() => void revertCell(target.entry.id, kind)}
+        >
+          <RotateCcw size={13} aria-hidden="true" />
+        </button>
+      {/if}
+    </div>
+    {#if cellError}<span class="cell-error" role="alert">{cellError}</span>{/if}
+  {:else if kind === 'rating'}
+    {@const rating = tracked?.rating ?? null}
+    {@const preview = hoverRating?.key === key ? hoverRating.score : rating}
+    {@const activeScore = typeof rating === 'number' ? Math.max(1, Math.min(10, Math.round(rating))) : 1}
+    <div class="cell-inline">
+      <div
+        class="table-stars"
+        role="radiogroup"
+        tabindex="-1"
+        aria-label="{field.label} for {target.entry.title}"
+        onmouseleave={() => {
+          if (hoverRating?.key === key) hoverRating = undefined;
+        }}
+        onkeydown={(event) => ratingCellKeyboard(event, target.entry, rating)}
+      >
+        {#each [1, 2, 3, 4, 5] as star (star)}
+          {@const fill = starFill(star, preview)}
+          {@const halfScore = star * 2 - 1}
+          {@const fullScore = star * 2}
+          <span class="table-star">
+            <span class="table-star-empty" aria-hidden="true">
+              <Star size={15} />
+            </span>
+            {#if fill > 0}
+              <span
+                class="table-star-fill"
+                style:clip-path={`inset(0 ${100 - fill}% 0 0)`}
+                aria-hidden="true"
+              >
+                <Star size={15} fill="currentColor" />
+              </span>
+            {/if}
+            <button
+              type="button"
+              role="radio"
+              class="table-star-half left"
+              tabindex={activeScore === halfScore ? 0 : -1}
+              aria-label={starLabel(halfScore)}
+              title={starLabel(halfScore)}
+              aria-checked={rating === halfScore}
+              disabled={busy}
+              onmouseenter={() => (hoverRating = { key, score: halfScore })}
+              onclick={() => void saveDirectField(target.entry, 'rating', rating === halfScore ? null : halfScore)}
+            ></button>
+            <button
+              type="button"
+              role="radio"
+              class="table-star-half right"
+              tabindex={activeScore === fullScore ? 0 : -1}
+              aria-label={starLabel(fullScore)}
+              title={starLabel(fullScore)}
+              aria-checked={rating === fullScore}
+              disabled={busy}
+              onmouseenter={() => (hoverRating = { key, score: fullScore })}
+              onclick={() => void saveDirectField(target.entry, 'rating', rating === fullScore ? null : fullScore)}
+            ></button>
+          </span>
+        {/each}
+        <span class="sr-only">{rating !== null ? `${rating / 2} / 5` : 'Unrated'}</span>
+      </div>
+      {#if revertable}
+        <button
+          type="button"
+          class="revert-btn"
+          aria-label="Revert {field.label} for {target.entry.title}"
+          title="Revert"
+          disabled={busy}
+          onclick={() => void revertCell(target.entry.id, kind)}
+        >
+          <RotateCcw size={13} aria-hidden="true" />
+        </button>
+      {/if}
+    </div>
+    {#if cellError}<span class="cell-error" role="alert">{cellError}</span>{/if}
+  {:else if editingCell?.rowId === rowId && editingCell.fieldId === field.id}
+    <InlineEditor
+      item={target}
+      field={kind as EditorField}
+      label={field.label}
+      {library}
+      close={(direction = 0, restoreFocus = true) => closeCell(direction, restoreFocus)}
+      onSaved={kind === 'status' || kind === 'priority'
+        ? (previous) => scheduleRevert(target.entry, kind, previous)
+        : undefined}
+    />
+  {:else}
+    <div class="cell-inline">
+      <button
+        type="button"
+        class={['inline-cell', { muted: value === '—' || kind === 'notes' }]}
+        aria-label="Edit {field.label} for {target.entry.title}"
+        onclick={() => {
+          clearRevert(key);
+          editingCell = { rowId, fieldId: field.id, rowIndex };
+        }}
+      >
+        <span class="cell-value" title={value}>{value}</span>
+      </button>
+      {#if revertable}
+        <button
+          type="button"
+          class="revert-btn"
+          aria-label="Revert {field.label} for {target.entry.title}"
+          title="Revert"
+          disabled={busy}
+          onclick={() => void revertCell(target.entry.id, kind)}
+        >
+          <RotateCcw size={13} aria-hidden="true" />
+        </button>
+      {/if}
+    </div>
+    {#if cellError}<span class="cell-error" role="alert">{cellError}</span>{/if}
+  {/if}
+{/snippet}
+
 {#snippet tableTitle(result: ResultRow)}
   {@const { root, items, expanded } = result}
   {@const item = expanded ? items[0] : trackedRoot(result)}
@@ -958,6 +1376,31 @@
             <span>{trackedIds.has(child.entry.id) ? progress(child) : '—'}</span>
           </div>
         {/if}
+        <div class="part-fields" aria-label="Edit fields for {child.entry.title}">
+          {#each tableFields as childField (childField.id)}
+            {@const kind = inlineField(childField.id)}
+            {#if kind}
+              {@const partValue =
+                kind === 'notes' ? 'Edit notes' : fieldValue(childField, result, child)}
+              <div
+                class="part-field"
+                data-inline-cell
+                data-row-id={child.entry.id}
+                data-field-id={childField.id}
+              >
+                <span class="part-field-label">{childField.label}</span>
+                {@render inlineFieldControl(
+                  kind,
+                  childField,
+                  child.entry.id,
+                  child,
+                  child,
+                  partValue
+                )}
+              </div>
+            {/if}
+          {/each}
+        </div>
       {/each}
     </details>
   {:else}
@@ -1002,7 +1445,7 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
 <div
-  class={['results', { shelf: isShelf }]}
+  class={['results', { shelf: isShelf, 'table-view': !isGrid && rows.length > 0 }]}
   style:--card-width="{cardSettings.width}px"
   style:--card-spacing="{cardSettings.spacing}px"
   style:--card-radius="{cardSettings.radius}px"
@@ -1085,7 +1528,8 @@
     <table
       role="table"
       aria-rowcount={rows.length + 1}
-      style:--field-count={Math.max(0, tableFields.length - 1)}
+      style:--table-columns={tableGridTemplate}
+      style:--table-min-width="{tableMinWidth}px"
     >
       <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
       <thead role="rowgroup">
@@ -1116,20 +1560,42 @@
               style:transform="translateY({virtualRow.start}px)"
             >
               {#each tableFields as field (field.id)}
-                <td role="cell">
+                {@const isEditing = editingCell?.rowId === row.id && editingCell.fieldId === field.id}
+                <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
+                <td
+                  role="cell"
+                  class={{ editing: isEditing }}
+                  tabindex="-1"
+                  data-inline-cell
+                  data-row-id={row.id}
+                  data-field-id={field.id}
+                  onkeydown={(event) => navigateCell(event, row.id, field.id)}
+                >
                   {#if field.id === 'title'}
                     {@render tableTitle(row.original)}
-                  {:else if field.id === 'status'}
-                    {item
-                      ? itemStatus(item)
-                      : row.original.root.format === 'series' && hasTrackedChildren(row.original)
-                        ? displayStatus(draftFor(row.original.root))
-                        : trackedIds.has(row.original.root.id)
-                          ? '—'
-                          : 'Untracked'}
+                  {:else if inlineField(field.id)}
+                    {@const target = item ?? draftFor(row.original.root)}
+                    {@const kind = inlineField(field.id)!}
+                    {@const value =
+                      kind === 'notes'
+                        ? 'Edit notes'
+                        : field.id === 'status'
+                          ? item
+                            ? itemStatus(item)
+                            : 'Untracked'
+                          : fieldValue(field, row.original, item)}
+                    {@render inlineFieldControl(
+                      kind,
+                      field,
+                      row.id,
+                      target,
+                      item,
+                      value,
+                      virtualRow.index
+                    )}
                   {:else}
                     {@const value = fieldValue(field, row.original, item)}
-                    <span class="cell-value" title={value}>{value}</span>
+                    <span class={['cell-value', { muted: value === '—' }]} title={value}>{value}</span>
                   {/if}
                 </td>
               {/each}
@@ -1142,6 +1608,157 @@
 </div>
 
 <style>
+  .cell-inline {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    width: 100%;
+  }
+  .cell-inline > .inline-cell {
+    flex: 1 1 auto;
+  }
+  .inline-cell {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    width: 100%;
+    min-width: 0;
+    min-height: 30px;
+    padding: 4px 5px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text);
+    font-size: 13.5px;
+    font-weight: 400;
+    text-align: left;
+    cursor: pointer;
+  }
+  .inline-cell:hover {
+    background: var(--surface);
+    border-color: #45475a;
+  }
+  .inline-cell:focus-visible {
+    background: var(--surface);
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  .inline-cell.muted,
+  .cell-value.muted {
+    color: var(--muted);
+  }
+  .heart-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    background: transparent;
+    flex-shrink: 0;
+  }
+  .heart-toggle:hover:enabled {
+    background: var(--surface);
+    border-color: #45475a;
+  }
+  .heart-toggle.loved:hover:enabled {
+    background: #f38ba818;
+    border-color: #f38ba855;
+  }
+  .table-stars {
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    min-height: 30px;
+    padding: 0 5px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+  }
+  .table-stars:hover {
+    background: var(--surface);
+    border-color: #45475a;
+  }
+  .table-star {
+    position: relative;
+    width: 17px;
+    height: 17px;
+    flex-shrink: 0;
+  }
+  .table-star-empty,
+  .table-star-fill {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+  .table-star-empty {
+    color: #45475a;
+  }
+  .table-stars:hover .table-star-empty {
+    color: #585b70;
+  }
+  .table-star-fill {
+    color: #f9e2af;
+  }
+  .table-star-half {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 50%;
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+  .table-star-half:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 0;
+  }
+  .table-star-half.left {
+    left: 0;
+    border-radius: 3px 0 0 3px;
+  }
+  .table-star-half.right {
+    right: 0;
+    border-radius: 0 3px 3px 0;
+  }
+  .revert-btn {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border-radius: 6px;
+    flex-shrink: 0;
+    background: var(--surface);
+    color: var(--muted);
+  }
+  .revert-btn:hover:enabled {
+    background: #45475a;
+    color: var(--text);
+  }
+  .cell-error {
+    margin-top: 3px;
+    font-size: 12px;
+    line-height: 1.35;
+    color: var(--red);
+  }
+  .part-fields {
+    display: grid;
+    gap: 6px;
+    padding: 8px;
+  }
+  .part-field {
+    display: grid;
+    gap: 2px;
+  }
+  .part-field-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+  }
   .explorer-alert {
     display: flex;
     align-items: center;
@@ -1365,44 +1982,92 @@
     top: 0;
     margin-right: calc(-1 * (var(--card-width) + var(--card-spacing)));
   }
+  .results.table-view {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--base);
+  }
   table {
     display: block;
-    --field-width: 128px;
-    min-width: calc(200px + var(--field-count) * var(--field-width));
+    min-width: var(--table-min-width);
     width: 100%;
     border-collapse: collapse;
   }
   thead {
     display: block;
+    position: sticky;
+    top: 0;
+    z-index: 2;
   }
   thead tr,
   .table-row {
     display: grid;
-    grid-template-columns: minmax(200px, 2fr) repeat(
-        var(--field-count),
-        minmax(var(--field-width), 1fr)
-      );
+    grid-template-columns: var(--table-columns);
   }
-  th,
-  td {
+  th {
     min-width: 0;
     text-align: left;
-    padding: 12px;
+    padding: 10px 12px;
     border-bottom: 1px solid var(--line);
+    background: #1a1a28;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+  }
+  td {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-width: 0;
+    min-height: 46px;
+    text-align: left;
+    padding: 6px;
+    border-bottom: 1px solid var(--line);
+    background: var(--base);
     overflow-wrap: anywhere;
+  }
+  td:not(:has(.inline-cell, .inline-editor, .heart-toggle, .table-stars, .group)) {
+    padding: 6px 12px;
+  }
+  .table-row:hover td {
+    background: #232436;
+  }
+  td.editing,
+  .table-row:hover td.editing {
+    background: #25263b;
+    box-shadow: inset 0 0 0 1px #b4befe38;
+  }
+  td:first-child {
+    align-items: flex-start;
+    padding: 6px 12px;
+  }
+  td:first-child:has(.group) {
+    align-items: stretch;
+  }
+  td:first-child .link {
+    padding: 4px 0;
+    text-align: left;
   }
   .cell-value {
     display: block;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    font-size: 13.5px;
   }
   th:first-child,
   td:first-child {
     position: sticky;
     left: 0;
     z-index: 1;
-    background: var(--base);
+    box-shadow: 1px 0 0 var(--line);
+  }
+  th:first-child {
+    z-index: 3;
+    background: #1a1a28;
   }
   .card {
     display: block;

@@ -572,6 +572,7 @@
       <MediaExplorer
         context={libraryExplorer}
         {controller}
+        {library}
         fieldPreferences={library.fieldPreferences}
         filterPresets={library.filterPresets}
         displayPresets={library.displayPresets}

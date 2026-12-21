@@ -607,10 +607,10 @@ describe('Dashboard.svelte', () => {
     ).toEqual(['2', '3']);
     expect(within(firstRow).getByRole('cell', { name: 'In progress' })).toBeTruthy();
     expect(within(firstRow).getByRole('cell', { name: '12 min' })).toBeTruthy();
-    expect(within(firstRow).getByRole('cell', { name: '7' })).toBeTruthy();
+    expect(within(firstRow).getByRole('radio', { name: '3.5 stars', checked: true })).toBeTruthy();
     expect(within(secondRow).getByRole('cell', { name: 'Completed' })).toBeTruthy();
     expect(within(secondRow).getByRole('cell', { name: '42 min' })).toBeTruthy();
-    expect(within(secondRow).getByRole('cell', { name: '9' })).toBeTruthy();
+    expect(within(secondRow).getByRole('radio', { name: '4.5 stars', checked: true })).toBeTruthy();
 
     for (const [row, title, position] of [
       [firstRow, first.title, 'S1E1'],
@@ -1387,7 +1387,7 @@ describe('Dashboard.svelte', () => {
       await fireEvent.change(screen.getByLabelText('Filter by tag'), {
         target: { value: 'rewatch' }
       });
-      const seasonMatch = screen.getByRole('button', { name: /Season 2/ });
+      const seasonMatch = screen.getByRole('button', { name: /Open Season 2/ });
       expect(screen.getByText('1 entry')).toBeTruthy();
       expect(screen.queryByText(episode.title)).toBeNull();
       await fireEvent.click(seasonMatch);
