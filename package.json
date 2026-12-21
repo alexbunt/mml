@@ -27,7 +27,7 @@
     "@fontsource-variable/manrope": "^5.2.8",
     "@lucide/svelte": "^1.0.0",
     "@tanstack/svelte-virtual": "^3.14.4",
-    "@tanstack/table-core": "^8",
+    "@tanstack/table-core": "^9.0.0",
     "better-auth": "1.7.31",
     "drizzle-orm": "0.45.4",
     "postgres": "^4.0.0",

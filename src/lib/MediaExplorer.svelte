@@ -24,13 +24,8 @@
   import { NativeSelect } from './components/ui/native-select/index.js';
   import { Separator } from './components/ui/separator/index.js';
   import { flushSync, onDestroy, tick, untrack } from 'svelte';
-  import {
-    createTable,
-    functionalUpdate,
-    getCoreRowModel,
-    type ColumnDef,
-    type TableState
-  } from '@tanstack/table-core';
+  import { constructTable, tableFeatures, type ColumnDef } from '@tanstack/table-core';
+  import { storeReactivityBindings } from '@tanstack/table-core/store-reactivity-bindings';
   import { createVirtualizer, defaultRangeExtractor } from '@tanstack/svelte-virtual';
   import type { CatalogEntry } from './catalog';
   import type { SeriesEntry, EpisodeEntry } from './tv';
@@ -436,22 +431,21 @@
   );
   const visibleCount = $derived(resultRows.length);
   let openGroups = $state<Record<string, boolean>>({});
-  const columns = $derived<ColumnDef<ResultRow>[]>(
+  const explorerTableFeatures = tableFeatures({
+    coreReactivityFeature: storeReactivityBindings()
+  });
+  const columns = $derived<ColumnDef<typeof explorerTableFeatures, ResultRow>[]>(
     tableFields.map((field) => ({ id: field.id, header: field.label }))
   );
-  let tableState = $state.raw<TableState>({} as TableState);
-  const table = createTable<ResultRow>({
+  const table = constructTable<typeof explorerTableFeatures, ResultRow>({
+    features: explorerTableFeatures,
     data: [],
     columns: [],
-    getCoreRowModel: getCoreRowModel(),
     getRowId: (row) => (row.expanded ? row.items[0].entry.id : row.root.id),
-    state: {} as TableState,
-    onStateChange: (updater) => (tableState = functionalUpdate(updater, tableState)),
     renderFallbackValue: null
   });
-  tableState = table.initialState;
   const rows = $derived.by(() => {
-    table.setOptions((options) => ({ ...options, columns, data: resultRows, state: tableState }));
+    table.setOptions((options) => ({ ...options, columns, data: resultRows }));
     return table.getRowModel().rows;
   });
   let previousRowIds: string[] = [];
