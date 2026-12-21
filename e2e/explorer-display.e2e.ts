@@ -293,6 +293,168 @@ test('first and last results remain reachable by keyboard after resizing and swi
   await expect(first).toBeInViewport();
 });
 
+test('card layouts retain ordering, navigation and actions while resizing', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 600 });
+  await signUp(page, uniqueUser('card-layouts'));
+  const headers = { 'X-MML-User': (await getSessionUserId(page))! };
+  for (let index = 0; index < 36; index++) {
+    const response = await page.request.post('/api/catalog', {
+      headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
+      data: {
+        entry: {
+          id: crypto.randomUUID(),
+          format: 'movie',
+          title: `Layout Movie ${String(index).padStart(2, '0')}`,
+          year: null,
+          poster: index === 1 ? 'https://image.tmdb.org/t/p/w500/failed.jpg' : null,
+          overview: '',
+          classifications: [],
+          references: [],
+          metadata: { runtime: null }
+        },
+        track: true
+      }
+    });
+    await expect(response).toBeOK();
+  }
+  await page.route('https://image.tmdb.org/t/p/w500/failed.jpg', (route) => route.abort());
+  await page.reload();
+  await ensureFiltersOpen(page);
+  await page.getByLabel('Sort field').selectOption('title');
+  const panel = await ensureDisplayOpen(page);
+  const layouts = panel.getByRole('group', { name: 'Card layout' });
+  const results = page.getByRole('region', { name: 'Results' });
+  const title = (index: number) =>
+    results.getByRole('heading', { name: `Layout Movie ${String(index).padStart(2, '0')}` });
+  await expect(layouts.getByRole('button', { name: 'Grid', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  );
+  await expect(title(0)).toBeVisible();
+  await expect(results.locator('.poster').filter({ hasText: 'Layout Movie 00' })).toBeVisible();
+  await expect(results.locator('.poster').filter({ hasText: 'Layout Movie 01' })).toBeVisible();
+
+  await layouts.getByRole('button', { name: 'Shelf', exact: true }).click();
+  await panel.locator('summary').filter({ hasText: 'Artwork' }).click();
+  await panel.getByRole('slider', { name: 'Shelf rows' }).fill('2');
+  await expect(title(2)).toBeVisible();
+  const first = (await title(0).boundingBox())!;
+  const second = (await title(1).boundingBox())!;
+  const third = (await title(2).boundingBox())!;
+  expect(second.y).toBeGreaterThan(first.y);
+  expect(Math.abs(second.x - first.x)).toBeLessThan(2);
+  expect(third.x).toBeGreaterThan(first.x);
+  expect(Math.abs(third.y - first.y)).toBeLessThan(2);
+  await expect(results.locator('[data-result-id]')).not.toHaveCount(36);
+  await results.focus();
+  await page.keyboard.press('End');
+  await expect(title(35)).toBeInViewport();
+  await page.keyboard.press('Enter');
+  const editor = page.getByRole('dialog', { name: 'Edit movie' });
+  await expect(editor).toBeVisible();
+  await closeEditor(editor);
+
+  await page.setViewportSize({ width: 550, height: 600 });
+  await results.focus();
+  await page.keyboard.press('Home');
+  await expect(title(0)).toBeInViewport();
+  await results.focus();
+  await page.keyboard.press('End');
+  await expect(title(35)).toBeInViewport();
+
+  await layouts.getByRole('button', { name: 'List', exact: true }).click();
+  await results.focus();
+  await page.keyboard.press('Home');
+  await expect(title(0)).toBeInViewport();
+  await results.focus();
+  await page.keyboard.press('End');
+  await expect(title(35)).toBeInViewport();
+  await layouts.getByRole('button', { name: 'Grid', exact: true }).click();
+  await results.focus();
+  await page.keyboard.press('Home');
+  await expect(title(0)).toBeInViewport();
+});
+
+test('card settings apply live and survive presets, table switching and reload independently of query', async ({
+  page
+}) => {
+  await signUp(page, uniqueUser('card-settings'));
+  await addManualMovie(page, { title: 'Settings Alpha' });
+  await addManualMovie(page, { title: 'Settings Beta' });
+  await page.getByLabel('Search library').fill('Alpha');
+  const panel = await ensureDisplayOpen(page);
+  const layouts = panel.getByRole('group', { name: 'Card layout' });
+  await layouts.getByRole('button', { name: 'Shelf', exact: true }).click();
+  await panel.locator('summary').filter({ hasText: 'Artwork' }).click();
+  await panel.getByRole('slider', { name: 'Width' }).fill('220');
+  await panel.getByRole('slider', { name: 'Spacing' }).fill('12');
+  await panel.getByRole('slider', { name: 'Shelf rows' }).fill('2');
+  await panel.getByRole('slider', { name: 'Radius' }).fill('16');
+  await panel
+    .getByRole('group', { name: 'Artwork fit' })
+    .getByRole('button', { name: 'Contain' })
+    .click();
+  await panel.getByLabel('Show artwork').uncheck();
+  const results = page.getByRole('region', { name: 'Results' });
+  await expect(results.getByRole('heading', { name: 'Settings Alpha' })).toBeVisible();
+  await expect(results.locator('.poster')).toHaveCount(0);
+
+  await panel.getByRole('button', { name: 'Save as…', exact: true }).click();
+  const save = page.getByRole('dialog', { name: 'Save display preset' });
+  await save.getByRole('textbox', { name: 'Preset title' }).fill('Compact shelf');
+  await save.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(save).toBeHidden();
+
+  await setLayout(page, 'Table');
+  await expect(page.getByRole('table')).toBeVisible();
+  await setLayout(page, 'Cards');
+  await expect(layouts.getByRole('button', { name: 'Shelf', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  );
+  await expect(results.locator('.poster')).toHaveCount(0);
+  await layouts.getByRole('button', { name: 'List', exact: true }).click();
+  await panel.locator('summary').filter({ hasText: 'Artwork' }).click();
+  await panel.getByLabel('Show artwork').check();
+  await expect(results.locator('.poster').first()).toBeVisible();
+  await page.getByLabel('Search library').fill('Beta');
+  await panel.getByLabel('Display preset').selectOption({ label: 'Compact shelf' });
+  await expect(page.getByLabel('Search library')).toHaveValue('Beta');
+  await expect(results.getByRole('heading', { name: 'Settings Beta' })).toBeVisible();
+  await expect(results.locator('.poster')).toHaveCount(0);
+  await expect(layouts.getByRole('button', { name: 'Shelf', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  );
+  await expect(panel.getByRole('slider', { name: 'Width' })).toHaveValue('220');
+  await expect(panel.getByRole('slider', { name: 'Spacing' })).toHaveValue('12');
+  await expect(panel.getByRole('slider', { name: 'Shelf rows' })).toHaveValue('2');
+  await expect(panel.getByRole('slider', { name: 'Radius' })).toHaveValue('16');
+  await expect(
+    panel.getByRole('group', { name: 'Artwork fit' }).getByRole('button', { name: 'Contain' })
+  ).toHaveAttribute('aria-pressed', 'true');
+  await expect(panel.getByLabel('Show artwork')).not.toBeChecked();
+
+  await expect(page.getByText('Saving view…')).toHaveCount(0);
+  await page.reload();
+  const reloaded = await ensureDisplayOpen(page);
+  await reloaded.locator('summary').filter({ hasText: 'Artwork' }).click();
+  await expect(page.getByLabel('Search library')).toHaveValue('Beta');
+  await expect(reloaded.getByLabel('Display preset').locator('option:checked')).toHaveText(
+    'Compact shelf'
+  );
+  await expect(reloaded.getByRole('slider', { name: 'Width' })).toHaveValue('220');
+  await expect(reloaded.getByRole('slider', { name: 'Spacing' })).toHaveValue('12');
+  await expect(reloaded.getByRole('slider', { name: 'Shelf rows' })).toHaveValue('2');
+  await expect(reloaded.getByRole('slider', { name: 'Radius' })).toHaveValue('16');
+  await expect(
+    reloaded.getByRole('group', { name: 'Artwork fit' }).getByRole('button', { name: 'Contain' })
+  ).toHaveAttribute('aria-pressed', 'true');
+  await expect(reloaded.getByLabel('Show artwork')).not.toBeChecked();
+  await expect(results.getByRole('heading', { name: 'Settings Beta' })).toBeVisible();
+  await expect(results.locator('.poster')).toHaveCount(0);
+});
+
 test('keeps Filters and Display independent with mutually exclusive panels', async ({ page }) => {
   await signUp(page, uniqueUser('display-independence'));
   await addManualMovie(page, { title: 'Independent Alpha', status: 'completed' });

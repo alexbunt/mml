@@ -223,11 +223,7 @@ test('explorer config and mutation schemas strictly validate versioned payloads'
       },
       sorts: [{ fieldId: 'priority', direction: 'asc', missing: 'last' }]
     },
-    display: {
-      layout: 'table',
-      cardSettings: {},
-      tableSettings: {}
-    }
+    display: defaultExplorerDisplayConfig('table')
   });
   const copy = cloneExplorerConfig(migrated);
   copy.query.filter.children.push({
@@ -306,6 +302,88 @@ test('explorer config and mutation schemas strictly validate versioned payloads'
   ).toBe(false);
 });
 
+test('card settings validate their full contract and migrate legacy display settings', () => {
+  const defaults = defaultExplorerDisplayConfig();
+  expect(defaults.cardSettings).toEqual({
+    layout: 'grid',
+    width: 165,
+    spacing: 20,
+    shelfRows: 1,
+    radius: 10,
+    fit: 'cover',
+    artwork: true
+  });
+
+  for (const cardSettings of [
+    {
+      layout: 'grid',
+      width: 100,
+      spacing: 0,
+      shelfRows: 1,
+      radius: 0,
+      fit: 'cover',
+      artwork: true
+    },
+    {
+      layout: 'shelf',
+      width: 400,
+      spacing: 48,
+      shelfRows: 5,
+      radius: 32,
+      fit: 'contain',
+      artwork: false
+    },
+    { ...defaults.cardSettings, layout: 'list', width: 165.5, spacing: 20.5, radius: 10.5 }
+  ] as const) {
+    expect(explorerDisplayConfigSchema.parse({ ...defaults, cardSettings }).cardSettings).toEqual(
+      cardSettings
+    );
+  }
+
+  for (const cardSettings of [
+    { ...defaults.cardSettings, layout: 'table' },
+    { ...defaults.cardSettings, width: 99 },
+    { ...defaults.cardSettings, width: 401 },
+    { ...defaults.cardSettings, spacing: -1 },
+    { ...defaults.cardSettings, spacing: 49 },
+    { ...defaults.cardSettings, shelfRows: 0 },
+    { ...defaults.cardSettings, shelfRows: 6 },
+    { ...defaults.cardSettings, shelfRows: 1.5 },
+    { ...defaults.cardSettings, radius: -1 },
+    { ...defaults.cardSettings, radius: 33 },
+    { ...defaults.cardSettings, fit: 'stretch' },
+    { ...defaults.cardSettings, artwork: 'true' },
+    { ...defaults.cardSettings, source: 'poster' },
+    { layout: 'grid' }
+  ]) {
+    expect(explorerDisplayConfigSchema.safeParse({ ...defaults, cardSettings }).success).toBe(
+      false
+    );
+  }
+
+  const legacyDisplay = { layout: 'table', cardSettings: {}, tableSettings: {} };
+  const migratedDisplay = defaultExplorerDisplayConfig('table');
+  expect(explorerDisplayConfigSchema.parse(legacyDisplay)).toEqual(migratedDisplay);
+
+  const filterId = crypto.randomUUID();
+  const displayId = crypto.randomUUID();
+  const working = {
+    ...defaultExplorerConfig(),
+    display: legacyDisplay,
+    appliedPresetId: filterId,
+    appliedDisplayPresetId: displayId
+  };
+  expect(explorerWorkingSchema.parse(working)).toEqual({ ...working, display: migratedDisplay });
+  expect(
+    displayPresetStateSchema.parse({
+      kind: 'display',
+      revision: 1,
+      defaultId: displayId,
+      presets: [{ id: displayId, title: 'Legacy', config: legacyDisplay }]
+    }).presets[0].config
+  ).toEqual(migratedDisplay);
+});
+
 test('v2, v3, and v4 working configs and legacy filter presets migrate cleanly into v5', () => {
   const filterPresetId = crypto.randomUUID();
   const displayPresetId = crypto.randomUUID();
@@ -342,7 +420,7 @@ test('v2, v3, and v4 working configs and legacy filter presets migrate cleanly i
       },
       sorts: [{ fieldId: 'rating', direction: 'desc', missing: 'last' }]
     },
-    display: { layout: 'table', cardSettings: {}, tableSettings: {} }
+    display: defaultExplorerDisplayConfig('table')
   });
   expect(v2Working).not.toHaveProperty('appliedPresetId');
 
@@ -377,7 +455,7 @@ test('v2, v3, and v4 working configs and legacy filter presets migrate cleanly i
       },
       sorts: [{ fieldId: 'title', direction: 'asc', missing: 'last' }]
     },
-    display: { layout: 'cards', cardSettings: {}, tableSettings: {} }
+    display: defaultExplorerDisplayConfig('cards')
   });
 
   const legacyV4 = {
@@ -404,7 +482,7 @@ test('v2, v3, and v4 working configs and legacy filter presets migrate cleanly i
       filter: legacyV4.filter,
       sorts: legacyV4.sorts
     },
-    display: { layout: 'table', cardSettings: {}, tableSettings: {} },
+    display: defaultExplorerDisplayConfig('table'),
     appliedPresetId: filterPresetId
   });
   const legacyV4Preset = { ...legacyV4 };
@@ -923,7 +1001,11 @@ test('preset detail formatters summarize filter and display preset configs', () 
   const cardsRows = displayPresetSettings(defaultExplorerDisplayConfig('cards'));
   expect(cardsRows).toEqual([
     { key: 'layout', label: 'Layout', value: 'Cards' },
-    { key: 'cardSettings', label: 'Card settings', value: 'Default' },
+    {
+      key: 'cardSettings',
+      label: 'Card settings',
+      value: 'grid, 165px wide (2:3), 20px spacing, 1 shelf row, 10px radius, cover, artwork shown'
+    },
     { key: 'tableSettings', label: 'Table settings', value: 'Default' }
   ]);
   expect(presetSettings('display', defaultExplorerDisplayConfig('cards'), context)).toEqual(
@@ -933,12 +1015,35 @@ test('preset detail formatters summarize filter and display preset configs', () 
   const tableRows = displayPresetSettings(defaultExplorerDisplayConfig('table'));
   expect(tableRows).toEqual([
     { key: 'layout', label: 'Layout', value: 'Table' },
-    { key: 'cardSettings', label: 'Card settings', value: 'Default' },
+    {
+      key: 'cardSettings',
+      label: 'Card settings',
+      value: 'grid, 165px wide (2:3), 20px spacing, 1 shelf row, 10px radius, cover, artwork shown'
+    },
     { key: 'tableSettings', label: 'Table settings', value: 'Default' }
   ]);
   expect(presetSettings('display', defaultExplorerDisplayConfig('table'), context)).toEqual(
     tableRows
   );
+
+  expect(
+    displayPresetSettings({
+      ...defaultExplorerDisplayConfig(),
+      cardSettings: {
+        layout: 'shelf',
+        width: 240,
+        spacing: 8,
+        shelfRows: 3,
+        radius: 0,
+        fit: 'contain',
+        artwork: false
+      }
+    })[1]
+  ).toEqual({
+    key: 'cardSettings',
+    label: 'Card settings',
+    value: 'shelf, 240px wide (2:3), 8px spacing, 3 shelf rows, 0px radius, contain, artwork hidden'
+  });
 });
 
 test('All and Untracked exclude structural parts by default and partition top-level works cleanly', () => {

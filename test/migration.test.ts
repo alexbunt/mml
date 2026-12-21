@@ -6,7 +6,12 @@ import { drizzle } from 'drizzle-orm/postgres-js';
 import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import postgres from 'postgres';
 import type { CatalogEntry } from '../src/lib/catalog';
-import { defaultExplorerDisplayConfig, defaultExplorerQueryConfig } from '../src/lib/explorer';
+import {
+  defaultExplorerDisplayConfig,
+  defaultExplorerQueryConfig,
+  explorerDisplayConfigSchema,
+  explorerWorkingSchema
+} from '../src/lib/explorer';
 import {
   attachVerifiedReferenceInDb,
   catalogEntryColumns,
@@ -203,6 +208,9 @@ test.skipIf(!integration)(
           selectedIds: null,
           search: 'Perfect Blue'
         };
+        expect(explorerWorkingSchema.parse(working).display).toEqual(
+          defaultExplorerDisplayConfig()
+        );
         await sql`
           INSERT INTO "media_explorers" ("id", "user_id", "name", "position", "collapsed", "working", "saved", "version", "updated_at")
           VALUES (${explorerId}, ${aliceId}, 'My view', 1024, true, ${sql.json({ ...saved, search: 'Perfect Blue' })}, ${sql.json(saved)}, 2, ${updatedAt})
@@ -712,6 +720,20 @@ test.skipIf(!integration)(
             .values({ userId: aliceId, kind: 'display', revision: 1 })
             .execute()
         ).rejects.toHaveProperty('cause.code', '23505');
+
+        // Existing display presets retain their layout when legacy card settings are read.
+        const legacyDisplayId = crypto.randomUUID();
+        await sql`
+          INSERT INTO "explorer_presets" ("id", "user_id", "kind", "title", "title_key", "config")
+          VALUES (${legacyDisplayId}, ${aliceId}, 'display', 'Legacy', 'legacy',
+            ${JSON.stringify({ layout: 'table', cardSettings: {}, tableSettings: {} })}::jsonb)
+        `;
+        const [legacyDisplay] = await sql`
+          SELECT "config" FROM "explorer_presets" WHERE "id" = ${legacyDisplayId}
+        `;
+        expect(explorerDisplayConfigSchema.parse(legacyDisplay.config)).toEqual(
+          defaultExplorerDisplayConfig('table')
+        );
 
         // Duplicate titles are allowed across filter and display, but rejected within the same kind.
         const displayCustomId = '55555555-5555-4555-8555-555555555555';

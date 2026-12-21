@@ -67,7 +67,11 @@ export function displayPresetSettings(
 ): { key: keyof ExplorerDisplayConfig; label: string; value: string }[] {
   return [
     { key: 'layout', label: 'Layout', value: config.layout === 'cards' ? 'Cards' : 'Table' },
-    { key: 'cardSettings', label: 'Card settings', value: 'Default' },
+    {
+      key: 'cardSettings',
+      label: 'Card settings',
+      value: `${config.cardSettings.layout}, ${config.cardSettings.width}px wide (2:3), ${config.cardSettings.spacing}px spacing, ${config.cardSettings.shelfRows} shelf ${config.cardSettings.shelfRows === 1 ? 'row' : 'rows'}, ${config.cardSettings.radius}px radius, ${config.cardSettings.fit}, artwork ${config.cardSettings.artwork ? 'shown' : 'hidden'}`
+    },
     { key: 'tableSettings', label: 'Table settings', value: 'Default' }
   ];
 }

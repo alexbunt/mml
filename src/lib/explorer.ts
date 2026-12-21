@@ -320,11 +320,33 @@ export const explorerQueryConfigSchema = z.strictObject({
 });
 export type ExplorerQueryConfig = z.infer<typeof explorerQueryConfigSchema>;
 
-// Future display tickets extend cardSettings (#97, #98), tableSettings (#99),
+const cardSettingsSchema = z.strictObject({
+  layout: z.enum(['grid', 'shelf', 'list']),
+  width: z.number().min(100).max(400),
+  spacing: z.number().min(0).max(48),
+  shelfRows: z.number().int().min(1).max(5),
+  radius: z.number().min(0).max(32),
+  fit: z.enum(['cover', 'contain']),
+  artwork: z.boolean()
+});
+
+function defaultCardSettings(): z.infer<typeof cardSettingsSchema> {
+  return {
+    layout: 'grid',
+    width: 165,
+    spacing: 20,
+    shelfRows: 1,
+    radius: 10,
+    fit: 'cover',
+    artwork: true
+  };
+}
+
+// Future display tickets extend cardSettings (#98), tableSettings (#99),
 // and shared top-level keys renderers (#98), actions (#102), hierarchy (#105), formatting (#108).
 export const explorerDisplayConfigSchema = z.strictObject({
   layout: z.enum(explorerLayoutValues),
-  cardSettings: z.strictObject({}),
+  cardSettings: z.union([cardSettingsSchema, z.strictObject({}).transform(defaultCardSettings)]),
   tableSettings: z.strictObject({})
 });
 export type ExplorerDisplayConfig = z.infer<typeof explorerDisplayConfigSchema>;
@@ -453,13 +475,12 @@ export const explorerWorkingSchema = z.union([
       filter,
       sorts,
       layout,
-      cardSettings,
       tableSettings,
       appliedPresetId
     }): ExplorerWorking => ({
       version: EXPLORER_CONFIG_VERSION,
       query: { selectedIds, search, filter, sorts },
-      display: { layout, cardSettings, tableSettings },
+      display: { layout, cardSettings: defaultCardSettings(), tableSettings },
       ...(appliedPresetId ? { appliedPresetId } : {})
     })
   )
@@ -638,7 +659,7 @@ export function defaultExplorerDisplayConfig(
 ): ExplorerDisplayConfig {
   return {
     layout,
-    cardSettings: {},
+    cardSettings: defaultCardSettings(),
     tableSettings: {}
   };
 }

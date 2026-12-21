@@ -30,6 +30,7 @@
   import ExplorerCatalogPicker from './ExplorerCatalogPicker.svelte';
   import ExplorerFilterGroupEditor from './ExplorerFilterGroup.svelte';
   import ExplorerFields from './ExplorerFields.svelte';
+  import ExplorerCardSettings from './ExplorerCardSettings.svelte';
   import ExplorerPresetBar from './ExplorerPresetBar.svelte';
   import type { PresetDialogMode } from './ExplorerPresets.svelte';
   import type { ExplorerPresets } from './explorer-presets.svelte';
@@ -122,6 +123,11 @@
     };
   }
   const isGrid = $derived(controller.working.display.layout === 'cards');
+  const cardSettings = $derived(controller.working.display.cardSettings);
+  const cardLayout = $derived(cardSettings.layout);
+  const isShelf = $derived(isGrid && cardLayout === 'shelf');
+  const isList = $derived(isGrid && cardLayout === 'list');
+  let failedPosters = $state<Record<string, boolean>>({});
   const rollups = $derived(context.rollups);
   const source = $derived(context.active);
   const trackedIds = $derived(new Set(context.active.map((item) => item.entry.id)));
@@ -219,7 +225,18 @@
     table.setOptions((options) => ({ ...options, columns, data: resultRows, state: tableState }));
     return table.getRowModel().rows;
   });
-  const columnCount = $derived(isGrid ? Math.max(1, Math.floor((viewportWidth + 20) / 185)) : 1);
+  const columnCount = $derived(
+    isShelf
+      ? cardSettings.shelfRows
+      : isGrid && !isList
+        ? Math.max(
+            1,
+            Math.floor(
+              (viewportWidth + cardSettings.spacing) / (cardSettings.width + cardSettings.spacing)
+            )
+          )
+        : 1
+  );
   const virtualizer = createVirtualizer<HTMLDivElement, HTMLElement>({
     count: 0,
     getScrollElement: () => viewport,
@@ -234,12 +251,21 @@
     const focusedIndex = currentRows.findIndex((row) => row.id === focusedResult);
     const count = Math.ceil(currentRows.length / columns);
     const cards = isGrid;
+    const shelf = isShelf;
+    const list = isList;
+    const { width, spacing, artwork } = cardSettings;
     void viewportWidth;
     const version = ++measurementVersion;
     untrack(() => {
       $virtualizer.setOptions({
         count,
-        estimateSize: () => (cards ? 320 : 64),
+        horizontal: shelf,
+        estimateSize: () =>
+          shelf
+            ? width + spacing
+            : cards && !list
+              ? (artwork ? width * 1.5 : 0) + 80 + spacing
+              : 64 + (cards ? spacing : 0),
         rangeExtractor: (range) => {
           const indexes = defaultRangeExtractor(range);
           const pinned = Math.floor(focusedIndex / columns);
@@ -254,12 +280,16 @@
       void tick().then(() => {
         if (version !== measurementVersion) return;
         viewport?.querySelectorAll<HTMLElement>('.virtual-row[data-index]').forEach((node) => {
-          $virtualizer.resizeItem(Number(node.dataset.index), node.offsetHeight);
+          $virtualizer.resizeItem(
+            Number(node.dataset.index),
+            shelf ? node.offsetWidth : node.offsetHeight
+          );
         });
       });
     });
   });
   let previousColumns = 0;
+  let previousCardLayout = '';
   let pendingFocus:
     { id: string; controlIndex: number; active: HTMLElement; endpoint?: boolean } | undefined;
   function restoreFocus(node: HTMLElement) {
@@ -288,7 +318,12 @@
   $effect.pre(() => {
     const columns = columnCount;
     const cards = isGrid;
-    if (cards && previousColumns && columns !== previousColumns) {
+    const layout = cardLayout;
+    if (
+      cards &&
+      previousColumns &&
+      (columns !== previousColumns || layout !== previousCardLayout)
+    ) {
       untrack(() => {
         const active = document.activeElement;
         let pending = pendingFocus;
@@ -331,6 +366,7 @@
       pendingFocus = undefined;
     }
     previousColumns = cards ? columns : 0;
+    previousCardLayout = layout;
   });
   function measureRow(node: HTMLElement) {
     $virtualizer.measureElement(node);
@@ -414,15 +450,23 @@
 </script>
 
 {#snippet poster(entry: CatalogEntry)}
-  <div class="poster">
-    {#if entry.poster}<img src={entry.poster} loading="lazy" alt="" />
-    {:else if entry.format === 'series'}
-      <Tv size={26} />
-      <strong>{entry.title}</strong>
-    {:else}<Film size={26} />
-      {#if entry.format === 'movie'}<strong>{entry.title}</strong>{/if}
-    {/if}
-  </div>
+  {#if cardSettings.artwork}
+    <div class="poster">
+      {#if entry.poster && !failedPosters[entry.poster]}
+        <img
+          src={entry.poster}
+          loading="lazy"
+          alt=""
+          onerror={() => {
+            if (entry.poster) failedPosters[entry.poster] = true;
+          }}
+        />
+      {:else}
+        {#if entry.format === 'series'}<Tv size={26} />{:else}<Film size={26} />{/if}
+        <strong>{entry.title}</strong>
+      {/if}
+    </div>
+  {/if}
 {/snippet}
 
 {#snippet itemLabel(item: LibraryEntry, title = item.entry.title, part = '', grouped = false)}
@@ -459,12 +503,12 @@
 
 {#snippet itemCard(item: LibraryEntry, grouped = false)}
   {#if isEditableEntry(item.entry)}
-    <button class={isGrid ? 'card' : 'row'} onclick={() => openEditor(item)}>
+    <button class={isList ? 'row' : 'card'} onclick={() => openEditor(item)}>
       {@render poster(item.entry)}
       {@render itemLabel(item, item.entry.title, '', grouped)}
     </button>
   {:else}
-    <div class={isGrid ? 'card' : 'row'}>
+    <div class={isList ? 'row' : 'card'}>
       {@render poster(item.entry)}
       {@render itemLabel(item, item.entry.title, '', grouped)}
     </div>
@@ -576,13 +620,19 @@
         </button>
       </div>
     </div>
+    {#if isGrid}
+      <ExplorerCardSettings
+        settings={controller.working.display.cardSettings}
+        onchange={(cardSettings) => controller.updateDisplay({ cardSettings }, { immediate: true })}
+      />
+    {/if}
     {#if fieldPreferences}
       <div class="filter-section divided">
         <span class="section-label" aria-hidden="true">Fields</span>
         <ExplorerFields fields={context.fields} preferences={fieldPreferences} />
       </div>
     {/if}
-    <!-- Downstream display sections (#97 artwork/card layout, #98 card details & renderers,
+    <!-- Downstream display sections (#98 card details & renderers,
          #99 table columns/density, #102 quick actions, #105 hierarchy, #108 formatting)
          plug in here, showing active-layout sections followed by shared sections. -->
   </div>
@@ -791,7 +841,7 @@
     {#if groupHeading}<h2 class="group-title">{root.title}</h2>{/if}
     {#if isEditableEntry(item.entry)}
       <button
-        class="card"
+        class={isList ? 'row' : 'card'}
         aria-label={item.entry.id === root.id
           ? undefined
           : `${item.entry.title} · ${partLabel(item.entry)} · ${itemStatus(item)}`}
@@ -805,7 +855,7 @@
         )}
       </button>
     {:else}
-      <div class="card">
+      <div class={isList ? 'row' : 'card'}>
         {@render poster(item.entry)}
         {@render itemLabel(
           item,
@@ -952,7 +1002,11 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
 <div
-  class="results"
+  class={['results', { shelf: isShelf }]}
+  style:--card-width="{cardSettings.width}px"
+  style:--card-spacing="{cardSettings.spacing}px"
+  style:--card-radius="{cardSettings.radius}px"
+  style:--card-fit={cardSettings.fit}
   role="region"
   aria-label="Results"
   tabindex="0"
@@ -1003,17 +1057,20 @@
     </div>
   {:else if isGrid}
     <section
-      class="virtual-space cards"
-      style:height="{$virtualizer.getTotalSize()}px"
+      class={['virtual-space', 'cards', { shelf: isShelf }]}
+      style:height={isShelf ? undefined : `${$virtualizer.getTotalSize()}px`}
+      style:width={isShelf ? `${$virtualizer.getTotalSize()}px` : undefined}
       aria-label="Cards"
     >
       {#each $virtualizer.getVirtualItems() as virtualRow (virtualRow.key)}
         <div
-          class="virtual-row card-grid"
+          class={['virtual-row', 'card-grid', { 'shelf-column': isShelf }]}
           data-index={virtualRow.index}
           use:measureRow
-          style:transform="translateY({virtualRow.start}px)"
-          style:--columns={columnCount}
+          style:transform={isShelf
+            ? `translateX(${virtualRow.start}px)`
+            : `translateY(${virtualRow.start}px)`}
+          style:--columns={isShelf ? 1 : columnCount}
         >
           {#each rows.slice(virtualRow.index * columnCount, (virtualRow.index + 1) * columnCount) as row (row.id)}
             <div data-result-id={row.id} use:restoreMountedResult>
@@ -1285,9 +1342,28 @@
   .card-grid {
     display: grid;
     align-items: start;
-    gap: 20px;
+    gap: var(--card-spacing);
     grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
-    padding-bottom: 30px;
+    padding-bottom: var(--card-spacing);
+  }
+  .results.shelf {
+    overflow: auto;
+  }
+  .virtual-space.shelf {
+    display: flex;
+    align-items: start;
+    height: auto;
+    min-height: 1px;
+  }
+  .shelf-column {
+    position: relative;
+    box-sizing: border-box;
+    flex: none;
+    width: calc(var(--card-width) + var(--card-spacing));
+    padding-right: var(--card-spacing);
+    padding-bottom: 0;
+    top: 0;
+    margin-right: calc(-1 * (var(--card-width) + var(--card-spacing)));
   }
   table {
     display: block;
@@ -1349,12 +1425,12 @@
       linear-gradient(#18182577, #18182599),
       url('/night.svg') center/cover;
     overflow: hidden;
-    border-radius: 10px;
+    border-radius: var(--card-radius);
   }
   .poster img {
     width: 100%;
     height: 100%;
-    object-fit: cover;
+    object-fit: var(--card-fit);
   }
   .poster strong {
     text-align: center;
@@ -1412,10 +1488,10 @@
   }
   .row .poster {
     width: 46px;
-    border-radius: 5px;
+    border-radius: var(--card-radius);
   }
   .row .poster strong {
-    display: none;
+    font-size: 7px;
   }
   .row strong {
     flex: 1;
@@ -1430,10 +1506,6 @@
   @media (max-width: 820px) {
     .search {
       width: 100%;
-    }
-    .card-grid {
-      gap: 14px;
-      padding-bottom: 22px;
     }
     .row {
       gap: 8px;
