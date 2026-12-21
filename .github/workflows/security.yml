@@ -54,6 +54,18 @@ jobs:
       - name: Audit dependencies
         run: bun audit --audit-level=high
 
+      - name: Validate Drizzle migration journal
+        run: bunx drizzle-kit check
+
+      - name: Verify no ungenerated schema changes
+        run: |
+          bun run db:generate
+          if [ -n "$(git status --porcelain drizzle/)" ]; then
+            echo "Drizzle schema changed without a generated migration. Run 'bun run db:generate' and commit drizzle/."
+            git status --short drizzle/
+            exit 1
+          fi
+
   workflow-lint:
     name: Workflow lint (actionlint & zizmor)
     runs-on: ubuntu-latest
