@@ -210,6 +210,294 @@ test('confirmed tracking changes update every Explorer without changing their se
   await expect(completed.getByLabel('Search library')).toHaveValue('Du');
 });
 
+test.describe('Inline table editing', () => {
+  test('navigates with the keyboard, cancels dropdowns, toggles favourite, and reverts changes', async ({
+    page
+  }) => {
+    await signUp(page, uniqueUser('inline-keys'));
+    await addManualMovie(page, { title: 'Keyboard Alpha' });
+    await addManualMovie(page, { title: 'Keyboard Beta' });
+
+    const library = page.getByRole('region', { name: 'Library', exact: true });
+    await setLayout(library, 'Table');
+    await ensureFiltersOpen(library);
+    await library.getByLabel('Sort field').selectOption('title');
+    await library.getByLabel('Direction').first().selectOption('asc');
+    const alphaStatus = library.getByRole('button', { name: 'Edit Status for Keyboard Alpha' });
+    const betaStatus = library.getByRole('button', { name: 'Edit Status for Keyboard Beta' });
+    await alphaStatus.focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(betaStatus).toBeFocused();
+    await page.keyboard.press('Enter');
+    const status = library.getByLabel('Status for Keyboard Beta', { exact: true });
+    await status.press('Escape');
+    await expect(betaStatus).toBeFocused();
+    await expect(betaStatus).toContainText('Backlog');
+
+    await betaStatus.press('Enter');
+    await library.getByLabel('Status for Keyboard Beta', { exact: true }).selectOption('queued');
+    await expect(betaStatus).toContainText('Queued');
+    const revertStatus = library.getByRole('button', { name: 'Revert Status for Keyboard Beta' });
+    await expect(revertStatus).toBeVisible();
+    await revertStatus.click();
+    await expect(betaStatus).toContainText('Backlog');
+    await expect(revertStatus).toHaveCount(0);
+
+    const favourite = library.getByRole('button', { name: 'Edit Favourite for Keyboard Alpha' });
+    await favourite.press('Space');
+    await expect(favourite).toHaveAttribute('aria-pressed', 'true');
+    await expect(favourite).toContainText('Yes');
+    await expect(
+      library.getByRole('button', { name: 'Revert Favourite for Keyboard Alpha' })
+    ).toBeVisible();
+    await page.reload();
+    await expect(favourite).toHaveAttribute('aria-pressed', 'true');
+    await expect(betaStatus).toContainText('Backlog');
+  });
+
+  test('saves rating, priority, and tags inline', async ({ page }) => {
+    await signUp(page, uniqueUser('inline-fields'));
+    await addManualMovie(page, { title: 'Inline fields' });
+    const library = page.getByRole('region', { name: 'Library', exact: true });
+    await setLayout(library, 'Table');
+
+    const rating = library.getByRole('radiogroup', {
+      name: 'Rating for Inline fields',
+      exact: true
+    });
+    const fourStars = rating.getByRole('radio', { name: '4 stars', exact: true });
+    await fourStars.click();
+    await expect(fourStars).toHaveAttribute('aria-checked', 'true');
+    const revertRating = library.getByRole('button', { name: 'Revert Rating for Inline fields' });
+    await expect(revertRating).toBeVisible();
+    await revertRating.click();
+    await expect(fourStars).toHaveAttribute('aria-checked', 'false');
+    await fourStars.click();
+    await expect(fourStars).toHaveAttribute('aria-checked', 'true');
+
+    const priorityButton = library.getByRole('button', { name: 'Edit Priority for Inline fields' });
+    await priorityButton.click();
+    const priority = library.getByLabel('Priority for Inline fields', { exact: true });
+    await priority.selectOption('high');
+    await expect(priorityButton).toContainText('High');
+    await expect(
+      library.getByRole('button', { name: 'Revert Priority for Inline fields' })
+    ).toBeVisible();
+
+    const tagsButton = library.getByRole('button', { name: 'Edit Tag for Inline fields' });
+    await tagsButton.click();
+    const tags = library.getByLabel('Tag for Inline fields', { exact: true });
+    await tags.fill('drama, mystery');
+    await tags.press('Control+Enter');
+    await expect(tagsButton).toContainText('drama');
+    await expect(tagsButton).toContainText('mystery');
+    await page.reload();
+    await expect(fourStars).toHaveAttribute('aria-checked', 'true');
+    await expect(priorityButton).toContainText('High');
+    await expect(tagsButton).toContainText('mystery');
+  });
+
+  test('rejects progress beyond runtime and applies status side effects after confirmation', async ({
+    page
+  }) => {
+    await signUp(page, uniqueUser('inline-progress'));
+    await addManualMovie(page, { title: 'Inline runtime', runtime: 90 });
+    const library = page.getByRole('region', { name: 'Library', exact: true });
+    await setLayout(library, 'Table');
+    await library.getByRole('button', { name: 'Configure fields' }).click();
+    await library.getByRole('checkbox', { name: 'Progress minutes', exact: true }).check();
+    const progressButton = library.getByRole('button', {
+      name: 'Edit Progress minutes for Inline runtime'
+    });
+    await progressButton.click();
+    const progress = library.getByLabel('Progress minutes for Inline runtime', { exact: true });
+    await progress.fill('91');
+    await progress.press('Enter');
+    await expect(library.getByText(/progress exceeds runtime/i)).toBeVisible();
+    await expect(progress).toHaveValue('91');
+    await progress.press('Escape');
+    await expect(progressButton).toContainText('0');
+
+    const statusButton = library.getByRole('button', { name: 'Edit Status for Inline runtime' });
+    await statusButton.click();
+    const status = library.getByLabel('Status for Inline runtime', { exact: true });
+    await status.selectOption('completed');
+    await expect(statusButton).toContainText('Watched');
+    await expect(progressButton).toContainText('90');
+    await page.reload();
+    await expect(progressButton).toContainText('90');
+  });
+
+  test('propagates confirmed status changes to another Explorer and Queue', async ({ page }) => {
+    await signUp(page, uniqueUser('inline-views'));
+    await addManualMovie(page, { title: 'Inline queue', status: 'backlog' });
+    const backlog = page.getByRole('region', { name: 'Library', exact: true });
+    await setLayout(backlog, 'Table');
+    await ensureFiltersOpen(backlog);
+    await backlog.getByLabel('Filter by status').selectOption('backlog');
+    await page.getByRole('button', { name: 'Add Explorer' }).click();
+    const queued = page.getByRole('region', { name: 'Explorer', exact: true });
+    await ensureFiltersOpen(queued);
+    await queued.getByLabel('Filter by status').selectOption('queued');
+    await expect(queued.getByText('Inline queue')).toHaveCount(0);
+
+    const received = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    await page.route('**/api/tracking', async (route) => {
+      if (route.request().method() !== 'PUT') return route.continue();
+      received.resolve();
+      await gate.promise;
+      return route.continue();
+    });
+    await backlog.getByRole('button', { name: 'Edit Status for Inline queue' }).click();
+    const status = backlog.getByLabel('Status for Inline queue', { exact: true });
+    await status.selectOption('queued');
+    await received.promise;
+    await expect(backlog.locator('tbody tr', { hasText: 'Inline queue' })).toBeVisible();
+    await expect(queued.getByText('Inline queue')).toHaveCount(0);
+    gate.resolve();
+    await expect(backlog.locator('tbody tr', { hasText: 'Inline queue' })).toHaveCount(0);
+    await expect(
+      queued.locator('section.cards button.card', { hasText: 'Inline queue' })
+    ).toBeVisible();
+    await page
+      .getByRole('navigation', { name: 'Library views' })
+      .getByRole('button', { name: 'Queue' })
+      .click();
+    await expect(page.locator('main .row button', { hasText: 'Inline queue' })).toBeVisible();
+  });
+
+  test('edits an untracked part without changing the wrong entry', async ({ page }) => {
+    await signUp(page, uniqueUser('inline-part'));
+    await addManualMovie(page, { title: 'Inline part anchor' });
+    const headers = { 'X-MML-User': (await getSessionUserId(page))! };
+    const seriesId = crypto.randomUUID();
+    const seriesTitle = `Inline part series ${seriesId}`;
+    const chapterTitle = `Inline untracked chapter ${seriesId}`;
+    let chapterId = crypto.randomUUID();
+    for (const entry of [
+      {
+        id: seriesId,
+        format: 'series',
+        title: seriesTitle,
+        metadata: {}
+      },
+      {
+        id: chapterId,
+        format: 'chapter',
+        title: chapterTitle,
+        metadata: { parentId: seriesId, number: 1 }
+      }
+    ]) {
+      const response = await page.request.post('/api/catalog', {
+        headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
+        data: {
+          entry: {
+            ...entry,
+            year: null,
+            poster: null,
+            overview: '',
+            classifications: [],
+            references: []
+          },
+          track: false
+        }
+      });
+      await expect(response).toBeOK();
+      if (entry.format === 'chapter') chapterId = (await response.json()).entry.id;
+    }
+    await page.reload();
+    const library = page.getByRole('region', { name: 'Library', exact: true });
+    await setLayout(library, 'Table');
+    await ensureFiltersOpen(library);
+    await library.getByLabel('Filter by tracked').selectOption('false');
+    await library.getByRole('button', { name: 'Select Catalog entries' }).click();
+    const picker = page.getByRole('dialog', { name: 'Select Catalog entries' });
+    await picker.getByLabel('Search Catalog').fill(chapterTitle);
+    await picker.getByRole('checkbox', { name: chapterTitle }).check();
+    await picker.getByRole('button', { name: 'Close', exact: true }).click();
+    await library.getByLabel('Search library').fill(chapterTitle);
+    await expect(library.getByRole('row').filter({ hasText: chapterTitle })).toContainText(
+      seriesTitle
+    );
+    const statusButton = library.getByRole('button', { name: `Edit Status for ${chapterTitle}` });
+    await statusButton.click();
+    const status = library.getByLabel(`Status for ${chapterTitle}`, { exact: true });
+    await status.selectOption('queued');
+    await expect(statusButton).toHaveCount(0);
+    await library.getByLabel('Filter by tracked').selectOption('true');
+    await expect(library.getByText(chapterTitle)).toBeVisible();
+    const response = await page.request.get('/api/tracking', { headers });
+    await expect(response).toBeOK();
+    const entries: { entry: { id: string }; tracking: { status: string } }[] =
+      await response.json();
+    expect(entries.find(({ entry }) => entry.id === chapterId)?.tracking.status).toBe('queued');
+    expect(entries.some(({ entry }) => entry.id === seriesId)).toBe(false);
+  });
+
+  test('rejects a conflicting private note without overwriting the remote note', async ({
+    page,
+    browser
+  }) => {
+    const user = uniqueUser('inline-conflict');
+    await signUp(page, user);
+    await addManualMovie(page, { title: 'Inline conflict', notes: 'Original' });
+    const library = page.getByRole('region', { name: 'Library', exact: true });
+    await setLayout(library, 'Table');
+    await library.getByRole('button', { name: 'Configure fields' }).click();
+    await library.getByRole('checkbox', { name: 'Notes', exact: true }).check();
+
+    const context = await browser.newContext();
+    try {
+      const other = await context.newPage();
+      await signIn(other, user);
+      await library.getByRole('button', { name: 'Edit Notes for Inline conflict' }).click();
+      const notes = library.getByLabel('Notes for Inline conflict', { exact: true });
+      await notes.fill('Local private draft');
+
+      await other.getByRole('button', { name: 'Open Inline conflict' }).click();
+      const editor = other.getByRole('dialog', { name: 'Edit movie' });
+      await editor.getByLabel('Private notes').fill('Remote confirmed note');
+      await expect(editor.getByText('Changes saved')).toBeVisible();
+
+      await notes.press('Control+Enter');
+      await expect(
+        library.getByRole('group', { name: 'Edit Notes for Inline conflict' }).getByRole('alert')
+      ).toBeVisible();
+      await expect(notes).toHaveValue('Local private draft');
+      await other.reload();
+      await other.getByRole('button', { name: 'Open Inline conflict' }).click();
+      await expect(
+        other.getByRole('dialog', { name: 'Edit movie' }).getByLabel('Private notes')
+      ).toHaveValue('Remote confirmed note');
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('rejects an invalid viewing history without saving it', async ({ page }) => {
+    await signUp(page, uniqueUser('inline-history'));
+    await addManualMovie(page, { title: 'Inline dates' });
+    const library = page.getByRole('region', { name: 'Library', exact: true });
+    await setLayout(library, 'Table');
+    await library.getByRole('button', { name: 'Configure fields' }).click();
+    await library.getByRole('checkbox', { name: 'History started', exact: true }).check();
+    const button = library.getByRole('button', { name: 'Edit History started for Inline dates' });
+    await button.click();
+    const editor = library.getByRole('group', { name: 'Edit History started for Inline dates' });
+    await editor.getByRole('button', { name: 'Add date' }).click();
+    await editor.getByLabel('Start date').fill('2025-02-02');
+    await editor.getByLabel('Finish date').fill('2025-02-01');
+    await editor.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(editor.getByRole('alert')).toContainText('finish must not precede start');
+    await editor.getByLabel('Finish date').fill('2025-02-03');
+    await editor.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(button).toContainText('2025-02-02');
+    await page.reload();
+    await expect(button).toContainText('2025-02-02');
+  });
+});
+
 test.describe('Media Explorer persistence and presets', () => {
   test('copies a filter preset across Explorers and devices without altering display layout', async ({
     page,
