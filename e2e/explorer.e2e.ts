@@ -84,9 +84,40 @@ async function applyPreset(scope: Page | Locator, title: string) {
 
 test('copies generic filters and ordered sorts into independent preset views', async ({ page }) => {
   await signUp(page, uniqueUser('explorer-query'));
-  await addManualMovie(page, { title: 'Query Alpha', status: 'completed', rating: 8 });
-  await addManualMovie(page, { title: 'Query Beta', status: 'completed', rating: 9 });
-  await addManualMovie(page, { title: 'Query Backlog', status: 'backlog' });
+  const headers = { 'X-MML-User': (await getSessionUserId(page))! };
+  for (const [title, rating] of [
+    ['Query Alpha', 8],
+    ['Query Beta', 9],
+    ['Query Backlog', null]
+  ] as const) {
+    const created = await page.request.post('/api/catalog', {
+      headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
+      data: {
+        entry: {
+          id: crypto.randomUUID(),
+          format: 'movie',
+          title,
+          year: null,
+          poster: null,
+          overview: '',
+          classifications: [],
+          references: [],
+          metadata: { runtime: null }
+        },
+        track: true
+      }
+    });
+    await expect(created).toBeOK();
+    if (rating !== null) {
+      const { library } = await created.json();
+      const saved = await page.request.put('/api/tracking', {
+        headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
+        data: { ...library.tracking, status: 'completed', rating }
+      });
+      await expect(saved).toBeOK();
+    }
+  }
+  await page.reload();
 
   const library = page.getByRole('region', { name: 'Library', exact: true });
   await library.getByRole('button', { name: 'Filters' }).click();

@@ -30,13 +30,12 @@ export function uniqueUser(prefix = 'e2e'): TestUser {
 
 export async function signUp(page: Page, user: TestUser) {
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
-  await page.getByRole('button', { name: 'Create account' }).click();
-  await expect(page.getByRole('heading', { name: 'Create your account' })).toBeVisible();
-  await page.getByLabel('Display name').fill(user.name);
-  await page.getByLabel('Email address').fill(user.email);
-  await page.getByLabel('Password').fill(user.password);
-  await page.getByRole('button', { name: 'Create account' }).click();
+  const response = await page.request.post('/api/auth/sign-up/email', {
+    headers: { origin: new URL(page.url()).origin },
+    data: user
+  });
+  await expect(response).toBeOK();
+  await page.reload();
   await expect(page.getByRole('heading', { name: 'My library' })).toBeVisible();
   await expect(page.getByText('Loading library…', { exact: true })).toBeHidden();
 }
