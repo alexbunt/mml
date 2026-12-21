@@ -1,6 +1,13 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import { Check, LoaderCircle, Plus, Trash2, X } from '@lucide/svelte';
+  import { Button } from './components/ui/button/index.js';
+  import { Input } from './components/ui/input/index.js';
+  import { Label } from './components/ui/label/index.js';
+  import { NativeSelect } from './components/ui/native-select/index.js';
+  import { Textarea } from './components/ui/textarea/index.js';
+  import TagInput from './TagInput.svelte';
+  import { collectTags } from './tag-colors';
   import {
     changeStatus,
     priorities,
@@ -10,6 +17,7 @@
     validateProgress,
     historySchema,
     type LibraryEntry,
+    type Priority,
     type Progress,
     type HistoryEntry,
     type Tracking,
@@ -18,11 +26,14 @@
   import type { Library } from './library.svelte';
 
   type Field = 'status' | 'progress' | 'priority' | 'tags' | 'history' | 'notes';
+  type HistoryDraft = HistoryEntry & { _id: number };
+
   let {
     item,
     field,
     label,
     library,
+    openPicker = false,
     close,
     onSaved
   }: {
@@ -30,51 +41,95 @@
     field: Field;
     label: string;
     library: Library;
+    openPicker?: boolean;
     close: (direction?: number, restoreFocus?: boolean) => void;
     onSaved?: (previous: Tracking) => void;
   } = $props();
+
   const initialRecord = untrack(() => library.recordFor(library.canonicalIdOf(item.entry.id)));
   const initialBase = untrack(() =>
-    structuredClone(
-      library.draftFor(item.entry, initialRecord?.tracking.deleted ?? false).tracking
-    )
+    structuredClone(library.draftFor(item.entry, initialRecord?.tracking.deleted ?? false).tracking)
   );
   const initiallyTracked = untrack(() => Boolean(initialRecord && !initialRecord.tracking.deleted));
-  const initialFieldValue = untrack(() =>
-    structuredClone($state.snapshot(item.tracking[field]))
+  const initialStatus = untrack(() => item.tracking.status);
+  const initialPriority = untrack(() => item.tracking.priority);
+
+  let statusValue = $state<TrackingStatus>(initialStatus);
+  let priorityValue = $state<Priority>(initialPriority);
+  let progressState = $state<Progress>(
+    untrack(() => structuredClone($state.snapshot(item.tracking.progress)))
   );
-  let value = $state<any>(untrack(() => structuredClone(initialFieldValue)));
-  let text = $state(untrack(() => (field === 'tags' ? (value as string[]).join(', ') : '')));
+  let tagsList = $state<string[]>(untrack(() => [...item.tracking.tags]));
+  let tagDraft = $state('');
+  let notesText = $state(untrack(() => item.tracking.notes));
+  let nextDateId = 0;
+  let historyItems = $state<HistoryDraft[]>(
+    untrack(() =>
+      structuredClone($state.snapshot(item.tracking.history)).map((entry) => ({
+        ...entry,
+        _id: nextDateId++
+      }))
+    )
+  );
+
   let error = $state('');
   let loading = $state(untrack(() => field === 'notes'));
   let saving = $state(false);
   let baseline = $state<{ notes: string; version: number }>();
-  let input: HTMLElement;
+  let selectRef = $state<HTMLSelectElement | null>(null);
+  let inputRef = $state<HTMLInputElement | null>(null);
+  let textareaRef = $state<HTMLTextAreaElement | null>(null);
+  let buttonRef = $state<HTMLElement | null>(null);
+  const focusTarget = $derived<HTMLElement | null>(
+    selectRef ?? inputRef ?? textareaRef ?? buttonRef
+  );
+  let focusedOnce = false;
+
   const instant = $derived(field === 'status' || field === 'priority');
-  const multiline = $derived(field === 'notes' || field === 'history');
+  const multiline = $derived(field === 'notes' || field === 'history' || field === 'tags');
+
+  $effect(() => {
+    const target = focusTarget;
+    if (!target || loading || focusedOnce) return;
+    focusedOnce = true;
+    target.focus();
+    if (openPicker && target instanceof HTMLSelectElement) {
+      try {
+        target.showPicker?.();
+      } catch {
+        // Ignore when browser or test environment blocks programmatic picker opening.
+      }
+    }
+  });
+
   function loadNotes() {
     loading = true;
     error = '';
+    focusedOnce = false;
     void library
       .readNotes(library.canonicalIdOf(item.entry.id))
       .then((result) => {
         baseline = result;
-        value = result.notes;
+        notesText = result.notes;
         loading = false;
-        void tick().then(() => input?.focus());
       })
       .catch((cause) => {
         error = cause instanceof Error ? cause.message : 'Could not load notes.';
         loading = false;
       });
   }
+
   untrack(() => {
     if (field === 'notes') loadNotes();
   });
-  function focusInput(node: HTMLElement) {
-    input = node;
-    if (!untrack(() => loading)) node.focus();
+
+  function isInstantUnchanged() {
+    return (
+      (field === 'status' && statusValue === initialStatus) ||
+      (field === 'priority' && priorityValue === initialPriority)
+    );
   }
+
   function progressValue(progress: Progress) {
     return 'minutes' in progress
       ? progress.minutes
@@ -82,23 +137,31 @@
         ? progress.pages
         : progress.percentage;
   }
+
   function updateProgress(number: number) {
-    value =
-      'minutes' in value
-        ? { ...value, minutes: number }
-        : 'pages' in value
-          ? { ...value, pages: number }
-          : { ...value, percentage: number };
+    progressState =
+      'minutes' in progressState
+        ? { ...progressState, minutes: number }
+        : 'pages' in progressState
+          ? { ...progressState, pages: number }
+          : { ...progressState, percentage: number };
   }
+
   async function submit(direction = 0) {
     if (saving || loading || (field === 'notes' && !baseline)) return false;
     const nextValue =
-      field === 'tags'
-        ? text
-            .split(',')
-            .map((tag) => tag.trim())
-            .filter(Boolean)
-        : $state.snapshot(value);
+      field === 'status'
+        ? statusValue
+        : field === 'priority'
+          ? priorityValue
+          : field === 'progress'
+            ? $state.snapshot(progressState)
+            : field === 'tags'
+              ? collectTags(tagsList, tagDraft)
+              : field === 'notes'
+                ? notesText
+                : historyItems.map(({ started, finished }) => ({ started, finished }));
+
     const validation =
       field === 'progress'
         ? validateProgress(nextValue, item.entry)
@@ -107,17 +170,19 @@
             ? null
             : 'Check dates: finish must not precede start.'
           : field === 'notes'
-            ? nextValue.length > 20000
+            ? (nextValue as string).length > 20000
               ? 'Notes must be 20000 characters or fewer.'
               : null
             : (() => {
                 const result = trackingSchema.shape[field].safeParse(nextValue);
                 return result.success ? null : result.error.issues[0].message;
               })();
+
     if (validation) {
       error = validation;
       return false;
     }
+
     saving = true;
     error = '';
     try {
@@ -125,11 +190,10 @@
       if (field === 'notes') {
         await library.saveNotes(canonicalId, nextValue as string, baseline!.version);
       } else {
-        const entry =
-          library.catalog.find((candidate) => candidate.id === canonicalId) ?? {
-            ...item.entry,
-            id: canonicalId
-          };
+        const entry = library.catalog.find((candidate) => candidate.id === canonicalId) ?? {
+          ...item.entry,
+          id: canonicalId
+        };
         const next = structuredClone(initialBase);
         const draftItem = { entry, tracking: next };
         if (field === 'status') {
@@ -159,6 +223,7 @@
       saving = false;
     }
   }
+
   function keyboard(event: KeyboardEvent) {
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -170,7 +235,7 @@
       ((field !== 'notes' && field !== 'history' && field !== 'tags') || event.ctrlKey)
     ) {
       event.preventDefault();
-      if (instant && value === initialFieldValue) close();
+      if (instant && isInstantUnchanged()) close();
       else void submit();
     } else if (event.key === 'Tab') {
       const controls = Array.from(
@@ -183,153 +248,182 @@
       if (!compound || (event.shiftKey ? index === 0 : index === controls.length - 1)) {
         event.preventDefault();
         const direction = event.shiftKey ? -1 : 1;
-        if (instant && value === initialFieldValue) close(direction);
+        if (instant && isInstantUnchanged()) close(direction);
         else void submit(direction);
       }
     }
   }
 </script>
 
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions: handles keyboard events bubbling from editor controls -->
+<!-- Handles keyboard shortcuts bubbling from editor controls inside the cell -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div
-  class={['inline-editor', { compact: !multiline && !instant }]}
+  class={[
+    'inline-editor grid w-full min-w-0 gap-1.5',
+    !multiline && !instant && 'grid-cols-[minmax(0,1fr)_auto] items-center gap-1'
+  ]}
   onkeydown={keyboard}
   role="group"
   aria-label="Edit {label} for {item.entry.title}"
 >
   {#if loading}
-    <span class="loading-status" role="status">
+    <span
+      class="inline-flex min-h-7.5 items-center gap-1.5 text-xs text-muted-foreground"
+      role="status"
+    >
       <LoaderCircle size={13} class="motion-safe:animate-spin" aria-hidden="true" />Loading notes…
     </span>
   {:else if field === 'status'}
-    <div class="instant-select">
-      <select
-        class="inline-control"
-        {@attach focusInput}
+    <div class="flex min-w-0 items-center gap-1.5">
+      <NativeSelect
+        size="sm"
+        class="min-w-0 flex-1 bg-background data-[size=sm]:h-7 max-[600px]:data-[size=sm]:text-base"
+        bind:ref={selectRef}
         aria-label="{label} for {item.entry.title}"
         disabled={saving}
-        bind:value
+        bind:value={statusValue}
         onchange={() => void submit()}
         onblur={() => {
           if (!saving && !error) close(0, false);
         }}
       >
-        {#each Object.entries(statusLabels(item.entry.format)) as [key, name]}<option value={key}>
+        {#each Object.entries(statusLabels(item.entry.format)) as [key, name] (key)}<option
+            value={key}
+          >
             {name}
           </option>{/each}
-      </select>
+      </NativeSelect>
       {#if saving}
-        <LoaderCircle size={13} class="motion-safe:animate-spin shrink-0 text-[var(--muted)]" aria-hidden="true" />
+        <LoaderCircle
+          size={13}
+          class="shrink-0 text-muted-foreground motion-safe:animate-spin"
+          aria-hidden="true"
+        />
       {/if}
     </div>
   {:else if field === 'priority'}
-    <div class="instant-select">
-      <select
-        class="inline-control"
-        {@attach focusInput}
+    <div class="flex min-w-0 items-center gap-1.5">
+      <NativeSelect
+        size="sm"
+        class="min-w-0 flex-1 bg-background data-[size=sm]:h-7 max-[600px]:data-[size=sm]:text-base"
+        bind:ref={selectRef}
         aria-label="{label} for {item.entry.title}"
         disabled={saving}
-        bind:value
+        bind:value={priorityValue}
         onchange={() => void submit()}
         onblur={() => {
           if (!saving && !error) close(0, false);
         }}
       >
-        {#each Object.entries(priorities) as [key, name]}<option value={key}>{name}</option>{/each}
-      </select>
+        {#each Object.entries(priorities) as [key, name] (key)}<option value={key}>
+            {name}
+          </option>{/each}
+      </NativeSelect>
       {#if saving}
-        <LoaderCircle size={13} class="motion-safe:animate-spin shrink-0 text-[var(--muted)]" aria-hidden="true" />
+        <LoaderCircle
+          size={13}
+          class="shrink-0 text-muted-foreground motion-safe:animate-spin"
+          aria-hidden="true"
+        />
       {/if}
     </div>
   {:else if field === 'progress'}
-    <input
-      class="inline-control"
-      {@attach focusInput}
+    <Input
+      class="h-7 w-full min-w-0 bg-background px-2 py-0.5 text-xs md:text-xs max-[600px]:text-base"
+      bind:ref={inputRef}
       aria-label="{label} for {item.entry.title}"
       type="number"
-      min="0"
-      step={'percentage' in value ? 'any' : '1'}
+      min={0}
+      step={'percentage' in progressState ? 'any' : '1'}
       disabled={saving}
-      value={progressValue(value)}
+      value={progressValue(progressState)}
       oninput={(event) => updateProgress(event.currentTarget.valueAsNumber)}
     />
   {:else if field === 'tags'}
-    <input
-      class="inline-control"
-      {@attach focusInput}
+    <TagInput
+      compact
+      bind:ref={inputRef}
+      bind:tags={tagsList}
+      bind:draft={tagDraft}
       aria-label="{label} for {item.entry.title}"
       disabled={saving}
-      bind:value={text}
-      placeholder="Comma-separated tags"
+      placeholder="Add tag, comma to save"
     />
   {:else if field === 'notes'}
-    <textarea
-      class="inline-control inline-notes"
-      {@attach focusInput}
+    <Textarea
+      class="min-h-16 w-full min-w-0 resize-y bg-background px-2 py-1 text-xs leading-snug md:text-xs max-[600px]:text-base"
+      bind:ref={textareaRef}
       aria-label="{label} for {item.entry.title}"
       disabled={saving}
-      bind:value
-      rows="3"
-      maxlength="20000"
-    ></textarea>
+      bind:value={notesText}
+      rows={3}
+      maxlength={20000}
+    />
   {:else}
-    {#each value as date, index}
-      <div class="date-row">
-        <label>
+    {#each historyItems as date (date._id)}
+      <div class="grid min-w-0 gap-1.5 rounded-lg border border-border bg-background p-2">
+        <Label
+          class="grid items-stretch gap-1 text-[11.5px] leading-snug font-semibold text-muted-foreground"
+        >
           Start date
-          <input
-            class="inline-control"
+          <Input
+            class="h-7 w-full min-w-0 bg-card px-1.5 py-0.5 text-xs md:text-xs max-[600px]:text-base"
             type="date"
             disabled={saving}
             value={date.started ?? ''}
             oninput={(event) => (date.started = event.currentTarget.value || null)}
           />
-        </label>
-        <label>
+        </Label>
+        <Label
+          class="grid items-stretch gap-1 text-[11.5px] leading-snug font-semibold text-muted-foreground"
+        >
           Finish date
-          <input
-            class="inline-control"
+          <Input
+            class="h-7 w-full min-w-0 bg-card px-1.5 py-0.5 text-xs md:text-xs max-[600px]:text-base"
             type="date"
             disabled={saving}
             value={date.finished ?? ''}
             oninput={(event) => (date.finished = event.currentTarget.value || null)}
           />
-        </label>
-        <button
-          type="button"
-          class="remove-date-btn"
+        </Label>
+        <Button
+          variant="ghost"
+          size="xs"
+          class="justify-self-start px-1.5 text-[11.5px] font-semibold text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
           disabled={saving}
           onclick={async (event) => {
             const editor = event.currentTarget.closest('.inline-editor');
-            value = value.filter((_: HistoryEntry, i: number) => i !== index);
+            historyItems = historyItems.filter((entry) => entry._id !== date._id);
             await tick();
             (editor?.querySelector('button') as HTMLElement | null)?.focus();
           }}
         >
-          <Trash2 size={12} aria-hidden="true" />Remove date
-        </button>
+          <Trash2 class="size-3" aria-hidden="true" />Remove date
+        </Button>
       </div>
     {/each}
-    <button
-      type="button"
-      class="add-date-btn"
+    <Button
+      variant="secondary"
+      size="xs"
+      class="h-7 justify-self-start px-2.5 text-xs font-semibold"
       disabled={saving}
-      {@attach focusInput}
+      bind:ref={buttonRef}
       onclick={async (event) => {
         const button = event.currentTarget;
-        value = [...value, { started: null, finished: null }];
+        historyItems = [...historyItems, { started: null, finished: null, _id: nextDateId++ }];
         await tick();
         (button.previousElementSibling?.querySelector('input') as HTMLElement | null)?.focus();
       }}
     >
-      <Plus size={13} aria-hidden="true" />Add date
-    </button>
+      <Plus class="size-3.5" aria-hidden="true" />Add date
+    </Button>
   {/if}
   {#if !multiline && !instant && !loading}
-    <div class="inline-actions">
-      <button
-        type="button"
-        class="action-btn save"
+    <div class="inline-flex shrink-0 items-center gap-0.75">
+      <Button
+        variant="default"
+        size="icon-xs"
+        class="size-6.5"
         aria-label="Save"
         title="Save"
         aria-busy={saving}
@@ -337,210 +431,66 @@
         onclick={() => void submit()}
       >
         {#if saving}
-          <LoaderCircle size={13} class="motion-safe:animate-spin" aria-hidden="true" />
+          <LoaderCircle class="size-3.5 motion-safe:animate-spin" aria-hidden="true" />
         {:else}
-          <Check size={14} aria-hidden="true" />
+          <Check class="size-3.5" aria-hidden="true" />
         {/if}
-      </button>
-      <button
-        type="button"
-        class="action-btn cancel"
+      </Button>
+      <Button
+        variant="secondary"
+        size="icon-xs"
+        class="size-6.5 text-muted-foreground hover:text-foreground"
         aria-label="Cancel"
         title="Cancel"
         disabled={saving}
         onclick={() => close()}
       >
-        <X size={14} aria-hidden="true" />
-      </button>
+        <X class="size-3.5" aria-hidden="true" />
+      </Button>
     </div>
   {/if}
-  {#if error}<span class="inline-error" role="alert">{error}</span>{/if}
+  {#if error}<span class="col-span-full text-xs leading-snug text-destructive" role="alert">
+      {error}
+    </span>{/if}
   {#if multiline && !loading}
-    <div class="editor-footer">
+    <div class="flex flex-wrap items-center gap-1.5">
       {#if field === 'notes' && !baseline}
-        <button type="button" class="footer-btn save" onclick={loadNotes}>Retry</button>
+        <Button variant="default" size="xs" class="h-7 px-2.5 font-semibold" onclick={loadNotes}>
+          Retry
+        </Button>
       {:else}
-        <button
-          type="button"
-          class="footer-btn save"
+        <Button
+          variant="default"
+          size="xs"
+          class="h-7 px-2.5 font-semibold"
           aria-busy={saving}
           disabled={saving}
           onclick={() => void submit()}
         >
           {#if saving}
-            <LoaderCircle size={13} class="motion-safe:animate-spin" aria-hidden="true" />Saving…
+            <LoaderCircle class="size-3.5 motion-safe:animate-spin" aria-hidden="true" />Saving…
           {:else}
-            <Check size={13} aria-hidden="true" />Save
+            <Check class="size-3.5" aria-hidden="true" />Save
           {/if}
-        </button>
+        </Button>
       {/if}
-      <button type="button" class="footer-btn cancel" disabled={saving} onclick={() => close()}>
+      <Button
+        variant="secondary"
+        size="xs"
+        class="h-7 px-2.5 font-semibold text-muted-foreground hover:text-foreground"
+        disabled={saving}
+        onclick={() => close()}
+      >
         Cancel
-      </button>
+      </Button>
     </div>
   {/if}
 </div>
 
 <style>
-  .inline-editor {
-    display: grid;
-    gap: 6px;
-    min-width: 0;
-    width: 100%;
-  }
-  .inline-editor.compact {
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 4px;
-  }
-  .instant-select {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    min-width: 0;
-  }
-  .instant-select select {
-    flex: 1 1 auto;
-  }
-  .inline-editor :is(input, select, textarea, button, label) {
+  .inline-editor :global(:is(input, select, textarea, button, label)) {
     box-sizing: border-box;
     min-width: 0;
     max-width: 100%;
-  }
-  .inline-control {
-    min-height: 30px;
-    padding: 4px 6px;
-    font-size: 13px;
-    line-height: 1.35;
-    border-radius: 7px;
-    background: var(--panel);
-    border: 1px solid #45475a;
-  }
-  .inline-control:hover {
-    border-color: #585b70;
-  }
-  .inline-control:focus {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 2px #b4befe24;
-  }
-  .inline-notes {
-    padding: 6px 8px;
-    line-height: 1.4;
-    resize: vertical;
-  }
-  .inline-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    flex-shrink: 0;
-  }
-  .action-btn {
-    width: 26px;
-    height: 26px;
-    padding: 0;
-    border-radius: 6px;
-    flex-shrink: 0;
-  }
-  .action-btn.save,
-  .footer-btn.save {
-    background: var(--accent);
-    color: #11111b;
-    font-weight: 700;
-  }
-  .action-btn.save:hover,
-  .footer-btn.save:hover {
-    background: #cdd6f4;
-  }
-  .action-btn.cancel,
-  .footer-btn.cancel {
-    background: var(--surface);
-    color: var(--muted);
-  }
-  .action-btn.cancel:hover,
-  .footer-btn.cancel:hover {
-    background: #45475a;
-    color: var(--text);
-  }
-  .editor-footer {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-  }
-  .footer-btn {
-    min-height: 28px;
-    padding: 4px 10px;
-    gap: 4px;
-    font-size: 12.5px;
-    border-radius: 7px;
-  }
-  .loading-status {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 12.5px;
-    color: var(--muted);
-    min-height: 30px;
-  }
-  .inline-error {
-    grid-column: 1 / -1;
-    font-size: 12px;
-    line-height: 1.35;
-    color: var(--red);
-  }
-  .date-row {
-    display: grid;
-    gap: 6px;
-    padding: 8px;
-    border-radius: 8px;
-    background: var(--panel);
-    border: 1px solid var(--line);
-  }
-  .date-row label {
-    display: grid;
-    gap: 3px;
-    font-size: 11.5px;
-    font-weight: 600;
-    color: var(--muted);
-  }
-  .date-row input[type='date'] {
-    min-height: 28px;
-    padding: 3px 6px;
-    font-size: 12px;
-    background: var(--base);
-  }
-  .remove-date-btn {
-    justify-self: start;
-    min-height: 24px;
-    padding: 2px 6px;
-    gap: 4px;
-    font-size: 11.5px;
-    font-weight: 600;
-    border-radius: 6px;
-    color: var(--muted);
-    background: transparent;
-  }
-  .remove-date-btn:hover {
-    color: var(--red);
-    background: #f38ba818;
-  }
-  .add-date-btn {
-    justify-self: start;
-    min-height: 28px;
-    padding: 4px 9px;
-    gap: 4px;
-    font-size: 12px;
-    font-weight: 600;
-    border-radius: 7px;
-    background: var(--surface);
-    color: var(--text);
-  }
-  .add-date-btn:hover {
-    background: #45475a;
-  }
-  @media (max-width: 600px) {
-    .inline-control {
-      font-size: 16px;
-    }
   }
 </style>

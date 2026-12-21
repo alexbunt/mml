@@ -3,6 +3,11 @@
   import { Shield, X } from '@lucide/svelte';
   import { z } from 'zod';
   import type { Library } from './library.svelte';
+  import * as Alert from './components/ui/alert/index.js';
+  import { Badge } from './components/ui/badge/index.js';
+  import { Button } from './components/ui/button/index.js';
+  import * as Dialog from './components/ui/dialog/index.js';
+  import * as Table from './components/ui/table/index.js';
 
   const accountSchema = z.strictObject({
     id: z.string().min(1),
@@ -29,8 +34,8 @@
     focusAccount: () => void;
   } = $props();
   const labelId = $props.id();
-  let dialog: HTMLDialogElement;
-  let closeButton: HTMLButtonElement;
+  let dialogOpen = $state(false);
+  let closeButton = $state<HTMLButtonElement | null>(null);
   let accounts = $state.raw<Account[]>();
   let pending = $state<'load' | 'update'>();
   let revoked = $state(false);
@@ -46,16 +51,18 @@
     if (disabled || revoked) return;
     pending = undefined;
     accounts = undefined;
-    dialog.showModal();
+    dialogOpen = true;
     void request();
   }
 
   function close() {
-    if (pending !== 'update') dialog.close();
+    if (pending === 'update') return;
+    dialogOpen = false;
+    closed();
   }
 
   function closed() {
-    if (dialog.open) return;
+    if (dialogOpen) return;
     generation++;
     accounts = undefined;
     pending = undefined;
@@ -64,13 +71,13 @@
 
   function clearAccounts() {
     accounts = undefined;
-    closeButton.focus();
+    closeButton?.focus();
   }
 
   async function request(change?: { id: string; admin: boolean }) {
-    if (pending || revoked || !dialog.open) return;
+    if (pending || revoked || !dialogOpen) return;
     const current = ++generation;
-    const isCurrent = () => current === generation && dialog.open;
+    const isCurrent = () => current === generation && dialogOpen;
     const fallback = change
       ? 'Could not update the administrator role.'
       : 'Could not load accounts.';
@@ -135,76 +142,103 @@
 </script>
 
 {#if visible && !revoked}
-  <button class="secondary mt-4 w-full" {disabled} onclick={open}>
+  <Button variant="secondary" class="w-full" {disabled} onclick={open}>
     <Shield size={16} aria-hidden="true" />Manage administrators
-  </button>
+  </Button>
 {/if}
 
-<dialog
-  bind:this={dialog}
-  onclose={closed}
-  oncancel={(event) => {
-    if (pending === 'update') event.preventDefault();
+<Dialog.Root
+  bind:open={dialogOpen}
+  onOpenChange={(next) => {
+    if (!next && pending === 'update') {
+      dialogOpen = true;
+      return;
+    }
+    if (!next) closed();
   }}
-  aria-labelledby={labelId}
 >
-  <div class="between mb-4">
-    <h2 id={labelId}>Manage administrators</h2>
-    <button
-      bind:this={closeButton}
-      class="icon"
-      onclick={close}
-      aria-label="Close"
-      aria-disabled={pending === 'update'}
-    >
-      <X size={20} aria-hidden="true" />
-    </button>
-  </div>
-  <p role="status">{status}</p>
-  {#if error}
-    <p role="alert">{error}</p>
-    {#if !revoked}<button class="secondary mt-4" onclick={() => request()}>
-        Reload accounts
-      </button>{/if}
-  {/if}
-  {#if accounts?.length}
-    <table class="accounts">
-      <thead>
-        <tr><th scope="col">Account</th><th scope="col">Role</th><th scope="col">Action</th></tr>
-      </thead>
-      <tbody>
-        {#each accounts as account, i (account.id)}
-          {@const identity = `${labelId}-account-${i}`}
-          <tr>
-            <th scope="row" id={identity}>
-              {account.name}<br /><small>{account.email}</small>
-            </th>
-            <td>{account.admin ? 'Administrator' : 'Member'}</td>
-            <td>
-              <button
-                class="secondary"
-                aria-describedby={identity}
-                aria-disabled={!!pending}
-                onclick={() => request({ id: account.id, admin: !account.admin })}
+  <Dialog.Content
+    showCloseButton={false}
+    class="max-h-[92dvh] gap-4 overflow-y-auto sm:max-w-[560px]"
+    onEscapeKeydown={(event) => {
+      if (pending === 'update') event.preventDefault();
+    }}
+    onInteractOutside={(event) => {
+      if (pending === 'update') event.preventDefault();
+    }}
+  >
+    <Dialog.Header class="flex flex-row items-center justify-between gap-3 space-y-0">
+      <Dialog.Title class="font-display text-xl font-extrabold tracking-tight">
+        Manage administrators
+      </Dialog.Title>
+      <Button
+        bind:ref={closeButton}
+        variant="ghost"
+        size="icon-sm"
+        class="shrink-0 text-muted-foreground hover:text-foreground"
+        onclick={close}
+        aria-label="Close"
+        aria-disabled={pending === 'update'}
+      >
+        <X size={20} aria-hidden="true" />
+      </Button>
+    </Dialog.Header>
+    <p class="min-h-5 text-sm text-muted-foreground" role="status">{status}</p>
+    {#if error}
+      <div class="grid gap-3">
+        <Alert.Root variant="destructive">
+          <Alert.Description>{error}</Alert.Description>
+        </Alert.Root>
+        {#if !revoked}
+          <div>
+            <Button variant="secondary" size="sm" onclick={() => request()}>Reload accounts</Button>
+          </div>
+        {/if}
+      </div>
+    {/if}
+    {#if accounts?.length}
+      <Table.Root>
+        <Table.Header>
+          <Table.Row>
+            <Table.Head scope="col">Account</Table.Head>
+            <Table.Head scope="col">Role</Table.Head>
+            <Table.Head scope="col">Action</Table.Head>
+          </Table.Row>
+        </Table.Header>
+        <Table.Body>
+          {#each accounts as account, i (account.id)}
+            {@const identity = `${labelId}-account-${i}`}
+            <Table.Row>
+              <Table.Head
+                scope="row"
+                id={identity}
+                class="h-auto py-2.5 font-medium whitespace-normal [overflow-wrap:anywhere]"
               >
-                {account.admin ? 'Demote' : 'Promote'}
-              </button>
-            </td>
-          </tr>
-        {/each}
-      </tbody>
-    </table>
-  {:else if accounts}<p>No accounts found.</p>{/if}
-</dialog>
-
-<style>
-  .accounts {
-    width: 100%;
-  }
-  .accounts :is(th, td) {
-    padding: 8px;
-    text-align: left;
-    border-bottom: 1px solid var(--line);
-    overflow-wrap: anywhere;
-  }
-</style>
+                {account.name}<br />
+                <small class="font-normal text-muted-foreground">{account.email}</small>
+              </Table.Head>
+              <Table.Cell>
+                <Badge variant={account.admin ? 'default' : 'secondary'}>
+                  {account.admin ? 'Administrator' : 'Member'}
+                </Badge>
+              </Table.Cell>
+              <Table.Cell>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  aria-describedby={identity}
+                  aria-disabled={!!pending}
+                  onclick={() => request({ id: account.id, admin: !account.admin })}
+                >
+                  {account.admin ? 'Demote' : 'Promote'}
+                </Button>
+              </Table.Cell>
+            </Table.Row>
+          {/each}
+        </Table.Body>
+      </Table.Root>
+    {:else if accounts}
+      <p class="text-sm text-muted-foreground">No accounts found.</p>
+    {/if}
+  </Dialog.Content>
+</Dialog.Root>

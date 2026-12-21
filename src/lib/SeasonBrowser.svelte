@@ -12,6 +12,13 @@
     RotateCcw,
     Star
   } from '@lucide/svelte';
+  import { Badge } from './components/ui/badge/index.js';
+  import { Button } from './components/ui/button/index.js';
+  import { Input } from './components/ui/input/index.js';
+  import { Label } from './components/ui/label/index.js';
+  import { NativeSelect } from './components/ui/native-select/index.js';
+  import { Separator } from './components/ui/separator/index.js';
+  import * as Alert from './components/ui/alert/index.js';
   import { catalogEntrySchema, partId } from './catalog';
   import type { Library } from './library.svelte';
   import { today } from './tracking';
@@ -257,7 +264,7 @@
   }
 </script>
 
-<div class="season-browser">
+<div class="grid gap-2">
   {#if seasons.length}
     <ul class="grid gap-2">
       {#each seasons as season (season.id)}
@@ -271,18 +278,20 @@
         ).length}
         {@const totalCount = season.metadata.episodeCount ?? episodes.length}
         {@const complete = !isTmdbSeason(season) || seasonEpisodesLoaded(season, episodes)}
-        <li class="season-row">
-          <div class="season-head">
-            <button
-              type="button"
-              class="season-toggle"
+        <li class="rounded-lg border border-border bg-secondary/60 px-2.5 py-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <Button
+              variant="ghost"
+              class="h-auto min-w-0 flex-[1_1_180px] justify-start gap-1.5 px-1 py-1 text-left font-normal whitespace-normal"
               aria-expanded={isExpanded}
               onclick={() => toggleSeason(season)}
             >
-              {#if isExpanded}<ChevronDown size={16} />{:else}<ChevronRight size={16} />{/if}
-              <span class="min-w-0 grow text-left truncate">
-                <strong>{season.title}</strong>
-                <small class="ml-2 text-[var(--muted)]">
+              {#if isExpanded}<ChevronDown class="size-4 shrink-0" />{:else}<ChevronRight
+                  class="size-4 shrink-0"
+                />{/if}
+              <span class="min-w-0 grow truncate text-left">
+                <strong class="font-semibold text-foreground">{season.title}</strong>
+                <small class="ml-2 text-muted-foreground">
                   {#if episodes.length}
                     {watchedCount}/{totalCount}{#if !complete}
                       (incomplete){/if}
@@ -293,28 +302,30 @@
                 </small>
               </span>
               {#if seasonTracking?.favourite}
-                <Heart size={13} fill="var(--red)" color="var(--red)" />
+                <Heart class="size-3.5 shrink-0 fill-destructive text-destructive" />
               {/if}
               {#if seasonTracking?.rating}
-                <small class="inline-flex items-center gap-0.5 text-[var(--muted)]">
-                  <Star size={12} color="#f9e2af" fill="#f9e2af" />{seasonTracking.rating}
+                <small class="inline-flex shrink-0 items-center gap-0.5 text-muted-foreground">
+                  <Star class="size-3 fill-amber-200 text-amber-200" />{seasonTracking.rating}
                 </small>
               {/if}
-            </button>
-            <div class="season-actions">
-              <button
-                type="button"
-                class="icon subtle"
+            </Button>
+            <div class="flex shrink-0 items-center gap-0.5">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                class="text-muted-foreground hover:text-foreground"
                 title={`Edit ${season.title}`}
                 aria-label={`Edit ${season.title}`}
                 disabled={actionBusy}
                 onclick={() => onEditEntry(season)}
               >
-                <Pencil size={15} />
-              </button>
-              <button
-                type="button"
-                class="icon subtle"
+                <Pencil class="size-3.5" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                class="text-muted-foreground hover:text-foreground"
                 title="Mark season watched"
                 aria-label={`Mark ${season.title} watched`}
                 aria-busy={pendingAction === `season-watch:${season.id}`}
@@ -322,30 +333,38 @@
                 onclick={() => handleMarkSeasonWatched(season)}
               >
                 {#if pendingAction === `season-watch:${season.id}`}
-                  <LoaderCircle size={15} class="motion-safe:animate-spin" />
+                  <LoaderCircle class="size-4 motion-safe:animate-spin" />
                 {:else}
-                  <CheckCheck size={16} />
+                  <CheckCheck class="size-4" />
                 {/if}
-              </button>
+              </Button>
             </div>
           </div>
 
           {#if isExpanded}
-            <div class="season-body">
+            <div class="mt-2 border-t border-border pt-2">
               {#if isLoading}
-                <p class="line text-sm py-2" role="status">
-                  <LoaderCircle size={15} class="motion-safe:animate-spin" />Loading episodes…
+                <p class="flex items-center gap-2 py-2 text-sm text-muted-foreground" role="status">
+                  <LoaderCircle class="size-4 motion-safe:animate-spin" />Loading episodes…
                 </p>
               {:else if seasonError}
-                <p class="text-sm py-2" role="alert">
-                  {seasonError}
-                  <button type="button" class="link ml-2" onclick={() => loadSeason(season)}>
+                <Alert.Root
+                  variant="destructive"
+                  class="my-1 flex items-center justify-between gap-2 px-3 py-2"
+                >
+                  <Alert.Description>{seasonError}</Alert.Description>
+                  <Button
+                    variant="link"
+                    size="xs"
+                    class="h-auto px-1"
+                    onclick={() => loadSeason(season)}
+                  >
                     Retry
-                  </button>
-                </p>
+                  </Button>
+                </Alert.Root>
               {/if}
               {#if episodes.length}
-                <ul class="episode-list">
+                <ul class="grid gap-0.5">
                   {#each episodes as episode (episode.id)}
                     {@const epTracked = recordFor(episode.id)}
                     {@const watched = epTracked?.tracking.status === 'completed'}
@@ -357,9 +376,12 @@
                       epTracked.tracking.progress.minutes > 0
                         ? epTracked.tracking.progress.minutes
                         : null}
-                    <li class="episode-row">
+                    <li
+                      class="flex items-center gap-2 rounded-md px-1.5 py-1.5 transition-colors hover:bg-background/80"
+                    >
                       <input
                         type="checkbox"
+                        class="size-4 shrink-0 cursor-pointer rounded border-input accent-primary disabled:cursor-not-allowed disabled:opacity-50"
                         checked={watched}
                         disabled={actionBusy}
                         aria-label={`Mark ${episode.title} watched`}
@@ -367,14 +389,18 @@
                       />
                       <button
                         type="button"
-                        class="episode-open"
+                        class="group flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded px-1 py-0.5 text-left transition-colors disabled:pointer-events-none disabled:opacity-50"
                         disabled={actionBusy}
                         onclick={() => onEditEntry(episode)}
                       >
-                        <span class="episode-title">
+                        <span
+                          class="text-sm font-medium text-foreground transition-colors group-hover:text-primary"
+                        >
                           E{episode.metadata.number}: {episode.title}
                         </span>
-                        <small class="episode-meta">
+                        <small
+                          class="flex flex-wrap items-center gap-1 text-xs text-muted-foreground"
+                        >
                           {#if episode.metadata.runtime}{episode.metadata.runtime} min{/if}
                           {#if episode.metadata.airDate}
                             {#if episode.metadata.runtime}
@@ -382,7 +408,9 @@
                             {/if}{episode.metadata.airDate}
                           {/if}
                           {#if !released}
-                            <span class="upcoming-badge">Upcoming</span>
+                            <Badge variant="secondary" class="ml-1 h-4 px-1.5 text-[0.7rem]">
+                              Upcoming
+                            </Badge>
                           {/if}
                           {#if partialMinutes !== null}
                             · {partialMinutes}{episode.metadata.runtime
@@ -397,35 +425,37 @@
                           {/if}
                         </small>
                       </button>
-                      <div class="episode-actions">
+                      <div class="flex shrink-0 items-center gap-0.5">
                         {#if watched}
-                          <button
-                            type="button"
-                            class="icon subtle"
+                          <Button
+                            variant="ghost"
+                            size="icon-xs"
+                            class="text-muted-foreground hover:text-foreground"
                             title="Watch again"
                             aria-label={`Watch ${episode.title} again`}
                             disabled={actionBusy}
                             onclick={() => handleWatchAgain(episode)}
                           >
-                            <RotateCcw size={14} />
-                          </button>
+                            <RotateCcw class="size-3.5" />
+                          </Button>
                         {/if}
-                        <button
-                          type="button"
-                          class="icon subtle"
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          class="text-muted-foreground hover:text-foreground"
                           title="Mark up to here"
                           aria-label={`Mark up to ${episode.title} watched`}
                           disabled={actionBusy || isLoading}
                           onclick={() => handleMarkUpToHere(season, episode)}
                         >
-                          <ListChecks size={15} />
-                        </button>
+                          <ListChecks class="size-3.5" />
+                        </Button>
                       </div>
                     </li>
                   {/each}
                 </ul>
               {:else if !isLoading && !seasonError}
-                <p class="text-sm py-2 text-[var(--muted)]">No episodes yet.</p>
+                <p class="py-2 text-sm text-muted-foreground">No episodes yet.</p>
               {/if}
             </div>
           {/if}
@@ -433,202 +463,106 @@
       {/each}
     </ul>
   {:else}
-    <p class="text-sm text-[var(--muted)]">No seasons yet.</p>
+    <p class="text-sm text-muted-foreground">No seasons yet.</p>
   {/if}
 
-  <details class="manual-parts mt-4" open={!isTmdb && seasons.length === 0}>
-    <summary>Add season or episode manually</summary>
-    <div class="grid gap-3 mt-3">
+  <details
+    class="manual-parts mt-2 border-t border-border pt-3"
+    open={!isTmdb && seasons.length === 0}
+  >
+    <summary class="cursor-pointer text-sm text-muted-foreground select-none hover:text-foreground">
+      Add season or episode manually
+    </summary>
+    <div class="mt-3 grid gap-3">
       <div class="grid grid-cols-3 gap-2">
-        <label>
-          Season #<input
+        <Label class="grid gap-1.5 text-xs font-medium text-foreground">
+          Season #
+          <Input
             type="number"
-            min="1"
+            min={1}
             bind:value={() => seasonNumber, (value) => (seasonNumberDraft = value)}
             readonly={actionBusy}
           />
-        </label>
-        <label>
-          Season title<input
+        </Label>
+        <Label class="grid gap-1.5 text-xs font-medium text-foreground">
+          Season title
+          <Input
             bind:value={seasonTitle}
             placeholder={`Season ${seasonNumber ?? defaultSeasonNumber}`}
             readonly={actionBusy}
           />
-        </label>
-        <label>
-          Air date<input type="date" bind:value={seasonAirDate} readonly={actionBusy} />
-        </label>
+        </Label>
+        <Label class="grid gap-1.5 text-xs font-medium text-foreground">
+          Air date
+          <Input type="date" bind:value={seasonAirDate} readonly={actionBusy} />
+        </Label>
       </div>
-      <button
-        type="button"
-        class="secondary"
+      <Button
+        variant="secondary"
         disabled={actionBusy}
         aria-busy={pendingAction === 'add-season'}
         onclick={addManualSeason}
       >
-        <Plus size={16} />Add season
-      </button>
+        <Plus class="size-4" />Add season
+      </Button>
     </div>
 
     {#if seasons.length}
-      <div class="grid gap-3 mt-3 pt-3 border-t border-[var(--line)]">
+      <Separator class="my-3" />
+      <div class="grid gap-3">
         <div class="grid grid-cols-2 gap-2">
-          <label>
-            Season<select
-              value={episodeSeasonId}
+          <Label class="grid gap-1.5 text-xs font-medium text-foreground">
+            Season
+            <NativeSelect
+              bind:value={
+                () => episodeSeasonId,
+                (value) => {
+                  selectedEpisodeSeasonId = value;
+                  episodeNumberDraft = undefined;
+                }
+              }
               disabled={actionBusy}
-              onchange={(e) => {
-                selectedEpisodeSeasonId = e.currentTarget.value;
-                episodeNumberDraft = undefined;
-              }}
             >
               {#each seasons as season (season.id)}
                 <option value={season.id}>{season.title}</option>
               {/each}
-            </select>
-          </label>
-          <label>
-            Episode #<input
+            </NativeSelect>
+          </Label>
+          <Label class="grid gap-1.5 text-xs font-medium text-foreground">
+            Episode #
+            <Input
               type="number"
-              min="1"
+              min={1}
               bind:value={() => episodeNumber, (value) => (episodeNumberDraft = value)}
               readonly={actionBusy}
             />
-          </label>
-          <label>
-            Episode title<input
+          </Label>
+          <Label class="grid gap-1.5 text-xs font-medium text-foreground">
+            Episode title
+            <Input
               bind:value={episodeTitle}
               placeholder={`Episode ${episodeNumber ?? defaultEpisodeNumber}`}
               readonly={actionBusy}
             />
-          </label>
-          <label>
-            Episode runtime (min)<input
-              type="number"
-              min="1"
-              bind:value={episodeRuntime}
-              readonly={actionBusy}
-            />
-          </label>
-          <label>
-            Episode air date<input type="date" bind:value={episodeAirDate} readonly={actionBusy} />
-          </label>
+          </Label>
+          <Label class="grid gap-1.5 text-xs font-medium text-foreground">
+            Episode runtime (min)
+            <Input type="number" min={1} bind:value={episodeRuntime} readonly={actionBusy} />
+          </Label>
+          <Label class="grid gap-1.5 text-xs font-medium text-foreground">
+            Episode air date
+            <Input type="date" bind:value={episodeAirDate} readonly={actionBusy} />
+          </Label>
         </div>
-        <button
-          type="button"
-          class="secondary"
+        <Button
+          variant="secondary"
           disabled={actionBusy}
           aria-busy={pendingAction === 'add-episode'}
           onclick={addManualEpisode}
         >
-          <Plus size={16} />Add episode
-        </button>
+          <Plus class="size-4" />Add episode
+        </Button>
       </div>
     {/if}
   </details>
 </div>
-
-<style>
-  .season-row {
-    padding: 8px 10px;
-    border-radius: 6px;
-    background: var(--surface);
-  }
-  .season-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-  .season-toggle {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex: 1 1 180px;
-    min-width: 0;
-    padding: 4px 2px;
-    text-align: left;
-  }
-  .season-actions {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    flex-shrink: 0;
-  }
-  .season-body {
-    margin-top: 8px;
-    padding-top: 8px;
-    border-top: 1px solid var(--line);
-  }
-  .episode-list {
-    display: grid;
-    gap: 2px;
-  }
-  .episode-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 5px 4px;
-    border-radius: 6px;
-  }
-  .episode-row:hover {
-    background: var(--panel);
-  }
-  .episode-row input[type='checkbox'] {
-    width: auto;
-    flex-shrink: 0;
-  }
-  .episode-open {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    min-width: 0;
-    flex: 1 1 auto;
-    padding: 2px 4px;
-    text-align: left;
-    gap: 2px;
-  }
-  .episode-open:hover {
-    color: var(--accent);
-  }
-  .episode-title {
-    font-size: 0.9rem;
-    font-weight: 500;
-  }
-  .episode-meta {
-    font-size: 0.78rem;
-    color: var(--muted);
-  }
-  .episode-actions {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    flex-shrink: 0;
-  }
-  .subtle {
-    color: var(--muted);
-    padding: 5px;
-  }
-  .subtle:hover,
-  .subtle:focus-visible {
-    color: var(--text);
-  }
-  .upcoming-badge {
-    display: inline-block;
-    margin-left: 4px;
-    padding: 0 5px;
-    border-radius: 999px;
-    font-size: 0.7rem;
-    background: var(--panel);
-    color: var(--muted);
-  }
-  .manual-parts {
-    padding-top: 10px;
-    border-top: 1px solid var(--line);
-  }
-  summary {
-    cursor: pointer;
-    font-size: 0.85rem;
-    color: var(--muted);
-  }
-</style>

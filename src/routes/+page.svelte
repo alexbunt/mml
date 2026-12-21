@@ -2,8 +2,15 @@
   import { onMount } from 'svelte';
   import { authClient, loginProvider, type Session } from '#lib/auth-client.ts';
   import Dashboard from '#lib/Dashboard.svelte';
+  import * as Alert from '#lib/components/ui/alert/index.js';
+  import { Button } from '#lib/components/ui/button/index.js';
+  import { Input } from '#lib/components/ui/input/index.js';
+  import { Label } from '#lib/components/ui/label/index.js';
+  import { Separator } from '#lib/components/ui/separator/index.js';
   import { ArrowRight, KeyRound, LoaderCircle } from '@lucide/svelte';
   import './app.css';
+
+  const idPrefix = $props.id();
 
   let session = $state<Session>();
   let register = $state(false);
@@ -14,11 +21,19 @@
   let name = $state('');
   let email = $state('');
   let password = $state('');
+  let nameInput = $state<HTMLInputElement | null>(null);
+  let emailInput = $state<HTMLInputElement | null>(null);
 
   function focusField(input: HTMLInputElement) {
     input.focus();
     if (input.value) input.select();
   }
+
+  $effect(() => {
+    if (!session?.password) return;
+    const target = register ? nameInput : emailInput;
+    if (target) focusField(target);
+  });
 
   async function refresh() {
     try {
@@ -85,14 +100,22 @@
       <div class="signin">
         {#if !session}
           {#if sessionCheck === 'initial'}
-            <div class="session-status" role="status">
+            <div
+              class="session-status flex items-center gap-2 text-sm text-muted-foreground"
+              role="status"
+            >
               <LoaderCircle size={18} class="motion-safe:animate-spin" aria-hidden="true" />
               Checking session…
             </div>
           {:else}
-            {#if message}<p role="alert">{message}</p>{/if}
-            <button
-              class="primary"
+            {#if message}
+              <Alert.Root variant="destructive" class="mb-4">
+                <Alert.Description>{message}</Alert.Description>
+              </Alert.Root>
+            {/if}
+            <Button
+              size="lg"
+              class="h-12 w-full font-bold"
               aria-busy={sessionCheck === 'retry'}
               disabled={sessionCheck === 'retry'}
               onclick={retry}
@@ -103,18 +126,22 @@
               {:else}
                 Retry
               {/if}
-            </button>
+            </Button>
           {/if}
         {:else}
-          <h2>{register ? 'Create your account' : 'Welcome back'}</h2>
-          <p>
+          <h2 class="text-[28px] tracking-[-0.05em] sm:text-[34px]">
+            {register ? 'Create your account' : 'Welcome back'}
+          </h2>
+          <p class="mt-2 mb-8 text-[15px]">
             {register
               ? 'Start building your private movie library.'
               : 'Sign in to your media library.'}
           </p>
           {#each session.providers as provider (provider.id)}
-            <button
-              class="secondary w-full mb-3"
+            <Button
+              variant="secondary"
+              size="lg"
+              class="mb-3 h-11 w-full"
               aria-busy={pendingAuth === provider.id}
               disabled={busy}
               onclick={() => submit(provider.id)}
@@ -125,49 +152,73 @@
               {:else}
                 <KeyRound size={17} /> Continue with {provider.name}
               {/if}
-            </button>
+            </Button>
           {/each}
-          {#if session.providers.length && session.password}<div class="divider">or</div>{/if}
+          {#if session.providers.length && session.password}
+            <div class="my-5 flex items-center gap-3 text-xs text-muted-foreground">
+              <Separator class="flex-1" />
+              <span>or</span>
+              <Separator class="flex-1" />
+            </div>
+          {/if}
           {#if session.password}
             <form
+              class="grid gap-5"
               onsubmit={(e) => {
                 e.preventDefault();
                 void submit();
               }}
             >
-              {#if register}<label>
-                  Display name<input
+              {#if register}
+                <div class="grid gap-1.5">
+                  <Label for={`${idPrefix}-name`}>Display name</Label>
+                  <Input
+                    id={`${idPrefix}-name`}
+                    bind:ref={nameInput}
+                    class="h-12 bg-card px-3"
                     autocomplete="name"
                     required
                     pattern=".*\S.*"
-                    maxlength="80"
+                    maxlength={80}
                     bind:value={name}
-                    {@attach focusField}
                     placeholder="Your name"
                   />
-                </label>{/if}
-              <label>
-                Email address<input
+                </div>
+              {/if}
+              <div class="grid gap-1.5">
+                <Label for={`${idPrefix}-email`}>Email address</Label>
+                <Input
+                  id={`${idPrefix}-email`}
+                  bind:ref={emailInput}
+                  class="h-12 bg-card px-3"
                   type="email"
                   autocomplete="email"
                   bind:value={email}
-                  {@attach !register && focusField}
                   placeholder="you@example.com"
                   required
                 />
-              </label>
-              <label>
-                Password<input
+              </div>
+              <div class="grid gap-1.5">
+                <Label for={`${idPrefix}-password`}>Password</Label>
+                <Input
+                  id={`${idPrefix}-password`}
+                  class="h-12 bg-card px-3"
                   type="password"
                   autocomplete={register ? 'new-password' : 'current-password'}
-                  minlength="8"
-                  maxlength="128"
+                  minlength={8}
+                  maxlength={128}
                   bind:value={password}
                   required
                   placeholder={register ? 'At least 8 characters' : 'Enter your password'}
                 />
-              </label>
-              <button class="primary" aria-busy={pendingAuth === 'password'} disabled={busy}>
+              </div>
+              <Button
+                type="submit"
+                size="lg"
+                class="mt-1 h-12 w-full font-bold"
+                aria-busy={pendingAuth === 'password'}
+                disabled={busy}
+              >
                 {#if pendingAuth === 'password'}
                   {register ? 'Creating account…' : 'Signing in…'}
                   <LoaderCircle size={18} class="motion-safe:animate-spin" aria-hidden="true" />
@@ -175,13 +226,14 @@
                   {register ? 'Create account' : 'Sign in'}
                   <ArrowRight size={18} />
                 {/if}
-              </button>
+              </Button>
             </form>
             {#if session.registration}
-              <div class="switcher">
+              <div class="mt-7 text-center text-sm text-muted-foreground">
                 {register ? 'Already have an account?' : 'New to MML?'}
-                <button
-                  class="link"
+                <Button
+                  variant="link"
+                  class="h-auto p-1 font-medium"
                   disabled={busy}
                   onclick={() => {
                     if (busy) return;
@@ -190,11 +242,15 @@
                   }}
                 >
                   {register ? 'Sign in' : 'Create account'}
-                </button>
+                </Button>
               </div>
             {/if}
           {/if}
-          {#if message}<p role="alert">{message}</p>{/if}
+          {#if message}
+            <Alert.Root variant="destructive" class="mt-4">
+              <Alert.Description>{message}</Alert.Description>
+            </Alert.Root>
+          {/if}
         {/if}
       </div>
     </section>
@@ -233,48 +289,6 @@
   .signin {
     width: min(386px, 100%);
   }
-  .session-status {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  h2 {
-    font-size: 34px;
-    letter-spacing: -0.05em;
-  }
-  .signin > p {
-    margin: 8px 0 34px;
-    font-size: 15px;
-  }
-  form {
-    display: grid;
-    gap: 22px;
-  }
-  input {
-    height: 48px;
-  }
-  .primary {
-    height: 48px;
-    margin-top: 5px;
-  }
-  .switcher {
-    margin-top: 28px;
-    text-align: center;
-    color: var(--muted);
-  }
-  .divider {
-    margin: 12px 0 22px;
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    color: var(--muted);
-  }
-  .divider:before,
-  .divider:after {
-    content: '';
-    flex: 1;
-    border-top: 1px solid var(--line);
-  }
   @media (max-width: 760px) {
     .welcome {
       display: block;
@@ -294,9 +308,6 @@
     }
     .access {
       padding: 32px 24px;
-    }
-    h2 {
-      font-size: 28px;
     }
   }
 </style>

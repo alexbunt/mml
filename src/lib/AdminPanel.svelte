@@ -3,6 +3,12 @@
   import { ArrowUp, LoaderCircle, Pause, Play, RefreshCw, RotateCcw, Trash2 } from '@lucide/svelte';
   import { z } from 'zod';
   import type { Library } from './library.svelte';
+  import * as Alert from './components/ui/alert/index.js';
+  import { Badge } from './components/ui/badge/index.js';
+  import { Button } from './components/ui/button/index.js';
+  import * as Card from './components/ui/card/index.js';
+  import { NativeSelect } from './components/ui/native-select/index.js';
+  import * as Tabs from './components/ui/tabs/index.js';
 
   const countsSchema = z.strictObject({
     queued: z.int().nonnegative(),
@@ -179,347 +185,308 @@
   });
 </script>
 
-<section class="admin-panel" aria-label="Admin panel">
-  <div class="subtabs mb-6" role="tablist" aria-label="Admin sections">
-    <button
-      type="button"
-      role="tab"
-      class={{ active: subPage === 'queue' }}
-      aria-selected={subPage === 'queue'}
-      onclick={() => (subPage = 'queue')}
-    >
-      Queue
-    </button>
-    <button
-      type="button"
-      role="tab"
-      class={{ active: subPage === 'users' }}
-      aria-selected={subPage === 'users'}
-      onclick={() => (subPage = 'users')}
-    >
-      Manage users
-    </button>
-  </div>
+<section aria-label="Admin panel">
+  <Tabs.Root bind:value={subPage}>
+    <Tabs.List aria-label="Admin sections" class="mb-6">
+      <Tabs.Trigger value="queue">Queue</Tabs.Trigger>
+      <Tabs.Trigger value="users">Manage users</Tabs.Trigger>
+    </Tabs.List>
 
-  {#if subPage === 'users'}
-    <section class="panel-card">
-      <h2>Manage users</h2>
-      <p class="mt-2">
-        User management is not included in this release. Administrator roles can still be managed
-        from Account settings.
-      </p>
-    </section>
-  {:else}
-    {#if error}
-      <p role="alert" class="mb-4">
-        {error}{#if snapshot}
-          Data may be stale.{/if}
-        <button class="link" disabled={busy} onclick={() => void loadQueue()}>Retry</button>
-      </p>
-    {/if}
+    <Tabs.Content value="users">
+      <Card.Root size="sm">
+        <Card.Header>
+          <Card.Title><h2>Manage users</h2></Card.Title>
+          <Card.Description>
+            User management is not included in this release. Administrator roles can still be
+            managed from Account settings.
+          </Card.Description>
+        </Card.Header>
+      </Card.Root>
+    </Tabs.Content>
 
-    {#if snapshot}
-      <div class="summary-grid mb-6">
-        <div class="stat-card">
-          <small>Queued</small>
-          <strong>{snapshot.counts.queued}</strong>
-        </div>
-        <div class="stat-card">
-          <small>Running</small>
-          <strong>{snapshot.counts.running}</strong>
-        </div>
-        <div class="stat-card">
-          <small>Failed</small>
-          <strong>{snapshot.counts.failed}</strong>
-        </div>
-      </div>
-
-      <section class="mb-6" aria-label="Upstream providers">
-        <div class="between mb-3">
-          <h2>Upstream providers</h2>
-          <button
-            type="button"
-            class="secondary"
+    <Tabs.Content value="queue">
+      {#if error}
+        <Alert.Root
+          variant="destructive"
+          class="mb-4 flex flex-wrap items-center justify-between gap-3"
+        >
+          <Alert.Description>
+            {error}{#if snapshot}
+              Data may be stale.{/if}
+          </Alert.Description>
+          <Button
+            variant="link"
+            size="sm"
+            class="h-auto p-0"
             disabled={busy}
-            aria-busy={loading}
             onclick={() => void loadQueue()}
           >
-            <RefreshCw class={loading ? 'motion-safe:animate-spin' : ''} size={15} />Refresh
-          </button>
-        </div>
-        <div class="provider-grid">
-          {#each snapshot.providers as prov (prov.provider)}
-            {@const toggling = pendingAction === `provider:${prov.provider}`}
-            <div class="panel-card">
-              <div class="between mb-2">
-                <div class="line">
-                  <strong class="uppercase">{prov.provider}</strong>
-                  {#if prov.paused}
-                    <span class="pill warn">Paused</span>
-                  {:else if prov.cooldownUntil}
-                    <span class="pill warn">Cooldown until {formatTime(prov.cooldownUntil)}</span>
-                  {:else}
-                    <span class="pill ok">Active</span>
-                  {/if}
-                </div>
-                <button
-                  type="button"
-                  class="secondary"
-                  disabled={busy}
-                  aria-busy={toggling}
-                  onclick={() =>
-                    void runAction(`provider:${prov.provider}`, {
-                      action: prov.paused ? 'resume_provider' : 'pause_provider',
-                      provider: prov.provider
-                    })}
-                >
-                  {#if toggling}
-                    <LoaderCircle class="motion-safe:animate-spin" size={14} />
-                  {:else if prov.paused}
-                    <Play size={14} />Resume
-                  {:else}
-                    <Pause size={14} />Pause
-                  {/if}
-                </button>
-              </div>
-              <p class="text-sm">
-                {prov.counts.queued} queued · {prov.counts.running} running · {prov.counts.failed}
-                failed
-              </p>
-              <p class="text-sm">
-                Limit: {prov.limiter.policy.requestsPerSecond} req/s ({prov.limiter.policy
-                  .interactiveReserveTokens} reserved for interactive) · max
-                {prov.limiter.policy.maxConcurrent} concurrent ({prov.limiter.activeInteractive}
-                interactive, {prov.limiter.activeBackground}/{prov.limiter.policy
-                  .backgroundConcurrent} background active;
-                {prov.limiter.waitingInteractive + prov.limiter.waitingBackground} waiting)
-              </p>
-              {#if prov.lastError}
-                <p class="text-sm error-text mt-2">{prov.lastError}</p>
-              {/if}
-            </div>
-          {/each}
-        </div>
-      </section>
+            Retry
+          </Button>
+        </Alert.Root>
+      {/if}
 
-      <section aria-label="Fetch jobs">
-        <div class="toolbar mb-4">
-          <h2 class="mr-auto">Jobs</h2>
-          <select aria-label="Filter jobs by status" bind:value={statusFilter} disabled={busy}>
-            <option value="">All statuses</option>
-            <option value="queued">Queued</option>
-            <option value="running">Running</option>
-            <option value="failed">Failed</option>
-          </select>
-          <select aria-label="Filter jobs by provider" bind:value={providerFilter} disabled={busy}>
-            <option value="">All providers</option>
+      {#if snapshot}
+        <div class="mb-6 grid grid-cols-[repeat(auto-fit,minmax(140px,1fr))] gap-3">
+          <Card.Root size="sm" class="py-4">
+            <Card.Content class="gap-1">
+              <small class="text-xs text-muted-foreground">Queued</small>
+              <strong class="text-2xl font-bold tracking-tight">{snapshot.counts.queued}</strong>
+            </Card.Content>
+          </Card.Root>
+          <Card.Root size="sm" class="py-4">
+            <Card.Content class="gap-1">
+              <small class="text-xs text-muted-foreground">Running</small>
+              <strong class="text-2xl font-bold tracking-tight">{snapshot.counts.running}</strong>
+            </Card.Content>
+          </Card.Root>
+          <Card.Root size="sm" class="py-4">
+            <Card.Content class="gap-1">
+              <small class="text-xs text-muted-foreground">Failed</small>
+              <strong class="text-2xl font-bold tracking-tight">{snapshot.counts.failed}</strong>
+            </Card.Content>
+          </Card.Root>
+        </div>
+
+        <section class="mb-6" aria-label="Upstream providers">
+          <div class="between mb-3">
+            <h2>Upstream providers</h2>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={busy}
+              aria-busy={loading}
+              onclick={() => void loadQueue()}
+            >
+              <RefreshCw class={loading ? 'motion-safe:animate-spin' : ''} size={15} />Refresh
+            </Button>
+          </div>
+          <div class="grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] gap-3">
             {#each snapshot.providers as prov (prov.provider)}
-              <option value={prov.provider}>{prov.provider}</option>
-            {/each}
-          </select>
-          {#if snapshot.counts.failed > 0}
-            <button
-              type="button"
-              class="secondary"
-              disabled={busy}
-              onclick={() =>
-                void runAction('retry_failed', {
-                  action: 'retry_failed',
-                  ...(providerFilter ? { provider: providerFilter } : {})
-                })}
-            >
-              <RotateCcw size={14} />Retry failed
-            </button>
-            <button
-              type="button"
-              class="secondary"
-              disabled={busy}
-              onclick={() =>
-                void runAction('clear_failed', {
-                  action: 'clear_failed',
-                  ...(providerFilter ? { provider: providerFilter } : {})
-                })}
-            >
-              <Trash2 size={14} />Clear failed
-            </button>
-          {/if}
-        </div>
-
-        {#if snapshot.jobs.length === 0}
-          <p>No jobs in the queue.</p>
-        {:else}
-          <div class="job-list">
-            {#each snapshot.jobs as job (job.id)}
-              <div class="job-row">
-                <div class="min-w-0 grow">
-                  <div class="line flex-wrap">
-                    <strong class="truncate">{job.label || job.dedupeKey}</strong>
-                    <span class="pill">{job.provider}:{job.endpoint}</span>
-                    <span class="pill">{priorityLabel(job.priority)}</span>
-                    <span
-                      class={[
-                        'pill',
-                        { ok: job.status === 'running', err: job.status === 'failed' }
-                      ]}
+              {@const toggling = pendingAction === `provider:${prov.provider}`}
+              <Card.Root size="sm" class="py-4">
+                <Card.Content class="gap-2">
+                  <div class="between">
+                    <div class="line">
+                      <strong class="uppercase">{prov.provider}</strong>
+                      {#if prov.paused}
+                        <Badge
+                          variant="outline"
+                          class="border-amber-400/30 bg-amber-400/10 text-[#f9e2af]"
+                        >
+                          Paused
+                        </Badge>
+                      {:else if prov.cooldownUntil}
+                        <Badge
+                          variant="outline"
+                          class="border-amber-400/30 bg-amber-400/10 text-[#f9e2af]"
+                        >
+                          Cooldown until {formatTime(prov.cooldownUntil)}
+                        </Badge>
+                      {:else}
+                        <Badge
+                          variant="outline"
+                          class="border-emerald-400/30 bg-emerald-400/10 text-[#a6e3a1]"
+                        >
+                          Active
+                        </Badge>
+                      {/if}
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={busy}
+                      aria-busy={toggling}
+                      onclick={() =>
+                        void runAction(`provider:${prov.provider}`, {
+                          action: prov.paused ? 'resume_provider' : 'pause_provider',
+                          provider: prov.provider
+                        })}
                     >
-                      {job.status}
-                    </span>
+                      {#if toggling}
+                        <LoaderCircle class="motion-safe:animate-spin" size={14} />
+                      {:else if prov.paused}
+                        <Play size={14} />Resume
+                      {:else}
+                        <Pause size={14} />Pause
+                      {/if}
+                    </Button>
                   </div>
-                  <p class="text-sm mt-1">
-                    {job.kind} · Attempts {job.attempts}/{job.maxAttempts} · Next
-                    {formatTime(job.nextAttemptAt)}
-                    {#if job.leasedUntil}· Lease until {formatTime(job.leasedUntil)}{/if}
+                  <p class="text-sm">
+                    {prov.counts.queued} queued · {prov.counts.running} running · {prov.counts
+                      .failed}
+                    failed
                   </p>
-                  {#if job.lastError}
-                    <p class="text-sm error-text mt-1">{job.lastError}</p>
+                  <p class="text-sm">
+                    Limit: {prov.limiter.policy.requestsPerSecond} req/s ({prov.limiter.policy
+                      .interactiveReserveTokens} reserved for interactive) · max
+                    {prov.limiter.policy.maxConcurrent} concurrent ({prov.limiter.activeInteractive}
+                    interactive, {prov.limiter.activeBackground}/{prov.limiter.policy
+                      .backgroundConcurrent} background active;
+                    {prov.limiter.waitingInteractive + prov.limiter.waitingBackground} waiting)
+                  </p>
+                  {#if prov.lastError}
+                    <p class="mt-1 text-sm text-destructive">{prov.lastError}</p>
                   {/if}
-                </div>
-                <div class="line shrink-0">
-                  {#if job.status === 'queued' && job.priority < 100}
-                    <button
-                      type="button"
-                      class="icon"
-                      aria-label={`Prioritize ${job.label || job.dedupeKey}`}
-                      title="Prioritize"
-                      disabled={busy}
-                      onclick={() =>
-                        void runAction(`bump:${job.id}`, {
-                          action: 'bump_priority',
-                          id: job.id
-                        })}
-                    >
-                      <ArrowUp size={16} />
-                    </button>
-                  {/if}
-                  {#if job.status === 'failed'}
-                    <button
-                      type="button"
-                      class="icon"
-                      aria-label={`Retry ${job.label || job.dedupeKey}`}
-                      title="Retry"
-                      disabled={busy}
-                      onclick={() =>
-                        void runAction(`retry:${job.id}`, {
-                          action: 'retry_job',
-                          id: job.id
-                        })}
-                    >
-                      <RotateCcw size={16} />
-                    </button>
-                  {/if}
-                  {#if job.status !== 'running'}
-                    <button
-                      type="button"
-                      class="icon danger"
-                      aria-label={`Cancel ${job.label || job.dedupeKey}`}
-                      title="Cancel"
-                      disabled={busy}
-                      onclick={() =>
-                        void runAction(`cancel:${job.id}`, {
-                          action: 'cancel_job',
-                          id: job.id
-                        })}
-                    >
-                      <Trash2 size={16} />
-                    </button>
-                  {/if}
-                </div>
-              </div>
+                </Card.Content>
+              </Card.Root>
             {/each}
           </div>
-        {/if}
-      </section>
-    {:else if loading}
-      <p class="line" role="status">
-        <LoaderCircle class="motion-safe:animate-spin" size={18} />Loading fetch queue…
-      </p>
-    {/if}
-  {/if}
-</section>
+        </section>
 
-<style>
-  .subtabs {
-    display: inline-flex;
-    gap: 4px;
-    padding: 4px;
-    border-radius: 10px;
-    background: var(--panel);
-    border: 1px solid var(--line);
-  }
-  .subtabs button {
-    padding: 8px 14px;
-    color: var(--muted);
-  }
-  .subtabs button.active {
-    color: var(--accent);
-    background: #b4befe16;
-  }
-  .summary-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-    gap: 12px;
-  }
-  .stat-card,
-  .panel-card {
-    padding: 16px;
-    border-radius: 12px;
-    background: var(--panel);
-    border: 1px solid var(--line);
-  }
-  .stat-card {
-    display: grid;
-    gap: 4px;
-  }
-  .stat-card strong {
-    font-size: 24px;
-  }
-  .provider-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-    gap: 12px;
-  }
-  .toolbar {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 10px;
-  }
-  .toolbar select {
-    width: auto;
-  }
-  .job-list {
-    display: grid;
-    gap: 10px;
-  }
-  .job-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 14px;
-    padding: 14px 16px;
-    border-radius: 12px;
-    background: var(--panel);
-    border: 1px solid var(--line);
-  }
-  .pill {
-    display: inline-flex;
-    align-items: center;
-    padding: 2px 8px;
-    border-radius: 999px;
-    font-size: 12px;
-    background: var(--surface);
-    color: var(--muted);
-  }
-  .pill.ok {
-    color: #a6e3a1;
-  }
-  .pill.warn {
-    color: #f9e2af;
-  }
-  .pill.err {
-    color: var(--red);
-  }
-  .error-text {
-    color: var(--red);
-  }
-</style>
+        <section aria-label="Fetch jobs">
+          <div class="mb-4 flex flex-wrap items-center gap-2.5">
+            <h2 class="mr-auto">Jobs</h2>
+            <NativeSelect
+              aria-label="Filter jobs by status"
+              size="sm"
+              class="w-auto"
+              bind:value={statusFilter}
+              disabled={busy}
+            >
+              <option value="">All statuses</option>
+              <option value="queued">Queued</option>
+              <option value="running">Running</option>
+              <option value="failed">Failed</option>
+            </NativeSelect>
+            <NativeSelect
+              aria-label="Filter jobs by provider"
+              size="sm"
+              class="w-auto"
+              bind:value={providerFilter}
+              disabled={busy}
+            >
+              <option value="">All providers</option>
+              {#each snapshot.providers as prov (prov.provider)}
+                <option value={prov.provider}>{prov.provider}</option>
+              {/each}
+            </NativeSelect>
+            {#if snapshot.counts.failed > 0}
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={busy}
+                onclick={() =>
+                  void runAction('retry_failed', {
+                    action: 'retry_failed',
+                    ...(providerFilter ? { provider: providerFilter } : {})
+                  })}
+              >
+                <RotateCcw size={14} />Retry failed
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={busy}
+                onclick={() =>
+                  void runAction('clear_failed', {
+                    action: 'clear_failed',
+                    ...(providerFilter ? { provider: providerFilter } : {})
+                  })}
+              >
+                <Trash2 size={14} />Clear failed
+              </Button>
+            {/if}
+          </div>
+
+          {#if snapshot.jobs.length === 0}
+            <p class="text-sm text-muted-foreground">No jobs in the queue.</p>
+          {:else}
+            <div class="grid gap-2.5">
+              {#each snapshot.jobs as job (job.id)}
+                <Card.Root size="sm" class="py-3.5">
+                  <Card.Content class="flex-row items-center justify-between gap-3.5">
+                    <div class="min-w-0 grow">
+                      <div class="flex flex-wrap items-center gap-2">
+                        <strong class="truncate">{job.label || job.dedupeKey}</strong>
+                        <Badge variant="secondary">{job.provider}:{job.endpoint}</Badge>
+                        <Badge variant="secondary">{priorityLabel(job.priority)}</Badge>
+                        {#if job.status === 'running'}
+                          <Badge
+                            variant="outline"
+                            class="border-emerald-400/30 bg-emerald-400/10 text-[#a6e3a1]"
+                          >
+                            {job.status}
+                          </Badge>
+                        {:else if job.status === 'failed'}
+                          <Badge variant="destructive">{job.status}</Badge>
+                        {:else}
+                          <Badge variant="secondary">{job.status}</Badge>
+                        {/if}
+                      </div>
+                      <p class="mt-1 text-sm">
+                        {job.kind} · Attempts {job.attempts}/{job.maxAttempts} · Next
+                        {formatTime(job.nextAttemptAt)}
+                        {#if job.leasedUntil}· Lease until {formatTime(job.leasedUntil)}{/if}
+                      </p>
+                      {#if job.lastError}
+                        <p class="mt-1 text-sm text-destructive">{job.lastError}</p>
+                      {/if}
+                    </div>
+                    <div class="line shrink-0">
+                      {#if job.status === 'queued' && job.priority < 100}
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          class="text-muted-foreground hover:text-foreground"
+                          aria-label={`Prioritize ${job.label || job.dedupeKey}`}
+                          title="Prioritize"
+                          disabled={busy}
+                          onclick={() =>
+                            void runAction(`bump:${job.id}`, {
+                              action: 'bump_priority',
+                              id: job.id
+                            })}
+                        >
+                          <ArrowUp size={16} />
+                        </Button>
+                      {/if}
+                      {#if job.status === 'failed'}
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          class="text-muted-foreground hover:text-foreground"
+                          aria-label={`Retry ${job.label || job.dedupeKey}`}
+                          title="Retry"
+                          disabled={busy}
+                          onclick={() =>
+                            void runAction(`retry:${job.id}`, {
+                              action: 'retry_job',
+                              id: job.id
+                            })}
+                        >
+                          <RotateCcw size={16} />
+                        </Button>
+                      {/if}
+                      {#if job.status !== 'running'}
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          class="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                          aria-label={`Cancel ${job.label || job.dedupeKey}`}
+                          title="Cancel"
+                          disabled={busy}
+                          onclick={() =>
+                            void runAction(`cancel:${job.id}`, {
+                              action: 'cancel_job',
+                              id: job.id
+                            })}
+                        >
+                          <Trash2 size={16} />
+                        </Button>
+                      {/if}
+                    </div>
+                  </Card.Content>
+                </Card.Root>
+              {/each}
+            </div>
+          {/if}
+        </section>
+      {:else if loading}
+        <p class="line text-muted-foreground" role="status">
+          <LoaderCircle class="motion-safe:animate-spin" size={18} />Loading fetch queue…
+        </p>
+      {/if}
+    </Tabs.Content>
+  </Tabs.Root>
+</section>

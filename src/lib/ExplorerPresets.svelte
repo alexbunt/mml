@@ -6,6 +6,15 @@
 <script lang="ts">
   import { ArrowLeft, Check, Ellipsis, Plus, X } from '@lucide/svelte';
   import { onMount, tick } from 'svelte';
+  import * as Alert from './components/ui/alert/index.js';
+  import { Badge } from './components/ui/badge/index.js';
+  import { Button } from './components/ui/button/index.js';
+  import * as Card from './components/ui/card/index.js';
+  import * as Dialog from './components/ui/dialog/index.js';
+  import * as DropdownMenu from './components/ui/dropdown-menu/index.js';
+  import { Input } from './components/ui/input/index.js';
+  import { Label } from './components/ui/label/index.js';
+  import * as Table from './components/ui/table/index.js';
   import type { Library } from './library.svelte';
   import type { ExplorerController } from './explorer-store.svelte';
   import type {
@@ -27,11 +36,6 @@
     | { kind: 'new' }
     | { kind: 'rename' | 'details'; id: string }
     | { kind: 'overwrite'; preset: Preset; revision: number; config: AnyConfig };
-  type RowMenu = {
-    id: string;
-    trigger: HTMLButtonElement;
-    style: string;
-  };
 
   let {
     library,
@@ -95,13 +99,18 @@
   );
   const busy = $derived(presets.pending || presets.retryable);
   const standalone = $derived(initial.kind !== 'manage');
-  let dialog: HTMLDialogElement;
-  let panelHeading = $state<HTMLHeadingElement>();
-  let nameInput = $state<HTMLInputElement>();
-  const renameFormId = $props.id();
+  let open = $state(true);
+  let closed = false;
+  let openMenuId = $state<string | null>(null);
+  let suppressMenuFocusRestore = false;
+  const rowTriggers = new Map<string, HTMLButtonElement>();
+  let panelHeading = $state<HTMLHeadingElement | null>(null);
+  let nameInput = $state<HTMLElement | null>(null);
+  const uid = $props.id();
+  const renameFormId = `${uid}-rename`;
+  const newTitleId = `${uid}-title`;
   let opener: HTMLButtonElement | undefined;
   let panel = $state.raw<Panel | null>(null);
-  let menu = $state.raw<RowMenu | null>(null);
   let name = $state('');
   let validation = $state('');
   let message = $state('');
@@ -131,13 +140,26 @@
     );
   });
 
+  function focusNameInput(select = false) {
+    if (nameInput instanceof HTMLInputElement) {
+      nameInput.focus();
+      if (select) nameInput.select();
+    }
+  }
+
+  function finishClose() {
+    if (closed) return;
+    closed = true;
+    open = false;
+    close();
+  }
+
   onMount(() => {
-    dialog.showModal();
     void (async () => {
       if (initial.kind === 'new') {
         panel = { kind: 'new' };
         await tick();
-        nameInput?.focus();
+        focusNameInput(false);
       } else if (initial.kind === 'overwrite') {
         const state = presets.state ?? (await presets.refresh());
         const target = state?.presets.find((preset) => preset.id === initial.id);
@@ -156,35 +178,13 @@
     })();
   });
 
-  function computeMenuStyle(trigger: HTMLButtonElement): string {
-    const rect = trigger.getBoundingClientRect();
-    if (!rect.width && !rect.height) return '';
-    const right = Math.max(8, window.innerWidth - rect.right);
-    const spaceBelow = window.innerHeight - rect.bottom;
-    if (spaceBelow < 220 && rect.top > spaceBelow) {
-      const bottom = Math.max(8, window.innerHeight - rect.top + 4);
-      return `position: fixed; right: ${right}px; bottom: ${bottom}px; top: auto;`;
-    }
-    const top = Math.min(window.innerHeight - 16, rect.bottom + 4);
-    return `position: fixed; right: ${right}px; top: ${top}px; bottom: auto;`;
-  }
-
-  function toggleMenu(preset: Preset, trigger: HTMLButtonElement) {
-    if (menu?.id === preset.id) {
-      menu = null;
-      return;
-    }
-    menu = { id: preset.id, trigger, style: computeMenuStyle(trigger) };
-  }
-
-  function closeMenu(restoreFocus = false) {
-    const trigger = menu?.trigger;
-    menu = null;
-    if (restoreFocus) trigger?.focus();
+  function selectFromMenu(action: () => void) {
+    suppressMenuFocusRestore = true;
+    action();
   }
 
   async function show(next: Panel, trigger?: HTMLButtonElement, initialName = '') {
-    menu = null;
+    openMenuId = null;
     opener = trigger;
     name = initialName;
     validation = '';
@@ -192,14 +192,13 @@
     panel = next;
     await tick();
     if (next.kind === 'new' || next.kind === 'rename') {
-      nameInput?.focus();
-      nameInput?.select();
+      focusNameInput(true);
     } else panelHeading?.focus();
   }
 
   async function dismiss() {
     if (standalone) {
-      dialog.close();
+      finishClose();
       return;
     }
     panel = null;
@@ -207,15 +206,18 @@
     opener?.focus();
   }
 
-  function handleCancel(event: Event) {
-    if (menu) {
+  function handleEscapeKeydown(event: KeyboardEvent) {
+    if (openMenuId !== null) {
       event.preventDefault();
-      closeMenu(true);
       return;
     }
-    if (!standalone && panel && !presets.pending) {
+    if (!standalone && panel) {
       event.preventDefault();
-      void dismiss();
+      if (!presets.pending) void dismiss();
+      return;
+    }
+    if (presets.pending) {
+      event.preventDefault();
     }
   }
 
@@ -229,7 +231,7 @@
 
   function saved(text: string) {
     if (standalone) {
-      dialog.close();
+      finishClose();
       return;
     }
     void dismiss();
@@ -285,7 +287,7 @@
   }
 
   async function change(kind: 'remove' | 'default', id: string) {
-    menu = null;
+    openMenuId = null;
     message = '';
     if (await mutatePreset({ kind, id })) {
       if (panel?.kind === 'details' && panel.id === id && kind === 'remove') panel = null;
@@ -299,462 +301,392 @@
   }
 </script>
 
-<dialog
-  bind:this={dialog}
-  aria-label={dialogLabel}
-  oncancel={handleCancel}
-  onclose={close}
-  onclick={(event) => {
-    if (
-      menu &&
-      !(event.target as Element | null)?.closest('.row-menu') &&
-      !menu.trigger.contains(event.target as Node)
-    ) {
-      closeMenu();
-    }
+{#snippet newPresetForm()}
+  <form
+    class="flex flex-wrap items-end gap-2"
+    aria-label={`Save new ${copy.noun}`}
+    onsubmit={(event) => {
+      event.preventDefault();
+      void saveName();
+    }}
+  >
+    <div class="grid min-w-0 flex-[1_1_12rem] gap-1.5">
+      <Label for={newTitleId}>Preset title</Label>
+      <Input
+        id={newTitleId}
+        maxlength={120}
+        required
+        class="bg-card"
+        bind:ref={nameInput}
+        bind:value={name}
+        oninput={() => (validation = '')}
+        onkeydown={cancelName}
+      />
+    </div>
+    <Button type="submit" size="sm" disabled={busy || !name.trim()}>Save</Button>
+    <Button variant="secondary" size="sm" onclick={dismiss}>Cancel</Button>
+    {#if validation}
+      <p role="alert" class="basis-full text-xs text-destructive">{validation}</p>
+    {/if}
+  </form>
+{/snippet}
+
+<Dialog.Root
+  bind:open
+  onOpenChange={(next) => {
+    if (!next) finishClose();
   }}
 >
-  <div class="heading">
-    {#if inspected}
-      <button class="secondary" type="button" onclick={dismiss}>
-        <ArrowLeft size={17} />Back to {copy.plural}
-      </button>
-    {:else}
-      <h2>{dialogLabel}</h2>
-    {/if}
-    <button type="button" class="secondary" onclick={() => dialog.close()}>Close</button>
-  </div>
-  {#if presets.loading}<p role="status">Loading presets…</p>{/if}
-  {#if presets.pending}<p role="status">Saving preset change…</p>{/if}
-  {#if presets.error}
-    <p role="alert">{presets.error}</p>
-    {#if presets.retryable}
-      <button
-        type="button"
-        class="secondary"
-        disabled={presets.pending}
-        onclick={() => void retry()}
+  <Dialog.Content
+    showCloseButton={false}
+    aria-label={dialogLabel}
+    class="max-h-[calc(100vh-2rem)] gap-4 overflow-y-auto sm:max-w-xl"
+    onEscapeKeydown={handleEscapeKeydown}
+    onInteractOutside={(event) => {
+      if (presets.pending) event.preventDefault();
+    }}
+    onOpenAutoFocus={(event) => {
+      if (initial.kind === 'new') {
+        event.preventDefault();
+        focusNameInput(false);
+      } else if (initial.kind === 'overwrite') {
+        event.preventDefault();
+        panelHeading?.focus();
+      }
+    }}
+    onCloseAutoFocus={(event) => {
+      event.preventDefault();
+    }}
+  >
+    <Dialog.Header class="flex-row flex-wrap items-center justify-between gap-2">
+      <Dialog.Title
+        level={2}
+        class={inspected ? 'sr-only' : 'font-display text-xl font-extrabold tracking-tight'}
       >
-        Retry
-      </button>
-    {:else if !presets.state}
-      <button
-        type="button"
-        class="secondary"
-        disabled={presets.loading}
-        onclick={() => void presets.refresh()}
-      >
-        Retry
-      </button>
-    {/if}
-  {/if}
-  {#if message}<p role="status">{message}</p>{/if}
+        {dialogLabel}
+      </Dialog.Title>
+      {#if inspected}
+        <Button variant="secondary" size="sm" onclick={dismiss}>
+          <ArrowLeft class="size-4" aria-hidden="true" />
+          Back to {copy.plural}
+        </Button>
+      {/if}
+      <Button variant="secondary" size="sm" onclick={finishClose}>Close</Button>
+    </Dialog.Header>
 
-  {#if !standalone}
-    <div hidden={!!inspected}>
-      {#if presets.state}
-        <ul class="preset-list" aria-label={`Saved ${copy.plural}`}>
-          {#each rows as preset (preset.id)}
-            {@const active = selectedId === preset.id}
-            {@const isDefault = presets.state?.defaultId === preset.id}
-            {@const editingName = panel?.kind === 'rename' && panel.id === preset.id}
-            {@const menuOpen = menu?.id === preset.id}
-            <li class={['preset-row', { selected: active }]}>
-              {#if editingName}
-                <form
-                  id={renameFormId}
-                  class="rename-form"
-                  onsubmit={(event) => {
-                    event.preventDefault();
-                    void saveName();
-                  }}
-                >
-                  <input
-                    aria-label="Preset title"
-                    maxlength="120"
-                    required
-                    bind:this={nameInput}
-                    bind:value={name}
-                    oninput={() => (validation = '')}
-                    onkeydown={cancelName}
-                  />
-                  {#if validation}<p role="alert">{validation}</p>{/if}
-                </form>
-                <div class="actions">
-                  <button
-                    class="icon"
-                    type="submit"
-                    form={renameFormId}
-                    aria-label="Save name"
-                    title="Save name"
-                    disabled={busy || !name.trim()}
+    {#if presets.loading}
+      <p role="status" class="text-sm text-muted-foreground">Loading presets…</p>
+    {/if}
+    {#if presets.pending}
+      <p role="status" class="text-sm text-muted-foreground">Saving preset change…</p>
+    {/if}
+    {#if presets.error}
+      <Alert.Root variant="destructive" class="gap-2">
+        <Alert.Description>{presets.error}</Alert.Description>
+        {#if presets.retryable}
+          <div>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={presets.pending}
+              onclick={() => void retry()}
+            >
+              Retry
+            </Button>
+          </div>
+        {:else if !presets.state}
+          <div>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={presets.loading}
+              onclick={() => void presets.refresh()}
+            >
+              Retry
+            </Button>
+          </div>
+        {/if}
+      </Alert.Root>
+    {/if}
+    {#if message}
+      <p role="status" class="text-sm text-muted-foreground">{message}</p>
+    {/if}
+
+    {#if !standalone}
+      <div class={inspected ? 'hidden' : 'space-y-3'} hidden={!!inspected}>
+        {#if presets.state}
+          <ul class="m-0 list-none divide-y divide-border p-0" aria-label={`Saved ${copy.plural}`}>
+            {#each rows as preset (preset.id)}
+              {@const active = selectedId === preset.id}
+              {@const isDefault = presets.state?.defaultId === preset.id}
+              {@const editingName = panel?.kind === 'rename' && panel.id === preset.id}
+              <li
+                class={[
+                  'flex items-center justify-between gap-3 px-2.5 py-2 first:rounded-t-lg last:rounded-b-lg',
+                  active && 'rounded-lg bg-secondary'
+                ]}
+              >
+                {#if editingName}
+                  <form
+                    id={renameFormId}
+                    class="min-w-0 flex-1 space-y-1.5"
+                    onsubmit={(event) => {
+                      event.preventDefault();
+                      void saveName();
+                    }}
                   >
-                    <Check size={17} />
-                  </button>
-                  <button
-                    class="icon"
-                    type="button"
-                    aria-label="Cancel rename"
-                    title="Cancel rename"
-                    disabled={presets.pending}
-                    onclick={dismiss}
-                  >
-                    <X size={17} />
-                  </button>
-                </div>
-              {/if}
-              <div class="preset-meta" hidden={editingName}>
-                <strong>{preset.title}</strong>
-                {#if active}<span class="badge active">Selected</span>{/if}
-                {#if isDefault}<span class="badge">Default</span>{/if}
-              </div>
-              <div class="menu-anchor" hidden={editingName}>
-                <button
-                  class="icon"
-                  type="button"
-                  aria-label={`Actions for ${preset.title}`}
-                  title="Preset actions"
-                  aria-haspopup="menu"
-                  aria-expanded={menuOpen}
-                  onclick={(event) => toggleMenu(preset, event.currentTarget)}
-                >
-                  <Ellipsis size={17} />
-                </button>
-                {#if menuOpen && menu}
-                  <div
-                    class="row-menu"
-                    role="menu"
-                    aria-label={`${preset.title} actions`}
-                    style={menu.style}
-                  >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      class="menu-item"
-                      onclick={() => void show({ kind: 'details', id: preset.id }, menu?.trigger)}
+                    <Input
+                      aria-label="Preset title"
+                      maxlength={120}
+                      required
+                      class="bg-card"
+                      bind:ref={nameInput}
+                      bind:value={name}
+                      oninput={() => (validation = '')}
+                      onkeydown={cancelName}
+                    />
+                    {#if validation}
+                      <p role="alert" class="text-xs text-destructive">{validation}</p>
+                    {/if}
+                  </form>
+                  <div class="flex shrink-0 items-center gap-1">
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      type="submit"
+                      form={renameFormId}
+                      aria-label="Save name"
+                      title="Save name"
+                      disabled={busy || !name.trim()}
                     >
-                      View settings
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      class="menu-item"
-                      disabled={busy}
-                      onclick={() => reviewOverwrite(preset, menu?.trigger)}
+                      <Check class="size-4" aria-hidden="true" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label="Cancel rename"
+                      title="Cancel rename"
+                      disabled={presets.pending}
+                      onclick={dismiss}
                     >
-                      {copy.updateAction}
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      class="menu-item"
-                      disabled={busy}
-                      onclick={() =>
-                        void show({ kind: 'rename', id: preset.id }, menu?.trigger, preset.title)}
-                    >
-                      Rename
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      class="menu-item"
-                      disabled={busy || isDefault}
-                      onclick={() => void change('default', preset.id)}
-                    >
-                      Set as default
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      class="menu-item danger"
-                      disabled={busy}
-                      onclick={() => void change('remove', preset.id)}
-                    >
-                      Delete
-                    </button>
+                      <X class="size-4" aria-hidden="true" />
+                    </Button>
                   </div>
                 {/if}
-              </div>
-            </li>
-          {:else}
-            <li class="preset-empty">{copy.empty}</li>
-          {/each}
-        </ul>
-        <div class="list-footer">
-          <button
-            class="link save-new"
-            type="button"
-            hidden={panel?.kind === 'new'}
-            disabled={busy}
-            onclick={(event) => void show({ kind: 'new' }, event.currentTarget)}
-          >
-            <Plus size={15} aria-hidden="true" />{copy.saveCurrent}
-          </button>
-          {#if panel?.kind === 'new'}
-            <form
-              class="name-form"
-              aria-label={`Save new ${copy.noun}`}
-              onsubmit={(event) => {
-                event.preventDefault();
-                void saveName();
-              }}
-            >
-              <label>
-                Preset title <input
-                  maxlength="120"
-                  required
-                  bind:this={nameInput}
-                  bind:value={name}
-                  oninput={() => (validation = '')}
-                  onkeydown={cancelName}
-                />
-              </label>
-              <button class="primary" disabled={busy || !name.trim()}>Save</button>
-              <button class="secondary" type="button" onclick={dismiss}>Cancel</button>
-              {#if validation}<p role="alert">{validation}</p>{/if}
-            </form>
-          {/if}
-        </div>
-      {/if}
-    </div>
-  {:else if panel?.kind === 'new'}
-    <form
-      class="name-form standalone-form"
-      aria-label={`Save new ${copy.noun}`}
-      onsubmit={(event) => {
-        event.preventDefault();
-        void saveName();
-      }}
-    >
-      <label>
-        Preset title <input
-          maxlength="120"
-          required
-          bind:this={nameInput}
-          bind:value={name}
-          oninput={() => (validation = '')}
-          onkeydown={cancelName}
-        />
-      </label>
-      <button class="primary" disabled={busy || !name.trim()}>Save</button>
-      <button class="secondary" type="button" onclick={dismiss}>Cancel</button>
-      {#if validation}<p role="alert">{validation}</p>{/if}
-    </form>
-  {/if}
-
-  {#if inspected}
-    <section class="panel" aria-label={`Settings for ${inspected.title}`}>
-      <h3 bind:this={panelHeading} tabindex="-1">Settings for {inspected.title}</h3>
-      <dl>
-        {#each presetSettings(presetKind, inspected.config, context) as setting (setting.key)}
-          <dt>{setting.label}</dt>
-          <dd>{setting.value}</dd>
-        {/each}
-      </dl>
-    </section>
-  {:else if panel?.kind === 'overwrite'}
-    <section class="panel" aria-label={`Overwrite ${panel.preset.title}?`}>
-      <h3 bind:this={panelHeading} tabindex="-1">Overwrite {panel.preset.title}?</h3>
-      {#if changes.length}
-        <p>{copy.overwriteNote}</p>
-        <table aria-label="Changed settings">
-          <thead>
-            <tr>
-              <th scope="col">Setting</th><th scope="col">Before</th><th scope="col">After</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each changes as setting (setting.key)}
-              <tr>
-                <th scope="row">{setting.label}</th><td>{setting.before}</td><td>
-                  {setting.after}
-                </td>
-              </tr>
+                <div
+                  class={[
+                    'flex min-w-0 flex-wrap items-center gap-2 wrap-anywhere',
+                    editingName && 'hidden'
+                  ]}
+                  hidden={editingName}
+                >
+                  <strong class="font-semibold text-foreground">{preset.title}</strong>
+                  {#if active}<Badge variant="default">Selected</Badge>{/if}
+                  {#if isDefault}<Badge variant="secondary">Default</Badge>{/if}
+                </div>
+                <div class={['shrink-0', editingName && 'hidden']} hidden={editingName}>
+                  <DropdownMenu.Root
+                    open={openMenuId === preset.id}
+                    onOpenChange={(next) => {
+                      if (next) {
+                        suppressMenuFocusRestore = false;
+                        openMenuId = preset.id;
+                      } else if (openMenuId === preset.id) {
+                        openMenuId = null;
+                      }
+                    }}
+                  >
+                    <DropdownMenu.Trigger>
+                      {#snippet child({ props })}
+                        <Button
+                          {...props}
+                          variant="ghost"
+                          size="icon-sm"
+                          class="text-muted-foreground hover:text-foreground"
+                          aria-label={`Actions for ${preset.title}`}
+                          title="Preset actions"
+                          bind:ref={
+                            () => rowTriggers.get(preset.id) ?? null,
+                            (el) => {
+                              if (el instanceof HTMLButtonElement) rowTriggers.set(preset.id, el);
+                              else rowTriggers.delete(preset.id);
+                            }
+                          }
+                        >
+                          <Ellipsis class="size-4" aria-hidden="true" />
+                        </Button>
+                      {/snippet}
+                    </DropdownMenu.Trigger>
+                    <DropdownMenu.Content
+                      align="end"
+                      portalProps={{ disabled: true }}
+                      aria-label={`${preset.title} actions`}
+                      class="w-auto min-w-44"
+                      onCloseAutoFocus={(event) => {
+                        if (suppressMenuFocusRestore) {
+                          suppressMenuFocusRestore = false;
+                          event.preventDefault();
+                        }
+                      }}
+                    >
+                      <DropdownMenu.Item
+                        onSelect={() =>
+                          selectFromMenu(
+                            () =>
+                              void show(
+                                { kind: 'details', id: preset.id },
+                                rowTriggers.get(preset.id)
+                              )
+                          )}
+                      >
+                        View settings
+                      </DropdownMenu.Item>
+                      <DropdownMenu.Item
+                        disabled={busy}
+                        onSelect={() =>
+                          selectFromMenu(() => reviewOverwrite(preset, rowTriggers.get(preset.id)))}
+                      >
+                        {copy.updateAction}
+                      </DropdownMenu.Item>
+                      <DropdownMenu.Item
+                        disabled={busy}
+                        onSelect={() =>
+                          selectFromMenu(
+                            () =>
+                              void show(
+                                { kind: 'rename', id: preset.id },
+                                rowTriggers.get(preset.id),
+                                preset.title
+                              )
+                          )}
+                      >
+                        Rename
+                      </DropdownMenu.Item>
+                      <DropdownMenu.Item
+                        disabled={busy || isDefault}
+                        onSelect={() => void change('default', preset.id)}
+                      >
+                        Set as default
+                      </DropdownMenu.Item>
+                      <DropdownMenu.Separator />
+                      <DropdownMenu.Item
+                        variant="destructive"
+                        disabled={busy}
+                        onSelect={() => void change('remove', preset.id)}
+                      >
+                        Delete
+                      </DropdownMenu.Item>
+                    </DropdownMenu.Content>
+                  </DropdownMenu.Root>
+                </div>
+              </li>
+            {:else}
+              <li class="px-2.5 py-3 text-sm text-muted-foreground">{copy.empty}</li>
             {/each}
-          </tbody>
-        </table>
-      {:else}
-        <p>No settings have changed.</p>
-      {/if}
-      <div class="actions panel-actions">
-        <button
-          class="primary"
-          type="button"
-          disabled={busy || !changes.length}
-          onclick={() => void overwrite()}
-        >
-          Overwrite
-        </button>
-        <button class="secondary" type="button" onclick={dismiss}>Cancel</button>
+          </ul>
+          <div class="px-1 pt-1">
+            <Button
+              variant="link"
+              size="sm"
+              class={['h-auto gap-1.5 px-0', panel?.kind === 'new' && 'hidden']}
+              hidden={panel?.kind === 'new'}
+              disabled={busy}
+              onclick={(event) =>
+                void show({ kind: 'new' }, event.currentTarget as HTMLButtonElement)}
+            >
+              <Plus class="size-3.5" aria-hidden="true" />
+              {copy.saveCurrent}
+            </Button>
+            {#if panel?.kind === 'new'}
+              {@render newPresetForm()}
+            {/if}
+          </div>
+        {/if}
       </div>
-    </section>
-  {/if}
-</dialog>
+    {:else if panel?.kind === 'new'}
+      {@render newPresetForm()}
+    {/if}
 
-<style>
-  dialog {
-    width: min(36rem, calc(100vw - 2rem));
-    max-height: calc(100vh - 2rem);
-    overflow: auto;
-  }
-  .heading,
-  .actions,
-  .name-form {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-  }
-  .heading {
-    justify-content: space-between;
-    flex-wrap: wrap;
-  }
-  .name-form {
-    align-items: end;
-    flex-wrap: wrap;
-  }
-  .standalone-form {
-    margin-block-start: 1rem;
-  }
-  .name-form label {
-    flex: 1 1 12rem;
-  }
-  .name-form [role='alert'] {
-    flex-basis: 100%;
-  }
-  .preset-list {
-    list-style: none;
-    margin: 1rem 0 0;
-    padding: 0;
-  }
-  .preset-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
-    padding: 0.55rem 0.6rem;
-    border-radius: 9px;
-    border-bottom: 1px solid var(--line);
-  }
-  .preset-row:last-child {
-    border-bottom: 0;
-  }
-  .preset-row.selected {
-    background: var(--surface);
-  }
-  .preset-meta {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 0.45rem;
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-  .preset-empty {
-    padding: 0.75rem 0.6rem;
-    color: var(--muted);
-  }
-  .rename-form {
-    flex: 1;
-    min-width: 0;
-  }
-  .rename-form input {
-    width: 100%;
-    min-width: 0;
-  }
-  .menu-anchor {
-    position: relative;
-    flex-shrink: 0;
-  }
-  .row-menu {
-    position: absolute;
-    right: 0;
-    top: calc(100% + 4px);
-    min-width: 210px;
-    padding: 6px;
-    border-radius: 12px;
-    background: var(--panel);
-    border: 1px solid var(--line);
-    box-shadow: 0 12px 28px #00000066;
-    display: grid;
-    gap: 2px;
-    z-index: 40;
-  }
-  .menu-item {
-    width: 100%;
-    justify-content: flex-start;
-    padding: 8px 10px;
-    border-radius: 8px;
-    font-size: 13.5px;
-    color: var(--text);
-  }
-  .menu-item:hover:enabled {
-    background: var(--surface);
-  }
-  .menu-item.danger {
-    color: var(--red);
-  }
-  .menu-item.danger:hover:enabled {
-    background: #f38ba818;
-  }
-  .list-footer {
-    margin-block-start: 0.75rem;
-    padding: 0.25rem 0.4rem 0;
-  }
-  .save-new {
-    gap: 5px;
-  }
-  .preset-meta[hidden],
-  .menu-anchor[hidden],
-  .save-new[hidden] {
-    display: none;
-  }
-  .badge {
-    display: inline-block;
-    font-size: 0.75rem;
-    font-weight: 600;
-    color: var(--muted);
-  }
-  .badge.active {
-    color: var(--accent);
-  }
-  .panel {
-    margin-block-start: 1rem;
-    padding: 1rem;
-    border: 1px solid var(--line);
-    border-radius: 9px;
-  }
-  .panel h3 {
-    margin: 0 0 0.5rem;
-  }
-  .panel-actions {
-    margin-block-start: 0.75rem;
-  }
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    margin-block-start: 0.75rem;
-  }
-  th,
-  td {
-    padding: 0.5rem;
-    text-align: start;
-    border-bottom: 1px solid var(--line);
-    overflow-wrap: anywhere;
-  }
-  th[scope='col'] {
-    color: var(--muted);
-    font-size: 0.85rem;
-  }
-  dl {
-    display: grid;
-    grid-template-columns: minmax(6rem, 1fr) 2fr;
-    gap: 0.4rem 0.8rem;
-  }
-  dt {
-    color: var(--muted);
-  }
-  dd {
-    margin: 0;
-    overflow-wrap: anywhere;
-  }
-</style>
+    {#if inspected}
+      <section aria-label={`Settings for ${inspected.title}`}>
+        <Card.Root size="sm">
+          <Card.Header>
+            <h3
+              bind:this={panelHeading}
+              tabindex="-1"
+              class="font-display text-base font-extrabold tracking-tight outline-none"
+            >
+              Settings for {inspected.title}
+            </h3>
+          </Card.Header>
+          <Card.Content>
+            <dl class="grid grid-cols-[minmax(6rem,1fr)_2fr] gap-x-3 gap-y-1.5 text-sm">
+              {#each presetSettings(presetKind, inspected.config, context) as setting (setting.key)}
+                <dt class="text-muted-foreground">{setting.label}</dt>
+                <dd class="m-0 wrap-anywhere text-foreground">{setting.value}</dd>
+              {/each}
+            </dl>
+          </Card.Content>
+        </Card.Root>
+      </section>
+    {:else if panel?.kind === 'overwrite'}
+      <section aria-label={`Overwrite ${panel.preset.title}?`}>
+        <Card.Root size="sm">
+          <Card.Header>
+            <h3
+              bind:this={panelHeading}
+              tabindex="-1"
+              class="font-display text-base font-extrabold tracking-tight outline-none"
+            >
+              Overwrite {panel.preset.title}?
+            </h3>
+          </Card.Header>
+          <Card.Content>
+            {#if changes.length}
+              <p class="text-sm text-muted-foreground">{copy.overwriteNote}</p>
+              <Table.Root aria-label="Changed settings">
+                <Table.Header>
+                  <Table.Row>
+                    <Table.Head scope="col" class="text-xs text-muted-foreground">
+                      Setting
+                    </Table.Head>
+                    <Table.Head scope="col" class="text-xs text-muted-foreground">
+                      Before
+                    </Table.Head>
+                    <Table.Head scope="col" class="text-xs text-muted-foreground">After</Table.Head>
+                  </Table.Row>
+                </Table.Header>
+                <Table.Body>
+                  {#each changes as setting (setting.key)}
+                    <Table.Row>
+                      <Table.Head
+                        scope="row"
+                        class="h-auto py-2 font-semibold whitespace-normal wrap-anywhere"
+                      >
+                        {setting.label}
+                      </Table.Head>
+                      <Table.Cell class="whitespace-normal wrap-anywhere">
+                        {setting.before}
+                      </Table.Cell>
+                      <Table.Cell class="whitespace-normal wrap-anywhere">
+                        {setting.after}
+                      </Table.Cell>
+                    </Table.Row>
+                  {/each}
+                </Table.Body>
+              </Table.Root>
+            {:else}
+              <p class="text-sm text-muted-foreground">No settings have changed.</p>
+            {/if}
+          </Card.Content>
+          <Card.Footer class="gap-2">
+            <Button size="sm" disabled={busy || !changes.length} onclick={() => void overwrite()}>
+              Overwrite
+            </Button>
+            <Button variant="secondary" size="sm" onclick={dismiss}>Cancel</Button>
+          </Card.Footer>
+        </Card.Root>
+      </section>
+    {/if}
+  </Dialog.Content>
+</Dialog.Root>

@@ -1,5 +1,10 @@
 <script lang="ts">
   import { ChevronDown, ChevronRight } from '@lucide/svelte';
+  import * as Alert from './components/ui/alert/index.js';
+  import { Button } from './components/ui/button/index.js';
+  import { Checkbox } from './components/ui/checkbox/index.js';
+  import { Input } from './components/ui/input/index.js';
+  import { Label } from './components/ui/label/index.js';
   import type { ExplorerField } from './explorer';
   import type { ExplorerFieldPreferences } from './explorer-field-preferences.svelte';
 
@@ -7,8 +12,11 @@
     fields,
     preferences
   }: { fields: readonly ExplorerField[]; preferences: ExplorerFieldPreferences } = $props();
+
+  const id = $props.id();
   let open = $state(false);
   let search = $state('');
+
   const enabled = $derived(fields.filter((field) => preferences.isEnabled(field)).length);
   const groups = $derived.by(() => {
     const term = search.trim().toLowerCase();
@@ -54,52 +62,93 @@
   });
 </script>
 
-<div class="fields-wrap">
-  <div class="summary-bar">
-    <button type="button" class="chip-btn" aria-expanded={open} onclick={() => (open = !open)}>
-      {#if open}<ChevronDown size={14} aria-hidden="true" />{:else}<ChevronRight
-          size={14}
-          aria-hidden="true"
-        />{/if}Configure fields
-    </button>
-    <span class="summary-meta">{enabled} / {fields.length} enabled</span>
+<div class="min-w-0">
+  <div class="flex flex-wrap items-center gap-2">
+    <Button
+      variant="secondary"
+      size="sm"
+      class="h-[30px] gap-1.5 text-[12.5px] font-semibold"
+      aria-expanded={open}
+      onclick={() => (open = !open)}
+    >
+      {#if open}
+        <ChevronDown class="size-3.5" aria-hidden="true" />
+      {:else}
+        <ChevronRight class="size-3.5" aria-hidden="true" />
+      {/if}
+      Configure fields
+    </Button>
+    <span class="text-[13px] text-muted-foreground">{enabled} / {fields.length} enabled</span>
     {#if open}
-      <button type="button" class="chip-btn push-end" onclick={() => preferences.reset()}>
+      <Button
+        variant="secondary"
+        size="sm"
+        class="h-[30px] text-[12.5px] font-semibold sm:ml-auto"
+        onclick={() => preferences.reset()}
+      >
         Reset fields
-      </button>
+      </Button>
     {/if}
   </div>
   {#if open}
-    <section class="fields" aria-label="Explorer fields">
-      <p class="note">Field availability affects all Explorers, including filters and sorting.</p>
-      {#if preferences.pending}<p role="status">Saving field preferences…</p>{/if}
-      {#if preferences.error}
-        <p role="alert">
-          {preferences.error}
-          <button type="button" class="chip-btn" onclick={() => preferences.retry()}>Retry</button>
-        </p>
+    <section
+      class="mt-2.5 space-y-2.5 rounded-lg border border-border bg-background px-3 py-2.5"
+      aria-label="Explorer fields"
+    >
+      <p class="m-0 text-[12.5px] text-muted-foreground">
+        Field availability affects all Explorers, including filters and sorting.
+      </p>
+      {#if preferences.pending}
+        <p role="status" class="m-0 text-xs text-muted-foreground">Saving field preferences…</p>
       {/if}
-      <label class="field-search">
-        <span class="sr-only">Search fields</span>
-        <input type="search" placeholder="Search fields" bind:value={search} />
-      </label>
+      {#if preferences.error}
+        <Alert.Root
+          variant="destructive"
+          class="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+        >
+          <Alert.Description class="text-xs text-destructive">
+            {preferences.error}
+          </Alert.Description>
+          <Button variant="secondary" size="xs" onclick={() => preferences.retry()}>Retry</Button>
+        </Alert.Root>
+      {/if}
+      <div class="max-w-[260px]">
+        <Label for="{id}-search" class="sr-only">Search fields</Label>
+        <Input
+          id="{id}-search"
+          type="search"
+          placeholder="Search fields"
+          class="h-8 bg-card text-base sm:text-[13px]"
+          bind:value={search}
+        />
+      </div>
       {#each groups as group (group.label)}
         {#if group.fields.length}
-          <fieldset>
-            <legend>{group.label}</legend>
-            <div class="choices">
+          <fieldset class="m-0 border-0 p-0">
+            <legend class="mb-1.5 text-xs font-bold text-muted-foreground">{group.label}</legend>
+            <div class="flex flex-wrap gap-x-4 gap-y-2">
               {#each group.fields as field (field.id)}
-                <label>
-                  <input
-                    type="checkbox"
+                {@const fieldId = `${id}-field-${field.id}`}
+                {@const locked = field.id === 'title' || field.id === 'tracked'}
+                <div class="inline-flex min-w-0 items-center gap-1.5">
+                  <Checkbox
+                    id={fieldId}
                     checked={preferences.isEnabled(field)}
-                    disabled={field.id === 'title' || field.id === 'tracked'}
-                    onchange={(event) =>
-                      preferences.setEnabled(field.id, event.currentTarget.checked)}
+                    disabled={locked}
+                    onCheckedChange={(checked) =>
+                      preferences.setEnabled(field.id, Boolean(checked))}
                   />
-                  {field.label}{#if field.id === 'title' || field.id === 'tracked'}
-                    (always on){/if}
-                </label>
+                  <Label
+                    for={fieldId}
+                    class={[
+                      'text-[13px] font-normal text-foreground',
+                      locked ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'
+                    ]}
+                  >
+                    {field.label}{#if locked}
+                      (always on){/if}
+                  </Label>
+                </div>
               {/each}
             </div>
           </fieldset>
@@ -108,90 +157,3 @@
     </section>
   {/if}
 </div>
-
-<style>
-  .fields-wrap {
-    min-width: 0;
-  }
-  .summary-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-  }
-  .summary-meta {
-    font-size: 13px;
-    color: var(--muted);
-  }
-  .chip-btn {
-    min-height: 30px;
-    padding: 4px 10px;
-    gap: 5px;
-    font-size: 12.5px;
-    font-weight: 600;
-    border-radius: 7px;
-    background: var(--surface);
-    color: var(--text);
-  }
-  .chip-btn:hover:enabled {
-    background: #45475a;
-  }
-  .push-end {
-    margin-left: auto;
-  }
-  .fields {
-    margin-top: 10px;
-    padding: 10px 12px;
-    border: 1px solid var(--line);
-    border-radius: 9px;
-    background: var(--panel);
-  }
-  .note {
-    margin: 0 0 8px;
-    font-size: 12.5px;
-    color: var(--muted);
-  }
-  .field-search {
-    display: block;
-    max-width: 260px;
-  }
-  .field-search input {
-    min-height: 32px;
-    padding: 4px 10px;
-    font-size: 13px;
-    border-radius: 7px;
-  }
-  fieldset {
-    margin-top: 10px;
-    border: 0;
-    padding: 0;
-  }
-  legend {
-    font-size: 12px;
-    font-weight: 700;
-    color: var(--muted);
-    margin-bottom: 6px;
-  }
-  .choices {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 14px;
-    font-size: 13px;
-  }
-  .choices label {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-  }
-  .choices input[type='checkbox'] {
-    width: 15px;
-    height: 15px;
-    flex: none;
-  }
-  @media (max-width: 640px) {
-    .push-end {
-      margin-left: 0;
-    }
-  }
-</style>

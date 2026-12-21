@@ -10,13 +10,23 @@ test('inline controls stay inside their table cells', async ({ page }) => {
   await addManualMovie(page, { title: 'Cell bounds' });
   const library = page.getByRole('region', { name: 'Library', exact: true });
   await library.getByRole('button', { name: 'Display', exact: true }).click();
-  await library.getByRole('region', { name: 'Display settings' }).getByRole('button', { name: 'Table', exact: true }).click();
+  await library
+    .getByRole('region', { name: 'Display settings' })
+    .getByRole('button', { name: 'Table', exact: true })
+    .click();
   await library.getByRole('button', { name: 'Configure fields' }).click();
   for (const field of ['Progress minutes', 'Notes', 'History started']) {
     await library.getByRole('checkbox', { name: field, exact: true }).check();
   }
 
-  for (const field of ['Status', 'Priority', 'Tag', 'Progress minutes', 'Notes', 'History started']) {
+  for (const field of [
+    'Status',
+    'Priority',
+    'Tag',
+    'Progress minutes',
+    'Notes',
+    'History started'
+  ]) {
     const button = library.getByRole('button', { name: `Edit ${field} for Cell bounds` });
     await button.click();
     const editor = library.getByRole('group', { name: `Edit ${field} for Cell bounds` });

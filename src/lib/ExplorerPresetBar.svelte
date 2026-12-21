@@ -1,5 +1,8 @@
 <script lang="ts">
   import { RotateCcw } from '@lucide/svelte';
+  import * as Alert from './components/ui/alert/index.js';
+  import { Button } from './components/ui/button/index.js';
+  import { NativeSelect } from './components/ui/native-select/index.js';
   import type { ExplorerPresetKind, ExplorerPresetState } from './explorer';
   import type { PresetDialogMode } from './ExplorerPresets.svelte';
   import { selectedPreset, type AnyExplorerPresets } from './explorer-presets.svelte';
@@ -32,7 +35,7 @@
     ) => void;
   } = $props();
 
-  let manageButton = $state<HTMLButtonElement>();
+  let manageButton = $state<HTMLElement | null>(null);
   const presetList = $derived(presets.state?.presets ?? []);
   const activePreset = $derived(
     presets.state ? selectedPreset(presets.state, appliedPresetId) : undefined
@@ -41,11 +44,20 @@
   const selectLabel = $derived(kind === 'filter' ? 'Filter preset' : 'Display preset');
 </script>
 
-<div class="filter-section">
-  <span class="section-label" aria-hidden="true">Preset</span>
-  <div class="quick-bar">
-    <select
+<div
+  class="grid grid-cols-[minmax(0,1fr)] items-start gap-1.5 sm:grid-cols-[56px_minmax(0,1fr)] sm:gap-x-3 sm:gap-y-2"
+>
+  <span
+    class="text-[11px] leading-[1.2] font-bold tracking-[0.06em] text-muted-foreground uppercase sm:leading-8"
+    aria-hidden="true"
+  >
+    Preset
+  </span>
+  <div class="flex min-w-0 flex-wrap items-center gap-2">
+    <NativeSelect
       aria-label={selectLabel}
+      size="sm"
+      class="w-auto max-w-full bg-popover text-[13px] max-[600px]:text-base"
       value={activePreset?.id ?? ''}
       disabled={!presetList.length}
       onchange={(event) => {
@@ -62,132 +74,62 @@
           </option>
         {/each}
       {/if}
-    </select>
+    </NativeSelect>
     {#if changed}
       {#if activePreset}
-        <button
-          type="button"
-          class="chip-btn"
+        <Button
+          variant="secondary"
+          size="sm"
           disabled={busy}
           onclick={(event) =>
             onOpenDialog(
               { kind: 'overwrite', id: activePreset.id },
-              event.currentTarget,
-              manageButton
+              event.currentTarget as HTMLButtonElement,
+              manageButton ?? undefined
             )}
         >
           Update
-        </button>
+        </Button>
       {/if}
-      <button
-        type="button"
-        class="chip-btn"
+      <Button
+        variant="secondary"
+        size="sm"
         disabled={busy}
-        onclick={(event) => onOpenDialog({ kind: 'new' }, event.currentTarget, manageButton)}
+        onclick={(event) =>
+          onOpenDialog(
+            { kind: 'new' },
+            event.currentTarget as HTMLButtonElement,
+            manageButton ?? undefined
+          )}
       >
         Save as…
-      </button>
+      </Button>
     {/if}
-    <button
-      type="button"
-      class="chip-btn"
-      bind:this={manageButton}
-      onclick={(event) => onOpenDialog({ kind: 'manage' }, event.currentTarget)}
+    <Button
+      variant="secondary"
+      size="sm"
+      bind:ref={manageButton}
+      onclick={(event) =>
+        onOpenDialog({ kind: 'manage' }, event.currentTarget as HTMLButtonElement)}
     >
       Manage…
-    </button>
+    </Button>
     {#if changed}
-      <button type="button" class="reset-btn" onclick={onReset} disabled={resetting}>
-        <RotateCcw size={13} aria-hidden="true" />{resetting ? 'Resetting…' : 'Reset'}
-      </button>
+      <Button
+        variant="ghost"
+        size="sm"
+        class="text-muted-foreground hover:text-foreground sm:ml-auto"
+        onclick={onReset}
+        disabled={resetting}
+      >
+        <RotateCcw class="size-3.5" aria-hidden="true" />
+        {resetting ? 'Resetting…' : 'Reset'}
+      </Button>
     {/if}
   </div>
 </div>
-{#if resetError}<p role="alert">{resetError}</p>{/if}
-
-<style>
-  .filter-section {
-    display: grid;
-    grid-template-columns: 56px minmax(0, 1fr);
-    align-items: start;
-    gap: 8px 12px;
-  }
-  .section-label {
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    color: var(--muted);
-    line-height: 32px;
-  }
-  .quick-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-  }
-  select {
-    max-width: 100%;
-    width: auto;
-    min-height: 32px;
-    padding: 4px 10px;
-    font-size: 13px;
-    line-height: 1.35;
-    border-radius: 7px;
-    background: var(--panel);
-    border-color: var(--line);
-  }
-  select:hover:not(:disabled) {
-    border-color: #45475a;
-  }
-  select:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
-  }
-  .chip-btn {
-    min-height: 30px;
-    padding: 4px 10px;
-    gap: 5px;
-    font-size: 12.5px;
-    font-weight: 600;
-    border-radius: 7px;
-    background: var(--surface);
-    color: var(--text);
-  }
-  .chip-btn:hover:enabled {
-    background: #45475a;
-  }
-  .reset-btn {
-    margin-left: auto;
-    min-height: 30px;
-    padding: 4px 9px;
-    gap: 5px;
-    font-size: 12.5px;
-    font-weight: 600;
-    border-radius: 7px;
-    color: var(--muted);
-    background: transparent;
-  }
-  .reset-btn:hover:enabled {
-    color: var(--text);
-    background: var(--surface);
-  }
-  @media (max-width: 640px) {
-    .filter-section {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 6px;
-    }
-    .section-label {
-      line-height: 1.2;
-    }
-    .reset-btn {
-      margin-left: 0;
-    }
-  }
-  @media (max-width: 600px) {
-    select {
-      font-size: 16px;
-    }
-  }
-</style>
+{#if resetError}
+  <Alert.Root variant="destructive" class="mt-2 py-2">
+    <Alert.Description>{resetError}</Alert.Description>
+  </Alert.Root>
+{/if}
