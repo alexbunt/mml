@@ -64,14 +64,16 @@ const CATEGORY_ORDER: readonly ExplorerFieldCategory[] = [
   'catalog',
   'tracking',
   'ownership',
-  'derived'
+  'derived',
+  'custom'
 ];
 
 const CATEGORY_LABELS: Record<ExplorerFieldCategory, string> = {
   catalog: 'Catalog',
   tracking: 'Tracking',
   ownership: 'Ownership',
-  derived: 'Derived'
+  derived: 'Derived',
+  custom: 'Custom'
 };
 
 type CliOperatorSpec = {
@@ -293,11 +295,12 @@ function parseTypedValue(
     };
   }
 
-  if (field.options?.length) {
+  if (field.options) {
     const lower = value.toLowerCase();
+    const labels = field.options.filter((item) => item.label.toLowerCase() === lower);
     const option =
       field.options.find((item) => item.value.toLowerCase() === lower) ??
-      field.options.find((item) => item.label.toLowerCase() === lower);
+      (labels.length === 1 ? labels[0] : undefined);
     if (!option) {
       return { ok: false, message: `"${value}" is not a valid option for --${field.cliFlag}` };
     }
@@ -773,20 +776,28 @@ function buildValueCompletions(
   if (!scored.length) return null;
   scored.sort((a, b) => b.score - a.score || a.order - b.order);
 
+  const isCustomChoice = field.category === 'custom' && Boolean(field.options?.length);
   return {
     stage: 'value',
-    items: scored.map(({ option }) => ({
-      kind: 'value',
-      id: option.value,
-      label: option.label,
-      ...(option.label.toLowerCase() !== option.value.toLowerCase()
-        ? { detail: option.value }
-        : {}),
-      insertText: `${formatCliValue(option.value)} `,
-      replaceStart,
-      replaceEnd,
-      reopenAfter: false
-    }))
+    items: scored.map(({ option }) => {
+      const uniqueCustomLabel =
+        isCustomChoice &&
+        field.options!.filter((item) => item.label.toLowerCase() === option.label.toLowerCase())
+          .length === 1;
+      const insertValue = uniqueCustomLabel ? option.label : option.value;
+      return {
+        kind: 'value',
+        id: option.value,
+        label: option.label,
+        ...(!uniqueCustomLabel && option.label.toLowerCase() !== option.value.toLowerCase()
+          ? { detail: option.value }
+          : {}),
+        insertText: `${formatCliValue(insertValue)} `,
+        replaceStart,
+        replaceEnd,
+        reopenAfter: false
+      };
+    })
   };
 }
 

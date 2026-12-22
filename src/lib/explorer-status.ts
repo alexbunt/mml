@@ -8,6 +8,7 @@ import {
   type ExplorerQueryConfig,
   type ExplorerSortRule
 } from './explorer';
+import { formatCurrencyValue } from './iso-currency';
 
 export type SelectionChip = {
   label: string;
@@ -63,6 +64,7 @@ function formatPredicateValue(
   if (Array.isArray(value)) return value.join(', ');
   const optionLabel = field?.options?.find((option) => option.value === String(value))?.label;
   if (optionLabel) return optionLabel;
+  if (field?.currency) return formatCurrencyValue(String(value), field.currency);
   return `${value}${field?.unit ?? ''}`;
 }
 

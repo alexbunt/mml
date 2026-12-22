@@ -138,6 +138,20 @@
           {:else}
             {@const field = fields.find((item) => item.id === child.fieldId)}
             {@const operator = field?.operators.find((item) => item.id === child.operator)}
+            {@const invalidOption =
+              field?.category === 'custom' &&
+              field.options &&
+              (typeof child.value === 'string'
+                ? !field.options.some((option) => option.value === child.value)
+                : Array.isArray(child.value) &&
+                  child.value.some(
+                    (value) => !field.options?.some((option) => option.value === value)
+                  ))}
+            {#if invalidOption}
+              <p role="alert" class="mb-1 text-[12.5px] text-destructive">
+                This filter references a deleted option. Select a valid value.
+              </p>
+            {/if}
             {#if !field || !operator}
               <p role="alert" class="mb-1 text-[12.5px] text-destructive">
                 This filter cannot be applied: unknown {!field ? 'field' : 'operator'}.
@@ -168,7 +182,7 @@
                     {field.label} (hidden)
                   </option>{/if}
                 {#each filterableFields as item (item.id)}<option value={item.id}>
-                    {item.label}
+                    {item.label}{item.category === 'custom' ? ` (${item.id.slice(-8)})` : ''}
                   </option>{/each}
               </NativeSelect>
               <NativeSelect
@@ -217,6 +231,42 @@
                   <option value="true">True</option>
                   <option value="false">False</option>
                 </NativeSelect>
+              {:else if operator?.valueType === 'strings' && field?.category === 'custom' && field.options}
+                <div aria-label="Values" class="flex flex-wrap gap-2">
+                  {#each field.options as option (option.value)}
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={Array.isArray(child.value) && child.value.includes(option.value)}
+                        onchange={(event) => {
+                          const current = Array.isArray(child.value) ? child.value : [];
+                          updateChild(index, {
+                            ...child,
+                            value: event.currentTarget.checked
+                              ? [...current, option.value]
+                              : current.filter((value) => value !== option.value)
+                          });
+                        }}
+                      />
+                      {option.label}{field.options.filter((item) => item.label === option.label)
+                        .length > 1
+                        ? ` (${option.value})`
+                        : ''}
+                    </label>
+                  {/each}
+                  {#each Array.isArray(child.value) ? child.value.filter((value) => !field.options?.some((option) => option.value === value)) : [] as value (value)}
+                    <button
+                      type="button"
+                      onclick={() =>
+                        updateChild(index, {
+                          ...child,
+                          value: (child.value as string[]).filter((item) => item !== value)
+                        })}
+                    >
+                      Remove unknown option: {value}
+                    </button>
+                  {/each}
+                </div>
               {:else if operator?.valueType === 'strings'}
                 <Input
                   aria-label="Values, comma separated"
@@ -247,7 +297,10 @@
                       Unknown value: {String(child.value)}
                     </option>{/if}
                   {#each field.options as option (option.value)}<option value={option.value}>
-                      {option.label}
+                      {option.label}{field.category === 'custom' &&
+                      field.options.filter((item) => item.label === option.label).length > 1
+                        ? ` (${option.value})`
+                        : ''}
                     </option>{/each}
                 </NativeSelect>
               {:else if operator?.valueType === 'string'}

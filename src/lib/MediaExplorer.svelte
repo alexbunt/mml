@@ -46,6 +46,13 @@
     reorderSorts
   } from './explorer-status';
   import type { Library } from './library.svelte';
+  import {
+    customFieldApplies,
+    customFieldValueSchema,
+    type CustomFieldDefinition,
+    type CustomFieldValue
+  } from './custom-fields';
+  import { currencyAffix, formatCurrencyValue } from './iso-currency';
   import ExplorerPresetBar from './ExplorerPresetBar.svelte';
   import type { PresetDialogMode } from './ExplorerPresets.svelte';
   import type { ExplorerPresets } from './explorer-presets.svelte';
@@ -125,6 +132,144 @@
   let cellBusy = $state.raw<Record<string, boolean>>({});
   let cellErrors = $state.raw<Record<string, string>>({});
   let hoverRating = $state.raw<{ key: string; score: number }>();
+  type CustomDraft = {
+    entry: CatalogEntry;
+    fieldId: string;
+    fieldLabel: string;
+    value: CustomFieldValue;
+    definitionVersion: number;
+    expectedVersion: number | null;
+    operationId: string;
+    error?: string;
+    conflict?: boolean;
+    conflictReady?: boolean;
+    busy?: boolean;
+  };
+  let customDrafts = $state<Record<string, CustomDraft>>({});
+  function customKey(entryId: string, fieldId: string) {
+    return `${entryId}:${fieldId}`;
+  }
+  function customRecord(entryId: string, fieldId: string) {
+    return library.customValueRecords.find(
+      (record) => record.entryId === entryId && record.fieldId === fieldId
+    );
+  }
+  function editCustom(
+    entry: CatalogEntry,
+    definition: CustomFieldDefinition,
+    rowId: string,
+    rowIndex?: number
+  ) {
+    const key = customKey(entry.id, definition.id);
+    if (!customDrafts[key]) {
+      const record = customRecord(entry.id, definition.id);
+      customDrafts[key] = {
+        entry,
+        fieldId: definition.id,
+        fieldLabel: definition.label,
+        value: structuredClone(record?.value ?? null),
+        definitionVersion: definition.version,
+        expectedVersion: record?.version ?? null,
+        operationId: crypto.randomUUID()
+      };
+    }
+    editingCell = { rowId, fieldId: `custom.${definition.id}`, rowIndex };
+  }
+  function changeCustom(draft: CustomDraft, value: CustomFieldValue) {
+    draft.value = value;
+    if (draft.error && !draft.conflict) {
+      draft.operationId = crypto.randomUUID();
+      draft.error = undefined;
+    }
+  }
+  async function refreshCustomConflict(draft: CustomDraft) {
+    draft.conflictReady = false;
+    await library.refresh(false);
+    draft.conflictReady = !library.stale && !library.syncing;
+  }
+  function customValueLabel(
+    definition: CustomFieldDefinition,
+    value: CustomFieldValue | undefined
+  ) {
+    if (value == null) return 'Unset';
+    if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+    if (definition.type === 'single-choice' || definition.type === 'multiple-choice') {
+      const label = (id: string) => {
+        const option = definition.options.find((item) => item.id === id);
+        if (!option) return `Unknown option: ${id}`;
+        return definition.options.filter((item) => item.label === option.label).length > 1
+          ? `${option.label} (${id})`
+          : option.label;
+      };
+      return Array.isArray(value) ? value.map(label).join(', ') : label(String(value));
+    }
+    if (definition.type === 'currency') {
+      return formatCurrencyValue(String(value), definition.currency);
+    }
+    return String(value);
+  }
+  async function saveCustom(
+    entry: CatalogEntry,
+    definition: CustomFieldDefinition,
+    overwrite = false
+  ) {
+    const key = customKey(entry.id, definition.id);
+    const draft = customDrafts[key];
+    if (!draft || draft.busy) return;
+    const parsed = customFieldValueSchema(definition).safeParse(draft.value);
+    if (!parsed.success) {
+      draft.error = parsed.error.issues[0]?.message ?? 'Invalid value.';
+      return;
+    }
+    if (draft.conflict) {
+      if (!overwrite || !draft.conflictReady || library.stale || library.syncing) return;
+      const current = library.customDefinitions.find((field) => field.id === definition.id);
+      if (!current || !customFieldApplies(current, entry.format)) {
+        draft.error = 'This field no longer applies to this entry.';
+        return;
+      }
+      draft.definitionVersion = current.version;
+      draft.expectedVersion = customRecord(entry.id, definition.id)?.version ?? null;
+      draft.operationId = crypto.randomUUID();
+      draft.conflict = false;
+    }
+    draft.busy = true;
+    draft.error = undefined;
+    try {
+      const response = await library.request('custom-fields', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          operationId: draft.operationId,
+          kind: 'set-value',
+          entryId: entry.id,
+          fieldId: definition.id,
+          definitionVersion: draft.definitionVersion,
+          expectedVersion: draft.expectedVersion,
+          value: parsed.data
+        })
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        draft.error = data?.message || 'Could not save custom field.';
+        if (response.status === 409) {
+          draft.conflict = true;
+          await refreshCustomConflict(draft);
+          draft.error += !draft.conflictReady
+            ? ' Could not load the current value. Refresh before resolving.'
+            : ' Review the current value before resolving.';
+        }
+        return;
+      }
+      delete customDrafts[key];
+      closeCell();
+      await library.refresh(false);
+    } catch (error) {
+      draft.error = error instanceof Error ? error.message : 'Could not save custom field.';
+    } finally {
+      if (customDrafts[key]) customDrafts[key].busy = false;
+    }
+  }
   onDestroy(() => {
     for (const entry of Object.values(reverts)) clearTimeout(entry.timer);
   });
@@ -351,6 +496,19 @@
   const tableMinWidth = $derived(tableColumns.reduce((sum, col) => sum + col.min, 0));
   const activeFilter = $derived(controller.working.query.filter);
   const activeSorts = $derived(controller.working.query.sorts);
+  function hasInvalidCustomOption(group: ExplorerFilterGroup): boolean {
+    return group.children.some((node) => {
+      if (node.kind === 'group') return hasInvalidCustomOption(node);
+      const field = context.fields.find((item) => item.id === node.fieldId);
+      if (field?.category !== 'custom' || !field.options) return false;
+      if (typeof node.value === 'string')
+        return !field.options.some((option) => option.value === node.value);
+      return (
+        Array.isArray(node.value) &&
+        node.value.some((value) => !field.options?.some((option) => option.value === value))
+      );
+    });
+  }
   const filtersModified = $derived(controller.changedFromFilterPreset);
   const displayModified = $derived(controller.changedFromDisplayPreset);
   const quickFields = $derived(context.fields.filter((field) => field.quick && isEnabled(field)));
@@ -446,8 +604,8 @@
     expanded?: boolean;
     groupHeading?: boolean;
   };
-  const resultRows = $derived<ResultRow[]>(
-    groups.flatMap(({ root, items }) =>
+  const resultRows = $derived.by<ResultRow[]>(() => {
+    const rows: ResultRow[] = groups.flatMap(({ root, items }) =>
       expandsTvParts(root, items)
         ? items.map((item, index) => ({
             root,
@@ -456,8 +614,24 @@
             groupHeading: index === 0 && !items.some(({ entry }) => entry.id === root.id)
           }))
         : [{ root, items }]
-    )
-  );
+    );
+    if (!isGrid && activeSorts.some((sort) => sort.fieldId.startsWith('custom.'))) {
+      const ids = new Set(rows.map((row) => (row.expanded ? row.items[0].entry.id : row.root.id)));
+      const ranked = queryExplorer({
+        context,
+        scopeIds: ids,
+        filters: { sorts: activeSorts },
+        library: true
+      }).matches;
+      const rank = new Map(ranked.map((match, index) => [match.entry.id, index]));
+      rows.sort(
+        (a, b) =>
+          (rank.get(a.expanded ? a.items[0].entry.id : a.root.id) ?? Infinity) -
+          (rank.get(b.expanded ? b.items[0].entry.id : b.root.id) ?? Infinity)
+      );
+    }
+    return rows;
+  });
   const visibleCount = $derived(resultRows.length);
   const countText = $derived(
     `${visibleCount} ${
@@ -680,6 +854,13 @@
   }
   function fieldValue(field: ExplorerField, row: ResultRow, item: LibraryEntry | undefined) {
     const entry = item?.entry ?? row.root;
+    if (field.id.startsWith('custom.')) {
+      const definition = library.customDefinitions.find(
+        (candidate) => `custom.${candidate.id}` === field.id
+      );
+      if (!definition || !customFieldApplies(definition, entry.format)) return 'Inapplicable';
+      return customValueLabel(definition, customRecord(entry.id, definition.id)?.value);
+    }
     const tracking = item && trackedIds.has(entry.id) ? item.tracking : null;
     const value = field.getValue({
       entry,
@@ -694,7 +875,9 @@
     if (Array.isArray(value)) return value.length ? value.join(', ') : '—';
     return (
       field.options?.find((option) => option.value === value)?.label ??
-      `${value}${field.unit ?? ''}`
+      (field.currency
+        ? formatCurrencyValue(String(value), field.currency)
+        : `${value}${field.unit ?? ''}`)
     );
   }
   function progress(item: LibraryEntry) {
@@ -843,6 +1026,73 @@
     </div>
   {/if}
 {/snippet}
+
+{#each Object.entries(customDrafts) as [key, draft] (key)}
+  {@const definition = library.customDefinitions.find((field) => field.id === draft.fieldId)}
+  {#if draft.error || !definition}
+    <div role="alert" class="mb-2 grid gap-1 text-sm text-destructive">
+      <span>
+        {draft.entry.title} · {draft.fieldLabel}: {draft.error ?? 'This custom field was deleted.'}
+      </span>
+      <label>
+        Unsaved draft
+        <textarea
+          readonly
+          value={typeof draft.value === 'string' ? draft.value : JSON.stringify(draft.value)}
+        ></textarea>
+      </label>
+      {#if draft.conflict && definition}
+        {#if !draft.conflictReady || library.stale || library.syncing}
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={draft.busy || library.syncing}
+            onclick={() => void refreshCustomConflict(draft)}
+          >
+            Refresh current value
+          </Button>
+        {:else}
+          <span>
+            Current confirmed value: {customValueLabel(
+              definition,
+              customRecord(draft.entry.id, draft.fieldId)?.value
+            )}
+          </span>
+          <Button
+            size="sm"
+            disabled={draft.busy}
+            onclick={() => void saveCustom(draft.entry, definition, true)}
+          >
+            Overwrite current value with draft
+          </Button>
+        {/if}
+      {:else if definition}
+        <Button
+          size="sm"
+          disabled={draft.busy}
+          onclick={() => void saveCustom(draft.entry, definition)}
+        >
+          Retry draft
+        </Button>
+      {/if}
+      <Button
+        size="sm"
+        variant="secondary"
+        disabled={draft.busy}
+        onclick={() => {
+          delete customDrafts[key];
+        }}
+      >
+        Discard draft
+      </Button>
+    </div>
+  {/if}
+{/each}
+{#if activePanel !== 'filters' && hasInvalidCustomOption(activeFilter)}
+  <p role="alert" class="mb-2 text-sm text-destructive">
+    A filter references a deleted option. Open Filters to select a valid value.
+  </p>
+{/if}
 
 {#if controller?.error}
   <Alert.Root
@@ -1346,6 +1596,199 @@
   {/if}
 {/snippet}
 
+{#snippet customFieldControl(
+  field: ExplorerField,
+  entry: CatalogEntry,
+  rowId: string,
+  rowIndex?: number
+)}
+  {@const definition = library.customDefinitions.find(
+    (candidate) => `custom.${candidate.id}` === field.id
+  )}
+  {#if definition}
+    {@const key = customKey(entry.id, definition.id)}
+    {@const draft = customDrafts[key]}
+    {#if editingCell?.rowId === rowId && editingCell.fieldId === field.id && draft}
+      <div class="grid min-w-0 gap-1">
+        {#if definition.type === 'checkbox'}
+          <div class="flex min-h-8 items-center">
+            <Checkbox
+              aria-label="{field.label} for {entry.title}"
+              title={draft.value === null ? 'Unset' : draft.value ? 'Checked' : 'Unchecked'}
+              disabled={draft.busy}
+              bind:checked={
+                () => draft.value === true,
+                () =>
+                  changeCustom(
+                    draft,
+                    draft.value === null ? true : draft.value === true ? false : null
+                  )
+              }
+              bind:indeterminate={() => draft.value === null, () => {}}
+            />
+          </div>
+        {:else if definition.type === 'single-choice'}
+          <select
+            aria-label="{field.label} for {entry.title}"
+            value={typeof draft.value === 'string' ? draft.value : ''}
+            disabled={draft.busy}
+            onchange={(event) => changeCustom(draft, event.currentTarget.value || null)}
+          >
+            <option value="">Unset</option>
+            {#if typeof draft.value === 'string' && !definition.options.some((option) => option.id === draft.value)}
+              <option value={draft.value}>Unknown option: {draft.value}</option>
+            {/if}
+            {#each definition.options as option (option.id)}<option value={option.id}>
+                {option.label}{definition.options.filter((item) => item.label === option.label)
+                  .length > 1
+                  ? ` (${option.id})`
+                  : ''}
+              </option>{/each}
+          </select>
+        {:else if definition.type === 'multiple-choice'}
+          <fieldset disabled={draft.busy}>
+            <legend>{field.label} for {entry.title}</legend>
+            {#each definition.options as option (option.id)}
+              <label>
+                <input
+                  type="checkbox"
+                  checked={Array.isArray(draft.value) && draft.value.includes(option.id)}
+                  onchange={(event) => {
+                    const values = Array.isArray(draft.value) ? draft.value : [];
+                    changeCustom(
+                      draft,
+                      event.currentTarget.checked
+                        ? [...values, option.id]
+                        : values.filter((id) => id !== option.id)
+                    );
+                  }}
+                />
+                {option.label}{definition.options.filter((item) => item.label === option.label)
+                  .length > 1
+                  ? ` (${option.id})`
+                  : ''}
+              </label>
+            {/each}
+            {#each Array.isArray(draft.value) ? draft.value.filter((id) => !definition.options.some((option) => option.id === id)) : [] as unknown (unknown)}
+              <button
+                type="button"
+                onclick={() =>
+                  changeCustom(
+                    draft,
+                    (draft.value as string[]).filter((id) => id !== unknown)
+                  )}
+              >
+                Remove unknown option: {unknown}
+              </button>
+            {/each}
+          </fieldset>
+        {:else if definition.type === 'long-text'}
+          <textarea
+            aria-label="{field.label} for {entry.title}"
+            value={typeof draft.value === 'string' ? draft.value : ''}
+            disabled={draft.busy}
+            oninput={(event) => changeCustom(draft, event.currentTarget.value)}></textarea>
+        {:else if definition.type === 'currency'}
+          {@const affix = currencyAffix(definition.currency)}
+          <div
+            class="flex h-8 w-full min-w-0 items-center rounded-md border border-input bg-background px-2 text-sm focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/50"
+          >
+            {#if affix.position === 'prefix'}
+              <span
+                class="shrink-0 select-none pr-1 text-muted-foreground"
+                title={definition.currency}
+              >
+                {affix.symbol}
+              </span>
+            {/if}
+            <input
+              aria-label="{field.label} for {entry.title}"
+              type="text"
+              inputmode="decimal"
+              class="h-full min-w-0 flex-1 bg-transparent outline-none"
+              value={draft.value === null ? '' : String(draft.value)}
+              disabled={draft.busy}
+              oninput={(event) => changeCustom(draft, event.currentTarget.value)}
+            />
+            {#if affix.position === 'suffix'}
+              <span
+                class="shrink-0 select-none pl-1 text-muted-foreground"
+                title={definition.currency}
+              >
+                {affix.symbol}
+              </span>
+            {/if}
+          </div>
+        {:else}
+          <input
+            aria-label="{field.label} for {entry.title}"
+            type={definition.type === 'number'
+              ? 'number'
+              : definition.type === 'date'
+                ? 'date'
+                : 'text'}
+            step={definition.type === 'number' ? 'any' : undefined}
+            value={draft.value === null ? '' : String(draft.value)}
+            disabled={draft.busy}
+            oninput={(event) =>
+              changeCustom(
+                draft,
+                definition.type === 'number'
+                  ? event.currentTarget.value === ''
+                    ? null
+                    : event.currentTarget.valueAsNumber
+                  : event.currentTarget.value
+              )}
+          />
+        {/if}
+        {#if draft.error}<span role="alert" class="text-xs text-destructive">
+            {draft.error}
+          </span>{/if}
+        <div class="flex flex-wrap gap-1">
+          <Button
+            size="sm"
+            disabled={draft.busy || draft.conflict}
+            onclick={() => void saveCustom(entry, definition)}
+          >
+            {draft.error ? 'Retry' : 'Save'}
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={draft.busy}
+            onclick={() => changeCustom(draft, null)}
+          >
+            Clear
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={draft.busy}
+            onclick={() => {
+              delete customDrafts[key];
+              closeCell();
+            }}
+          >
+            Cancel
+          </Button>
+        </div>
+      </div>
+    {:else if !customFieldApplies(definition, entry.format)}
+      <span class="text-muted-foreground">Inapplicable</span>
+    {:else}
+      {@const value = fieldValue(field, { root: entry, items: [] }, undefined)}
+      <Button
+        variant="ghost"
+        class="inline-cell h-auto min-h-7.5 w-full justify-start"
+        aria-label="Edit {field.label} for {entry.title}"
+        onclick={() => editCustom(entry, definition, rowId, rowIndex)}
+      >
+        {value}
+      </Button>
+    {/if}
+  {/if}
+{/snippet}
+
 {#snippet inlineFieldControl(
   kind: InlineField,
   field: ExplorerField,
@@ -1602,7 +2045,19 @@
         <div class="grid gap-1.5 p-2" aria-label="Edit fields for {child.entry.title}">
           {#each tableFields as childField (childField.id)}
             {@const kind = inlineField(childField.id)}
-            {#if kind}
+            {#if childField.category === 'custom'}
+              <div
+                class="grid gap-0.5"
+                data-inline-cell
+                data-row-id={child.entry.id}
+                data-field-id={childField.id}
+              >
+                <span class="text-[11.5px] font-semibold text-muted-foreground">
+                  {childField.label}
+                </span>
+                {@render customFieldControl(childField, child.entry, child.entry.id)}
+              </div>
+            {:else if kind}
               {@const partValue =
                 kind === 'notes' ? 'Edit notes' : fieldValue(childField, result, child)}
               <div
@@ -1797,7 +2252,8 @@
                 {#each tableFields as field (field.id)}
                   {@const isEditing =
                     editingCell?.rowId === row.id && editingCell.fieldId === field.id}
-                  {@const isReadOnly = field.id !== 'title' && !inlineField(field.id)}
+                  {@const isReadOnly =
+                    field.id !== 'title' && !inlineField(field.id) && field.category !== 'custom'}
                   <td
                     role="cell"
                     class={{ editing: isEditing, 'cell-readonly': isReadOnly }}
@@ -1809,6 +2265,13 @@
                   >
                     {#if field.id === 'title'}
                       {@render tableTitle(row.original)}
+                    {:else if field.category === 'custom'}
+                      {@render customFieldControl(
+                        field,
+                        item?.entry ?? row.original.root,
+                        row.id,
+                        virtualRow.index
+                      )}
                     {:else if inlineField(field.id)}
                       {@const target = item ?? draftFor(row.original.root)}
                       {@const kind = inlineField(field.id)!}

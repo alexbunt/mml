@@ -537,7 +537,7 @@ describe('MediaExplorer.svelte quick filter integration', () => {
     const { container, input, controller, typeSearch } = await renderMediaExplorer({ items });
 
     await typeSearch('matrix --year>1995 --badflag=1');
-    expect(getCardTitles(container)).toEqual(['The Matrix']);
+    expect(getCardTitles(container)).toEqual([]);
     expect(controller.working.query.search).toBe('matrix');
     expect(
       controller.working.query.filter.children.some(
@@ -558,6 +558,9 @@ describe('MediaExplorer.svelte quick filter integration', () => {
     expect(controller.working.query.search).toBe('matrix');
     expect(screen.getByRole('alert').textContent).toContain('Unknown field "--badflag"');
     expect(screen.getByRole('button', { name: 'Remove filter Year > 1995' })).toBeTruthy();
+    expect(getCardTitles(container)).toEqual([]);
+
+    await typeSearch('matrix');
     expect(getCardTitles(container)).toEqual(['The Matrix']);
   });
 

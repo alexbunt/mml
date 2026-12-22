@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { isPart, type CatalogEntry } from './catalog';
 import { discoverLeaves, readLeaf, type Scalar } from './explorer-fields';
 import { parseQuickFilter } from './explorer-quick-filter';
+import { customFieldApplies, type CustomFieldDefinition } from './custom-fields';
 import {
   genericStatusLabels,
   groupLibrary,
@@ -60,7 +61,7 @@ const dateOperators = [
   }))
 ];
 type Option = { value: string; label: string };
-export type ExplorerFieldCategory = 'catalog' | 'tracking' | 'ownership' | 'derived';
+export type ExplorerFieldCategory = 'catalog' | 'tracking' | 'ownership' | 'derived' | 'custom';
 export type ExplorerFieldContext = {
   entry: CatalogEntry;
   tracking: Tracking | null;
@@ -89,8 +90,11 @@ export type ExplorerField = {
   suggestions?: readonly Option[];
   present?: boolean;
   unit?: string;
+  currency?: string;
   getValue: (context: ExplorerFieldContext) => ExplorerFieldValue;
-  getSortValue?: (context: ExplorerFieldContext) => string | number | boolean | null;
+  getSortValue?: (context: ExplorerFieldContext) => ExplorerFieldValue;
+  isApplicable?: (context: ExplorerFieldContext) => boolean;
+  compareSortValues?: (left: Scalar | Scalar[], right: Scalar | Scalar[]) => number;
 };
 // Existing presets use these short IDs. New leaves keep their full, source-qualified path.
 const savedIds = new Map(
@@ -184,11 +188,18 @@ function countOwnedEditions(entry: CatalogEntry, ownedEditionIds: ReadonlySet<st
 function discoverExplorerFields(
   catalog: readonly CatalogEntry[],
   items: readonly LibraryEntry[],
-  ownedEditionIds: ReadonlySet<string> = new Set()
+  ownedEditionIds: ReadonlySet<string> = new Set(),
+  customDefinitions: readonly CustomFieldDefinition[] = [],
+  customValues?: ReadonlyMap<string, ReadonlyMap<string, ExplorerFieldValue>>
 ) {
   const fields: ExplorerField[] = [];
-  // Reserve built-in ownership/derived flags so dynamic leaves cannot claim them first.
-  const usedFlags = new Set<string>(['owned', 'owned-editions', 'tracked']);
+  // Reserve built-in ownership/derived flags and aliases so dynamic leaves and custom fields cannot claim them.
+  const usedFlags = new Set<string>([
+    'owned',
+    'owned-editions',
+    'tracked',
+    ...Object.values(fieldCliAliases).flat()
+  ]);
   const { leaves, present } = discoverLeaves(catalog, items);
   for (const [key, { type, multiple, choices }] of leaves) {
     const [source, ...path] = key.split('.');
@@ -318,6 +329,130 @@ function discoverExplorerFields(
     present: true,
     getValue: ({ tracking }) => tracking !== null
   });
+  const customSlugCounts = new Map<string, number>();
+  for (const definition of customDefinitions) {
+    const slug = toKebab(definition.label);
+    if (slug) customSlugCounts.set(slug, (customSlugCounts.get(slug) ?? 0) + 1);
+  }
+  for (const definition of customDefinitions) {
+    const choices =
+      definition.type === 'single-choice' || definition.type === 'multiple-choice'
+        ? definition.options.map(({ id, label }) => ({ value: id, label }))
+        : undefined;
+    const choiceOrder = new Map(choices?.map((option, index) => [option.value, index]));
+    const isNumber = definition.type === 'number';
+    const isCurrency = definition.type === 'currency';
+    const isBoolean = definition.type === 'checkbox';
+    const isDate = definition.type === 'date';
+    const type = isNumber ? 'number' : isBoolean ? 'boolean' : isDate ? 'date' : 'string';
+    const baseOperators = isNumber
+      ? numberOperators
+      : isCurrency
+        ? [
+            ...stringOperators,
+            ...orderedOperators.map((operator) => ({ ...operator, valueType: 'string' as const }))
+          ]
+        : isBoolean
+          ? booleanOperators
+          : isDate
+            ? dateOperators
+            : choices
+              ? stringOperators
+              : textOperators;
+    const idAlias = `custom-${definition.id}`;
+    const rawSlug = toKebab(definition.label);
+    const compactId = definition.id.replace(/-/g, '');
+    const candidate = !rawSlug
+      ? `custom-${compactId.slice(0, 8)}`
+      : (customSlugCounts.get(rawSlug) ?? 0) > 1
+        ? `${rawSlug}-${compactId.slice(-4)}`
+        : rawSlug;
+    const cliFlag = allocateCliFlag(candidate, 'custom', idAlias, usedFlags);
+    const field: ExplorerField = {
+      id: `custom.${definition.id}`,
+      label: definition.label,
+      category: 'custom',
+      cliFlag,
+      ...(cliFlag !== idAlias ? { cliAliases: [idAlias] } : {}),
+      type,
+      operators: [
+        ...baseOperators,
+        {
+          id: 'is_empty',
+          label: 'is empty',
+          valueType: 'none',
+          matches: (actual) => actual === null
+        },
+        {
+          id: 'is_not_empty',
+          label: 'is not empty',
+          valueType: 'none',
+          matches: (actual) => actual !== null
+        }
+      ],
+      sortable: true,
+      present: true,
+      options: choices,
+      suggestions: choices ?? (isBoolean ? booleanChoices : undefined),
+      currency: isCurrency ? definition.currency : undefined,
+      isApplicable: ({ entry }) => customFieldApplies(definition, entry.format),
+      getValue: ({ entry }) =>
+        customFieldApplies(definition, entry.format)
+          ? (customValues?.get(entry.id)?.get(definition.id) ?? null)
+          : null
+    };
+    if (choices) {
+      field.getSortValue = (context) => {
+        const value = field.getValue(context);
+        if (value === null) return null;
+        if (Array.isArray(value))
+          return value.map((id) => choiceOrder.get(String(id)) ?? -1).sort((a, b) => a - b);
+        return choiceOrder.get(String(value)) ?? -1;
+      };
+    }
+    if (isCurrency) {
+      field.compareSortValues = (left, right) => compareDecimals(String(left), String(right));
+      field.operators = [
+        ...baseOperators.map((operator) => ({
+          ...operator,
+          matches: (actual: ExplorerFieldValue, value: ExplorerFilterPredicate['value']) => {
+            if (actual === null || typeof value !== 'string' || !/^-?\d+(?:\.\d+)?$/.test(value))
+              return false;
+            const order = compareDecimals(String(actual), value);
+            switch (operator.id) {
+              case 'eq':
+                return order === 0;
+              case 'neq':
+                return order !== 0;
+              case 'gt':
+                return order > 0;
+              case 'gte':
+                return order >= 0;
+              case 'lt':
+                return order < 0;
+              case 'lte':
+                return order <= 0;
+              default:
+                return false;
+            }
+          }
+        })),
+        {
+          id: 'is_empty',
+          label: 'is empty',
+          valueType: 'none',
+          matches: (actual) => actual === null
+        },
+        {
+          id: 'is_not_empty',
+          label: 'is not empty',
+          valueType: 'none',
+          matches: (actual) => actual !== null
+        }
+      ];
+    }
+    fields.push(field);
+  }
   const labels = new Set<string>();
   for (const field of fields) {
     if (labels.has(field.label)) field.label += ` (${field.id})`;
@@ -355,7 +490,9 @@ function validPredicate(predicate: ExplorerFilterPredicate, field: ExplorerField
       : operator.valueType === 'none'
         ? predicate.value === null
         : typeof predicate.value === operator.valueType) &&
-    (!field.options || field.options.some((option) => option.value === predicate.value))
+    (operator?.valueType === 'none' ||
+      !field.options ||
+      field.options.some((option) => option.value === predicate.value))
   );
 }
 const predicateSchema = z
@@ -878,13 +1015,17 @@ export function prepareExplorer({
   items,
   records,
   aliases,
-  ownedEditionIds
+  ownedEditionIds,
+  customDefinitions,
+  customValues
 }: {
   catalog: readonly CatalogEntry[];
   items: readonly LibraryEntry[];
   records?: readonly LibraryEntry[];
   aliases?: ReadonlyMap<string, string>;
   ownedEditionIds?: ReadonlySet<string>;
+  customDefinitions?: readonly CustomFieldDefinition[];
+  customValues?: ReadonlyMap<string, ReadonlyMap<string, ExplorerFieldValue>>;
 }) {
   const normalizedOwnedEditionIds: ReadonlySet<string> = ownedEditionIds?.size
     ? new Set(Array.from(ownedEditionIds, (id) => id.toLowerCase()))
@@ -928,7 +1069,13 @@ export function prepareExplorer({
     nonTvSeries,
     childRollupStatus,
     trackedRootIds,
-    fields: discoverExplorerFields(catalog, active, normalizedOwnedEditionIds)
+    fields: discoverExplorerFields(
+      catalog,
+      active,
+      normalizedOwnedEditionIds,
+      customDefinitions,
+      customValues
+    )
   };
 }
 
@@ -953,6 +1100,34 @@ function compare(actual: Scalar, operator: string, value: Scalar): boolean {
     default:
       return false;
   }
+}
+
+function compareDecimals(left: string, right: string): number {
+  const parts = (value: string) => {
+    const negative = value.startsWith('-');
+    const [whole, fraction = ''] = (negative ? value.slice(1) : value).split('.');
+    return {
+      negative,
+      whole: whole!.replace(/^0+/, '') || '0',
+      fraction: fraction.replace(/0+$/, '')
+    };
+  };
+  const a = parts(left);
+  const b = parts(right);
+  const aNegative = a.negative && (a.whole !== '0' || a.fraction !== '');
+  const bNegative = b.negative && (b.whole !== '0' || b.fraction !== '');
+  if (aNegative !== bNegative) return aNegative ? -1 : 1;
+  const order =
+    a.whole.length - b.whole.length ||
+    (a.whole < b.whole ? -1 : a.whole > b.whole ? 1 : 0) ||
+    (a.fraction.padEnd(Math.max(a.fraction.length, b.fraction.length), '0') <
+    b.fraction.padEnd(Math.max(a.fraction.length, b.fraction.length), '0')
+      ? -1
+      : a.fraction.padEnd(Math.max(a.fraction.length, b.fraction.length), '0') >
+          b.fraction.padEnd(Math.max(a.fraction.length, b.fraction.length), '0')
+        ? 1
+        : 0);
+  return aNegative ? -order : order;
 }
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
@@ -985,6 +1160,8 @@ export function queryExplorer(
         records?: readonly LibraryEntry[];
         aliases?: ReadonlyMap<string, string>;
         ownedEditionIds?: ReadonlySet<string>;
+        customDefinitions?: readonly CustomFieldDefinition[];
+        customValues?: ReadonlyMap<string, ReadonlyMap<string, ExplorerFieldValue>>;
       }
   )
 ) {
@@ -1027,6 +1204,7 @@ export function queryExplorer(
   const filter = filters.filter ?? legacyFilter(filters);
   const sorts = filters.sorts ?? (filters.sort ? [legacySort(filters.sort)] : []);
   const valid =
+    parsedTerm.errors.length === 0 &&
     boundedFilterSchema.safeParse(filter).success &&
     validNode(filter) &&
     quickPredicates.every(validNode) &&
@@ -1050,7 +1228,9 @@ export function queryExplorer(
     }
     const value = node.value;
     const field = fieldMap.get(node.fieldId)!;
-    const actual = field.getValue(fieldContext(candidate));
+    const context = fieldContext(candidate);
+    if (field.isApplicable && !field.isApplicable(context)) return false;
+    const actual = field.getValue(context);
     const operator = field.operators.find((item) => item.id === node.operator)!;
     if (operator.matches) return operator.matches(actual, value);
     if (actual === null) return false;
@@ -1092,21 +1272,26 @@ export function queryExplorer(
     const rules = sorts.map((sort) => {
       const field = fieldMap.get(sort.fieldId)!;
       const read = field.getSortValue ?? field.getValue;
-      return { ...sort, read };
+      return { ...sort, read, isApplicable: field.isApplicable, compare: field.compareSortValues };
     });
     const byRecent = sorts.some((sort) => sort.fieldId === 'recent');
     matches.sort((a, b) => {
       for (const sort of rules) {
-        const left = sort.read(fieldContext(a));
-        const right = sort.read(fieldContext(b));
+        const leftContext = fieldContext(a);
+        const rightContext = fieldContext(b);
+        const leftApplicable = sort.isApplicable?.(leftContext) ?? true;
+        const rightApplicable = sort.isApplicable?.(rightContext) ?? true;
+        const left = leftApplicable ? sort.read(leftContext) : null;
+        const right = rightApplicable ? sort.read(rightContext) : null;
         const leftMissing = left === null || (Array.isArray(left) && !left.length);
         const rightMissing = right === null || (Array.isArray(right) && !right.length);
         if (leftMissing || rightMissing) {
           if (leftMissing !== rightMissing)
             return (leftMissing ? 1 : -1) * (sort.missing === 'last' ? 1 : -1);
+          if (leftApplicable !== rightApplicable) return leftApplicable ? -1 : 1;
           continue;
         }
-        const result = compareValues(left, right);
+        const result = sort.compare ? sort.compare(left, right) : compareValues(left, right);
         if (result) return sort.direction === 'asc' ? result : -result;
       }
       return byRecent ? 0 : a.entry.id < b.entry.id ? -1 : a.entry.id > b.entry.id ? 1 : 0;

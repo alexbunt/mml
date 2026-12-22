@@ -21,7 +21,8 @@
     { category: 'catalog', label: 'Catalog' },
     { category: 'tracking', label: 'Tracking' },
     { category: 'ownership', label: 'Ownership' },
-    { category: 'derived', label: 'Derived' }
+    { category: 'derived', label: 'Derived' },
+    { category: 'custom', label: 'Custom fields' }
   ] as const;
 
   const enabled = $derived(fields.filter((field) => preferences.isEnabled(field)).length);

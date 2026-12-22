@@ -15,6 +15,7 @@ import {
 import { ExplorerController } from './explorer-store.svelte';
 import { ExplorerPresets } from './explorer-presets.svelte';
 import { ExplorerFieldPreferences } from './explorer-field-preferences.svelte';
+import type { CustomFieldDefinition, CustomFieldValue } from './custom-fields';
 import {
   groupLibrary,
   markEpisodeUnwatched,
@@ -42,6 +43,12 @@ import {
 
 export type Row = { entryId: string; tracking: Tracking };
 export type PendingRow = Row & { entry: CatalogEntry };
+export type CustomFieldValueRecord = {
+  entryId: string;
+  fieldId: string;
+  value: CustomFieldValue;
+  version: number;
+};
 
 type LayoutAction =
   | { kind: 'add'; id: string; name: string }
@@ -75,6 +82,17 @@ export class Library {
   layoutRetryable = $state(false);
   rows = $state.raw<Row[]>([]);
   catalog = $state.raw<CatalogEntry[]>([]);
+  customDefinitions = $state.raw<CustomFieldDefinition[]>([]);
+  customValueRecords = $state.raw<CustomFieldValueRecord[]>([]);
+  customValues = $derived.by(() => {
+    const values = new Map<string, Map<string, CustomFieldValue>>();
+    for (const record of this.customValueRecords) {
+      let fields = values.get(record.entryId);
+      if (!fields) values.set(record.entryId, (fields = new Map()));
+      fields.set(record.fieldId, record.value);
+    }
+    return values;
+  });
   explorers = $state.raw<ExplorerController[]>([]);
   explorerScope = $state.raw<NonNullable<ExplorerStack['scope']>>({ hiddenIds: [], aliases: {} });
   filterPresets = new ExplorerPresets((path, init) => this.request(path, init), 'filter');
@@ -305,6 +323,8 @@ export class Library {
     if (res.status === 401) {
       this.rows = [];
       this.catalog = [];
+      this.customDefinitions = [];
+      this.customValueRecords = [];
       this.ownedEditionIds = new Set();
       this.clearExplorers();
       this.failedWrite = undefined;
@@ -331,17 +351,22 @@ export class Library {
     const generation = this.generation;
     this.syncing = true;
     try {
-      const [catalogRes, trackingRes, ownershipRes, explorersRes] = await Promise.all([
+      const [catalogRes, trackingRes, ownershipRes, explorersRes, customRes] = await Promise.all([
         this.request('catalog'),
         this.request('tracking'),
         this.request('ownership'),
-        this.request('explorers/layout')
+        this.request('explorers/layout'),
+        this.request('custom-fields')
       ]);
-      const [catalog, tracking, owned, explorers] = await Promise.all([
+      const [catalog, tracking, owned, explorers, customFields] = await Promise.all([
         this.response<CatalogEntry[]>(catalogRes, 'Could not load catalog.'),
         this.response<LibraryEntry[]>(trackingRes, 'Could not load library.'),
         this.response<string[]>(ownershipRes, 'Could not load ownership.'),
-        this.response<ExplorerStack>(explorersRes, 'Could not load explorer views.')
+        this.response<ExplorerStack>(explorersRes, 'Could not load explorer views.'),
+        this.response<{
+          definitions?: CustomFieldDefinition[];
+          values?: CustomFieldValueRecord[];
+        }>(customRes, 'Could not load custom fields.')
       ]);
       if (!this.active || generation !== this.generation || read !== this.readGeneration) return;
       if (!Array.isArray(catalog)) throw new Error('Could not load catalog.');
@@ -357,6 +382,10 @@ export class Library {
         }
       }
       this.catalog = catalog;
+      this.customDefinitions = Array.isArray(customFields?.definitions)
+        ? customFields.definitions
+        : [];
+      this.customValueRecords = Array.isArray(customFields?.values) ? customFields.values : [];
       this.rows = rows;
       this.ownedEditionIds = ownedEditionIds;
       if (layout.scope) this.explorerScope = layout.scope;

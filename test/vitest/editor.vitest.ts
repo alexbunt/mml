@@ -6,6 +6,7 @@ import {
   type CatalogCandidate,
   type CatalogEntry
 } from '../../src/lib/catalog';
+import type { CustomFieldDefinition } from '../../src/lib/custom-fields';
 import Editor from '../../src/lib/Editor.svelte';
 import { CATPPUCCIN_MOCHA_TAG_COLORS, tagColor } from '../../src/lib/tag-colors';
 import type { Library } from '../../src/lib/library.svelte';
@@ -1608,5 +1609,180 @@ describe('Editor.svelte', () => {
     expect((screen.getByLabelText('Private notes') as HTMLTextAreaElement).value).toBe(
       'Series draft'
     );
+  });
+
+  it('shows and auto-saves custom fields inline in Details without creating Tracking, and resolves conflicts', async () => {
+    const entry = makeEntry({ title: 'Dune' });
+    const scoreField: CustomFieldDefinition = {
+      id: crypto.randomUUID(),
+      label: 'Personal score',
+      type: 'number',
+      mediaTypes: null,
+      version: 0
+    };
+    const remarkField: CustomFieldDefinition = {
+      id: crypto.randomUUID(),
+      label: 'Personal remark',
+      type: 'short-text',
+      mediaTypes: ['movie'],
+      version: 0
+    };
+    const episodeOnlyField: CustomFieldDefinition = {
+      id: crypto.randomUUID(),
+      label: 'Episode note',
+      type: 'short-text',
+      mediaTypes: ['episode'],
+      version: 0
+    };
+    const flagField: CustomFieldDefinition = {
+      id: crypto.randomUUID(),
+      label: 'Personal flag',
+      type: 'checkbox',
+      mediaTypes: null,
+      version: 0
+    };
+    const priceField: CustomFieldDefinition = {
+      id: crypto.randomUUID(),
+      label: 'Ticket price',
+      type: 'currency',
+      currency: 'GBP',
+      mediaTypes: null,
+      version: 0
+    };
+
+    const definitions = [scoreField, remarkField, episodeOnlyField, flagField, priceField];
+    const stored = new Map<string, { value: unknown; version: number }>();
+    let triggerConflictOnNextScoreSave = false;
+
+    const { library, request, saveEntryTracking } = makeLibrary({ catalog: [entry] });
+    request.mockImplementation(async (path, init) => {
+      if (path.startsWith('custom-fields') && (!init?.method || init.method === 'GET')) {
+        return Response.json({
+          definitions,
+          values: [...stored.entries()].map(([fieldId, rec]) => ({
+            entryId: entry.id,
+            fieldId,
+            value: rec.value,
+            version: rec.version
+          }))
+        });
+      }
+      if (path === 'custom-fields' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        if (body.kind === 'set-value') {
+          if (body.fieldId === scoreField.id && triggerConflictOnNextScoreSave) {
+            triggerConflictOnNextScoreSave = false;
+            stored.set(scoreField.id, { value: 9, version: 5 });
+            return Response.json({ message: 'Value changed.' }, { status: 409 });
+          }
+          const current = stored.get(body.fieldId);
+          const next = {
+            entryId: entry.id,
+            fieldId: body.fieldId,
+            value: body.value,
+            version: current ? current.version + 1 : 0
+          };
+          stored.set(body.fieldId, { value: next.value, version: next.version });
+          return Response.json({ value: next });
+        }
+      }
+      return Response.json([]);
+    });
+
+    const close = vi.fn();
+    const openCustomFields = vi.fn();
+    render(Editor, {
+      library,
+      initial: null,
+      untracked: entry,
+      close,
+      openCustomFields
+    });
+
+    // Applicable fields appear inline in Details; inapplicable media-type fields do not.
+    const scoreInput = (await screen.findByLabelText('Personal score')) as HTMLInputElement;
+    const remarkInput = screen.getByLabelText('Personal remark') as HTMLInputElement;
+    const flagCheckbox = screen.getByRole('checkbox', { name: 'Personal flag' });
+    const priceInput = screen.getByLabelText('Ticket price') as HTMLInputElement;
+    const priceSymbol = priceInput.parentElement?.querySelector('[data-currency-symbol="GBP"]');
+    expect(priceSymbol?.textContent?.trim()).toBe('£');
+    expect(screen.queryByLabelText('Episode note')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Manage custom fields' })).toBeTruthy();
+
+    // No undo button is shown on initial open before any edits.
+    expect(screen.queryByRole('button', { name: /^Undo / })).toBeNull();
+
+    // Checkbox starts indeterminate (Unset) and cycles Unset -> Checked -> Unchecked -> Unset on click.
+    expect(flagCheckbox.getAttribute('aria-checked')).toBe('mixed');
+    await fireEvent.click(flagCheckbox);
+    await vi.waitFor(() => expect(stored.get(flagField.id)?.value).toBe(true));
+    expect(flagCheckbox.getAttribute('aria-checked')).toBe('true');
+
+    await fireEvent.click(flagCheckbox);
+    await vi.waitFor(() => expect(stored.get(flagField.id)?.value).toBe(false));
+    expect(flagCheckbox.getAttribute('aria-checked')).toBe('false');
+    expect(saveEntryTracking).not.toHaveBeenCalled();
+
+    await fireEvent.click(flagCheckbox);
+    await vi.waitFor(() => expect(stored.get(flagField.id)?.value).toBeNull());
+    expect(flagCheckbox.getAttribute('aria-checked')).toBe('mixed');
+
+    // Auto-saves text, number, and currency fields after debounce.
+    await fireEvent.input(priceInput, { target: { value: '12.50' } });
+    await fireEvent.input(remarkInput, { target: { value: 'Great cinematography' } });
+    await fireEvent.input(scoreInput, { target: { value: '0' } });
+    await vi.waitFor(() => {
+      expect(stored.get(priceField.id)?.value).toBe('12.50');
+      expect(stored.get(remarkField.id)?.value).toBe('Great cinematography');
+      expect(stored.get(scoreField.id)?.value).toBe(0);
+    });
+    expect(saveEntryTracking).not.toHaveBeenCalled();
+
+    // Temporary Undo button reverts the field to its previous value and disappears.
+    const undoRemark = await screen.findByRole('button', { name: 'Undo Personal remark' });
+    await fireEvent.click(undoRemark);
+    await vi.waitFor(() => expect(stored.get(remarkField.id)?.value).toBeNull());
+    expect(remarkInput.value).toBe('');
+    expect(screen.queryByRole('button', { name: 'Undo Personal remark' })).toBeNull();
+
+    // Conflict (409) preserves draft, blocks silent close, and supports Reload + Save draft.
+    triggerConflictOnNextScoreSave = true;
+    await fireEvent.input(scoreInput, { target: { value: '7' } });
+    expect(await screen.findByText(/Value changed\./)).toBeTruthy();
+    expect(scoreInput.value).toBe('7');
+
+    // Close stays open while conflict is unresolved.
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(close).not.toHaveBeenCalled();
+
+    // Reload shows confirmed value and keeps draft until user explicitly clicks Save draft.
+    await fireEvent.click(screen.getByRole('button', { name: 'Reload and review draft' }));
+    expect(await screen.findByText(/Current saved value: 9/)).toBeTruthy();
+    expect(scoreInput.value).toBe('7');
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+    await vi.waitFor(() => expect(stored.get(scoreField.id)?.value).toBe(7));
+    await screen.findByText('Changes saved');
+
+    // Clicking Manage custom fields calls openCustomFields.
+    await fireEvent.click(screen.getByRole('button', { name: 'Manage custom fields' }));
+    await vi.waitFor(() => expect(openCustomFields).toHaveBeenCalledTimes(1));
+
+    // Now closing succeeds cleanly without touching Tracking.
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+    expect(saveEntryTracking).not.toHaveBeenCalled();
+
+    // Reopening the modal with saved values shows no Undo buttons.
+    cleanup();
+    render(Editor, {
+      library,
+      initial: null,
+      untracked: entry,
+      close: vi.fn(),
+      openCustomFields
+    });
+    expect(((await screen.findByLabelText('Personal score')) as HTMLInputElement).value).toBe('7');
+    expect(screen.queryByRole('button', { name: /^Undo / })).toBeNull();
   });
 });

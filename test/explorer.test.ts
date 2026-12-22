@@ -24,6 +24,7 @@ import {
   queryExplorer,
   resolveExplorerSelection,
   type ExplorerDisplayConfig,
+  type ExplorerFieldValue,
   type ExplorerFilterNode,
   type ExplorerQueryConfig,
   type ExplorerWorking
@@ -43,6 +44,7 @@ import {
   reorderSorts
 } from '../src/lib/explorer-status';
 import { trackEntry } from '../src/lib/tracking';
+import type { CustomFieldDefinition } from '../src/lib/custom-fields';
 
 function fields(id: number, title: string) {
   return {
@@ -82,6 +84,236 @@ const movie = {
   metadata: { runtime: null }
 } satisfies CatalogEntry;
 const catalog = [show, season, first, second, movie];
+
+test('custom fields distinguish missing, inapplicable, false and zero', () => {
+  const check: CustomFieldDefinition = {
+    id: 'b0000000-0000-4000-8000-000000000001',
+    label: 'Checked',
+    type: 'checkbox',
+    mediaTypes: ['episode'],
+    version: 1
+  };
+  const number: CustomFieldDefinition = {
+    id: 'b0000000-0000-4000-8000-000000000002',
+    label: 'Amount',
+    type: 'number',
+    mediaTypes: null,
+    version: 1
+  };
+  const customValues = new Map([
+    [
+      first.id,
+      new Map<string, ExplorerFieldValue>([
+        [check.id, false],
+        [number.id, 0]
+      ])
+    ],
+    [movie.id, new Map<string, ExplorerFieldValue>([[check.id, true]])]
+  ]);
+  const context = prepareExplorer({
+    catalog: [first, second, movie],
+    items: [],
+    customDefinitions: [check, number],
+    customValues
+  });
+  const fieldId = `custom.${check.id}`;
+  const field = context.fields.find((item) => item.id === fieldId)!;
+  const query = (id: string, operator: string, value: string | number | boolean | null) =>
+    queryExplorer({
+      context,
+      scopeIds: new Set([first.id, second.id, movie.id]),
+      filters: {
+        filter: {
+          kind: 'group',
+          op: 'all',
+          children: [{ kind: 'predicate', fieldId: id, operator, value }]
+        }
+      }
+    }).matches.map(({ entry }) => entry.id);
+  expect(field.category).toBe('custom');
+  expect(query(fieldId, 'eq', false)).toEqual([first.id]);
+  expect(query(`custom.${number.id}`, 'eq', 0)).toEqual([first.id]);
+  expect(query(fieldId, 'is_empty', null)).toEqual([second.id]);
+  expect(query(fieldId, 'is_not_empty', null)).toEqual([first.id]);
+  for (const missing of ['first', 'last'] as const) {
+    const ids = queryExplorer({
+      context,
+      scopeIds: new Set([first.id, second.id, movie.id]),
+      filters: { sorts: [{ fieldId, direction: 'desc', missing }] }
+    }).matches.map(({ entry }) => entry.id);
+    expect(ids).toEqual(
+      missing === 'first' ? [second.id, movie.id, first.id] : [first.id, second.id, movie.id]
+    );
+  }
+  expect(queryExplorer({ context, filters: { term: 'Checked' } }).matches).toEqual([]);
+});
+
+test('custom choices use stable identities, configured order and fail closed for stale references', () => {
+  const choice: CustomFieldDefinition = {
+    id: 'b0000000-0000-4000-8000-000000000003',
+    label: 'Choice',
+    type: 'multiple-choice',
+    mediaTypes: null,
+    version: 1,
+    options: [
+      { id: 'c0000000-0000-4000-8000-000000000001', label: 'Same' },
+      { id: 'c0000000-0000-4000-8000-000000000002', label: 'Same' },
+      { id: 'c0000000-0000-4000-8000-000000000003', label: 'Last' }
+    ]
+  };
+  const [a, b, c] = choice.options.map((option) => option.id);
+  const context = prepareExplorer({
+    catalog: [first, second, movie],
+    items: [],
+    customDefinitions: [choice],
+    customValues: new Map([
+      [first.id, new Map([[choice.id, [c!, a!]]])],
+      [second.id, new Map([[choice.id, [b!]]])],
+      [movie.id, new Map([[choice.id, [a!]]])]
+    ])
+  });
+  const fieldId = `custom.${choice.id}`;
+  const field = context.fields.find((item) => item.id === fieldId)!;
+  const scopeIds = new Set([first.id, second.id, movie.id]);
+  const sorted = queryExplorer({
+    context,
+    scopeIds,
+    filters: { sorts: [{ fieldId, direction: 'asc', missing: 'last' }] }
+  }).matches.map(({ entry }) => entry.id);
+  expect(sorted).toEqual([movie.id, first.id, second.id]);
+  const quick = (value: string) =>
+    queryExplorer({
+      context,
+      scopeIds,
+      filters: { term: `--${field.cliFlag}=${value}` }
+    }).matches.map(({ entry }) => entry.id);
+  expect(quick(a!)).toEqual([first.id, movie.id]);
+  expect(quick('Same')).toEqual([]);
+  expect(quick('deleted')).toEqual([]);
+  for (const [id, value] of [
+    [fieldId, 'deleted'],
+    ['custom.deleted', a!]
+  ]) {
+    expect(
+      queryExplorer({
+        context,
+        scopeIds,
+        filters: {
+          filter: {
+            kind: 'group',
+            op: 'none',
+            children: [{ kind: 'predicate', fieldId: id!, operator: 'eq', value: value! }]
+          }
+        }
+      }).matches
+    ).toEqual([]);
+  }
+});
+
+test('custom currency filters and sorts preserve exact decimal order', () => {
+  const field: CustomFieldDefinition = {
+    id: 'b0000000-0000-4000-8000-000000000004',
+    label: 'Price',
+    type: 'currency',
+    currency: 'USD',
+    mediaTypes: null,
+    version: 1
+  };
+  const context = prepareExplorer({
+    catalog: [first, second, movie],
+    items: [],
+    customDefinitions: [field],
+    customValues: new Map([
+      [first.id, new Map([[field.id, '9007199254740993.01']])],
+      [second.id, new Map([[field.id, '9007199254740992.99']])],
+      [movie.id, new Map([[field.id, '-1.00']])]
+    ])
+  });
+  const fieldId = `custom.${field.id}`;
+  const scopeIds = new Set([first.id, second.id, movie.id]);
+  expect(
+    queryExplorer({
+      context,
+      scopeIds,
+      filters: {
+        sorts: [{ fieldId, direction: 'asc', missing: 'last' }]
+      }
+    }).matches.map(({ entry }) => entry.id)
+  ).toEqual([movie.id, second.id, first.id]);
+  expect(
+    queryExplorer({
+      context,
+      scopeIds,
+      filters: {
+        filter: {
+          kind: 'group',
+          op: 'all',
+          children: [{ kind: 'predicate', fieldId, operator: 'gt', value: '9007199254740993.00' }]
+        }
+      }
+    }).matches.map(({ entry }) => entry.id)
+  ).toEqual([first.id]);
+});
+
+test('custom fields get human-readable kebab-case cliFlags with collision handling and UUID aliases', () => {
+  const defs: CustomFieldDefinition[] = [
+    {
+      id: 'b0000000-0000-4000-8000-000000000011',
+      label: 'Personal Score',
+      type: 'number',
+      mediaTypes: null,
+      version: 0
+    },
+    {
+      id: 'b0000000-0000-4000-8000-000000000012',
+      label: 'Title',
+      type: 'short-text',
+      mediaTypes: null,
+      version: 0
+    },
+    {
+      id: 'b0000000-0000-4000-8000-000000000013',
+      label: 'Dup Label',
+      type: 'short-text',
+      mediaTypes: null,
+      version: 0
+    },
+    {
+      id: 'b0000000-0000-4000-8000-000000000014',
+      label: 'Dup Label',
+      type: 'short-text',
+      mediaTypes: null,
+      version: 0
+    },
+    {
+      id: 'b0000000-0000-4000-8000-000000000015',
+      label: '★★★',
+      type: 'short-text',
+      mediaTypes: null,
+      version: 0
+    }
+  ];
+  const context = prepareExplorer({
+    catalog: [movie],
+    items: [],
+    customDefinitions: defs
+  });
+  const byId = new Map(context.fields.map((field) => [field.id, field]));
+  expect(byId.get(`custom.${defs[0].id}`)).toMatchObject({
+    cliFlag: 'personal-score',
+    cliAliases: [`custom-${defs[0].id}`]
+  });
+  expect(byId.get(`custom.${defs[1].id}`)).toMatchObject({
+    cliFlag: 'custom-title',
+    cliAliases: [`custom-${defs[1].id}`]
+  });
+  expect(byId.get(`custom.${defs[2].id}`)?.cliFlag).toBe('dup-label-0013');
+  expect(byId.get(`custom.${defs[3].id}`)?.cliFlag).toBe('dup-label-0014');
+  expect(byId.get(`custom.${defs[4].id}`)?.cliFlag).toBe('custom-b0000000');
+  for (const field of context.fields) {
+    expect(field.cliFlag).toMatch(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+  }
+});
 
 test('prepared context reuses groups and rollups while respecting query scope', () => {
   const firstItem = trackEntry(first, 1);
@@ -666,7 +898,7 @@ test('unavailable snapshot fields and sorts remain visible and fail closed', () 
   config.filter = {
     kind: 'group',
     op: 'none',
-    children: [{ kind: 'predicate', fieldId: 'private.removed', operator: 'eq', value: 'yes' }]
+    children: [{ kind: 'predicate', fieldId: 'custom.removed', operator: 'eq', value: 'yes' }]
   };
   const id = crypto.randomUUID();
   const snapshot = filterPresetStateSchema.parse({
@@ -680,7 +912,7 @@ test('unavailable snapshot fields and sorts remain visible and fail closed', () 
     []
   );
   snapshot.filter = { kind: 'group', op: 'all', children: [] };
-  snapshot.sorts = [{ fieldId: 'private.removed', direction: 'asc', missing: 'last' }];
+  snapshot.sorts = [{ fieldId: 'custom.removed', direction: 'asc', missing: 'last' }];
   expect(explorerFilterPresetConfigSchema.parse(snapshot).sorts).toEqual(snapshot.sorts);
   expect(queryExplorer({ context, filters: explorerConfigToFilters(snapshot) }).matches).toEqual(
     []
@@ -1498,15 +1730,15 @@ test('queryExplorer evaluates CLI quick filters alongside title search without w
     )
   ).toEqual([yj.id]);
 
-  // Invalid or incomplete tokens are ignored during live preview
+  // Invalid tokens cannot silently broaden results.
   expect(
     queryExplorer({ context, filters: { term: '--unknown=foo --year>' } }).matches.map(
       (m) => m.entry.id
     )
-  ).toEqual([yj.id, dune.id, matrix.id]);
+  ).toEqual([]);
   expect(
     queryExplorer({ context, filters: { term: 'Dune --stat' } }).matches.map((m) => m.entry.id)
-  ).toEqual([dune.id]);
+  ).toEqual([]);
 
   // Parent scopeIds is strictly preserved and never widened by CLI flags
   expect(
