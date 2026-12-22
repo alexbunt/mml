@@ -567,7 +567,7 @@
         </Button>
       </div>
     {:else}<p>Set a movie’s status to Queued to plan what to watch next.</p>{/each}
-  {:else if tab === 'Library' && !library.items.length && !library.catalog.length}
+  {:else if tab === 'Library' && !library.items.length}
     <section class="empty">
       <h2>Start your library</h2>
       <p>

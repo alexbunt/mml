@@ -32,6 +32,7 @@ test('manages custom fields and retains entry values without tracking', async ({
   const untracked = `${prefix} untracked`;
   await seedMovies(page, [
     { title: tracked, notes: 'Built-in note' },
+    { title: `${prefix} keeper` },
     { title: untracked, track: false }
   ]);
 
