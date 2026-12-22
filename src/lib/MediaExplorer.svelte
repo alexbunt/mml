@@ -20,6 +20,7 @@
   import { Button } from './components/ui/button/index.js';
   import * as Card from './components/ui/card/index.js';
   import { Checkbox } from './components/ui/checkbox/index.js';
+  import { Input } from './components/ui/input/index.js';
   import { Label } from './components/ui/label/index.js';
   import { NativeSelect } from './components/ui/native-select/index.js';
   import { Separator } from './components/ui/separator/index.js';
@@ -630,7 +631,8 @@
           (rank.get(b.expanded ? b.items[0].entry.id : b.root.id) ?? Infinity)
       );
     }
-    return rows;
+    const limit = controller.working.query.limit;
+    return limit == null ? rows : rows.slice(0, limit);
   });
   const visibleCount = $derived(resultRows.length);
   const countText = $derived(
@@ -1342,6 +1344,26 @@
         fields={context.fields}
         {isEnabled}
         onchange={updateFilter}
+      />
+    </div>
+    <Separator />
+    <div class="filter-section">
+      <Label for="{id}-limit" class="section-label">Result limit</Label>
+      <Input
+        id="{id}-limit"
+        type="number"
+        min={1}
+        step={1}
+        placeholder="No limit"
+        class="w-32"
+        value={controller.working.query.limit ?? ''}
+        oninput={(event) => {
+          const input = event.currentTarget;
+          if (input.validity.badInput) return;
+          if (input.value === '') controller.updateQuery({ limit: undefined });
+          else if (Number.isSafeInteger(input.valueAsNumber) && input.valueAsNumber > 0)
+            controller.updateQuery({ limit: input.valueAsNumber });
+        }}
       />
     </div>
     <Separator />

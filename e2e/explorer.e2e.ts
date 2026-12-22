@@ -75,6 +75,38 @@ async function applyPreset(scope: Page | Locator, title: string) {
   await scope.getByLabel('Filter preset').selectOption({ label: title });
 }
 
+test('limits ordered results, reorders sorts, and persists the limit', async ({ page }) => {
+  await signUp(page, uniqueUser('explorer-limit'));
+  const movies = Array.from({ length: 12 }, (_, index) => ({
+    title: `Limit ${String(index + 1).padStart(2, '0')}`,
+    year: 2012 - index,
+    rating: 7 - index / 2
+  }));
+  await seedMovies(page, movies);
+
+  const library = page.getByRole('region', { name: 'Library', exact: true });
+  await ensureFiltersOpen(library);
+  await library.getByLabel('Sort field').first().selectOption('title');
+  await library.getByLabel('Direction').first().selectOption('asc');
+  await library.getByRole('button', { name: 'Add sort' }).click();
+  await library.getByLabel('Sort field').nth(1).selectOption('rating');
+  await library.getByLabel('Direction').nth(1).selectOption('asc');
+  await library.getByLabel('Result limit').fill('10');
+  await expect.poll(() => titles(page)).toEqual(movies.slice(0, 10).map((movie) => movie.title));
+
+  await library.getByRole('button', { name: 'Move sort 2 up' }).click();
+  const reversed = movies.map((movie) => movie.title).reverse();
+  await expect.poll(() => titles(page)).toEqual(reversed.slice(0, 10));
+
+  await page.reload();
+  await ensureFiltersOpen(library);
+  await expect(library.getByLabel('Result limit')).toHaveValue('10');
+  await expect.poll(() => titles(page)).toEqual(reversed.slice(0, 10));
+
+  await library.getByLabel('Result limit').fill('');
+  await expect.poll(() => titles(page)).toEqual(reversed);
+});
+
 test('copies generic filters and ordered sorts into independent preset views', async ({ page }) => {
   await signUp(page, uniqueUser('explorer-query'));
   const headers = { 'X-MML-User': (await getSessionUserId(page))! };

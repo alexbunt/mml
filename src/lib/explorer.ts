@@ -577,7 +577,8 @@ export const explorerQueryConfigSchema = z.strictObject({
   selectedIds: z.array(uuid).nullable(),
   search: z.string().max(200),
   filter: boundedFilterSchema,
-  sorts: z.array(sortRuleSchema).max(20)
+  sorts: z.array(sortRuleSchema).max(20),
+  limit: z.number().int().positive().safe().nullable().optional()
 });
 export type ExplorerQueryConfig = z.infer<typeof explorerQueryConfigSchema>;
 
@@ -951,8 +952,8 @@ function deepEqual(a: unknown, b: unknown): boolean {
   }
   const aRecord = a as Record<string, unknown>;
   const bRecord = b as Record<string, unknown>;
-  const aKeys = Object.keys(aRecord);
-  const bKeys = Object.keys(bRecord);
+  const aKeys = Object.keys(aRecord).filter((key) => aRecord[key] !== undefined);
+  const bKeys = Object.keys(bRecord).filter((key) => bRecord[key] !== undefined);
   if (aKeys.length !== bKeys.length) return false;
   return aKeys.every((key) => Object.hasOwn(bRecord, key) && deepEqual(aRecord[key], bRecord[key]));
 }
@@ -971,7 +972,8 @@ export function explorerConfigToFilters(
     term: query.search,
     selectedIds: query.selectedIds,
     filter: query.filter,
-    sorts: query.sorts
+    sorts: query.sorts,
+    limit: query.limit
   };
 }
 
@@ -985,6 +987,7 @@ export type ExplorerFilters = {
   sort?: string;
   filter?: ExplorerFilterGroup;
   sorts?: readonly ExplorerSortRule[];
+  limit?: number | null;
 };
 
 export function resolveExplorerSelection(
@@ -1208,6 +1211,7 @@ export function queryExplorer(
     boundedFilterSchema.safeParse(filter).success &&
     validNode(filter) &&
     quickPredicates.every(validNode) &&
+    (filters.limit == null || (Number.isSafeInteger(filters.limit) && filters.limit > 0)) &&
     sorts.length <= 20 &&
     sorts.every(
       (sort) => sortRuleSchema.safeParse(sort).success && fieldMap.get(sort.fieldId)?.sortable
@@ -1274,7 +1278,6 @@ export function queryExplorer(
       const read = field.getSortValue ?? field.getValue;
       return { ...sort, read, isApplicable: field.isApplicable, compare: field.compareSortValues };
     });
-    const byRecent = sorts.some((sort) => sort.fieldId === 'recent');
     matches.sort((a, b) => {
       for (const sort of rules) {
         const leftContext = fieldContext(a);
@@ -1294,9 +1297,10 @@ export function queryExplorer(
         const result = sort.compare ? sort.compare(left, right) : compareValues(left, right);
         if (result) return sort.direction === 'asc' ? result : -result;
       }
-      return byRecent ? 0 : a.entry.id < b.entry.id ? -1 : a.entry.id > b.entry.id ? 1 : 0;
+      return a.entry.id < b.entry.id ? -1 : a.entry.id > b.entry.id ? 1 : 0;
     });
   }
+  if (valid && filters.limit != null) matches.splice(filters.limit);
   const unchanged =
     valid &&
     (fields === context.fields || fields === explorerFields) &&
@@ -1306,7 +1310,8 @@ export function queryExplorer(
     quickPredicates.length === 0 &&
     filter.op === 'all' &&
     filter.children.length === 0 &&
-    sorts.length === 0;
+    sorts.length === 0 &&
+    filters.limit == null;
   const rows = unchanged
     ? active
     : matches.flatMap(({ entry, tracking }) => (tracking ? [tracked.get(entry.id)!] : []));
