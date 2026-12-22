@@ -383,9 +383,9 @@
                   <span class="flex min-w-0 items-baseline gap-2 truncate">
                     <span
                       class={[
-                        'shrink-0',
-                        item.kind === 'field' && 'font-mono text-[13px] text-[#b4befe]',
-                        item.kind === 'operator' && 'font-mono text-[13px] text-[#f9e2af]',
+                        'truncate',
+                        item.kind === 'field' && 'max-w-[60%] font-mono text-[13px] text-[#b4befe]',
+                        item.kind === 'operator' && 'shrink-0 font-mono text-[13px] text-[#f9e2af]',
                         item.kind === 'value' && 'text-[13px] font-medium text-[#a6e3a1]'
                       ]}
                     >

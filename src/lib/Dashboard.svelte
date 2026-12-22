@@ -18,6 +18,7 @@
     Check,
     Settings,
     Shield,
+    SlidersHorizontal,
     Ellipsis
   } from '@lucide/svelte';
   import { authClient, loginProvider, type Session } from './auth-client';
@@ -33,6 +34,7 @@
   import Administrators from './Administrators.svelte';
   import AdminPanel from './AdminPanel.svelte';
   import Editor from './Editor.svelte';
+  import CustomFieldSettings from './CustomFieldSettings.svelte';
   import MediaExplorer from './MediaExplorer.svelte';
   import ExplorerPresets, { type PresetDialogMode } from './ExplorerPresets.svelte';
   import { prepareExplorer, type ExplorerPresetKind } from './explorer';
@@ -71,6 +73,7 @@
     { format: 'movie' | 'series' | 'season' | 'episode' }
   > | null>(null);
   let accountOpen = $state(false);
+  let customSettingsOpen = $state(false);
   let closeAccount = $state<HTMLButtonElement | null>(null);
   let userMenuOpen = $state(false);
   let explorerMenu = $state.raw<{ id: string; trigger: HTMLElement }>();
@@ -110,7 +113,9 @@
       catalog: library.catalog,
       items: library.items,
       records: library.records,
-      ownedEditionIds: library.ownedEditionIds
+      ownedEditionIds: library.ownedEditionIds,
+      customDefinitions: library.customDefinitions,
+      customValues: library.customValues
     })
   );
   const libraryExplorer = $derived.by(() => {
@@ -126,7 +131,9 @@
         (item) => visible(item.entry.id) && permitted.has(item.entry.id)
       ),
       aliases,
-      ownedEditionIds: library.ownedEditionIds
+      ownedEditionIds: library.ownedEditionIds,
+      customDefinitions: library.customDefinitions,
+      customValues: library.customValues
     });
   });
   const rollups = $derived(explorer.rollups);
@@ -428,6 +435,9 @@
           <DropdownMenu.Item onSelect={openAccount}>
             <Settings size={15} />Account settings
           </DropdownMenu.Item>
+          <DropdownMenu.Item onSelect={() => (customSettingsOpen = true)}>
+            <SlidersHorizontal size={15} />Custom fields
+          </DropdownMenu.Item>
           {#if user.admin === true}
             <DropdownMenu.Item
               class={tab === 'Admin' ? 'bg-primary/10 text-primary' : ''}
@@ -557,7 +567,7 @@
         </Button>
       </div>
     {:else}<p>Set a movie’s status to Queued to plan what to watch next.</p>{/each}
-  {:else if tab === 'Library' && !library.items.length}
+  {:else if tab === 'Library' && !library.items.length && !library.catalog.length}
     <section class="empty">
       <h2>Start your library</h2>
       <p>
@@ -818,7 +828,12 @@
     initial={editing ?? null}
     untracked={editingUntracked}
     close={closeEditor}
+    openCustomFields={() => (customSettingsOpen = true)}
+    customFieldsOpen={customSettingsOpen}
   />{/if}
+{#if customSettingsOpen}
+  <CustomFieldSettings {library} close={() => (customSettingsOpen = false)} />
+{/if}
 <Dialog.Root
   bind:open={accountOpen}
   onOpenChange={(next) => {

@@ -443,7 +443,7 @@ describe('Dashboard.svelte', () => {
   it('opens catalog-only TV seasons from search without creating library membership', async () => {
     const { series, season, first, second } = await tvFixture();
     renderDashboard([], undefined, () => [series, season, first, second]);
-    await screen.findByRole('heading', { name: 'Start your library' });
+    await screen.findByRole('region', { name: 'Library' });
     await fireEvent.click(screen.getByRole('button', { name: 'Add' }));
     await fireEvent.input(screen.getByLabelText('Search movies and TV'), {
       target: { value: series.title }
@@ -455,7 +455,7 @@ describe('Dashboard.svelte', () => {
     expect(await screen.findByText('E1: Pilot')).toBeTruthy();
     expect(screen.getByText('E2: Next episode')).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-    expect(screen.getByRole('heading', { name: 'Start your library' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: `Open ${series.title}` })).toBeNull();
     expect(
       fetchSpy.mock.calls.some(([, init]) => init?.method === 'PUT' || init?.method === 'POST')
     ).toBe(false);

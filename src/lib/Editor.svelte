@@ -39,6 +39,7 @@
   import type { Library } from './library.svelte';
   import SeasonBrowser from './SeasonBrowser.svelte';
   import PrivateNotes from './PrivateNotes.svelte';
+  import CustomFieldEditor, { type CustomFieldsState } from './CustomFieldEditor.svelte';
   import TagInput from './TagInput.svelte';
   import { collectTags } from './tag-colors';
   import {
@@ -180,7 +181,9 @@
     library,
     initial,
     untracked = null,
-    close
+    close,
+    openCustomFields,
+    customFieldsOpen = false
   }: {
     library: Pick<
       Library,
@@ -207,10 +210,16 @@
       | 'readNotes'
       | 'saveNotes'
       | 'retryNotes'
-    > & { recordFor?: Library['recordFor'] };
+    > & {
+      recordFor?: Library['recordFor'];
+      customDefinitions?: Library['customDefinitions'];
+      customValueRecords?: Library['customValueRecords'];
+    };
     initial: LibraryEntry | null;
     untracked?: EditableEntry | null;
     close: () => void;
+    openCustomFields?: () => void;
+    customFieldsOpen?: boolean;
   } = $props();
 
   let dialogOpen = $state(false);
@@ -226,6 +235,20 @@
   const expandedSeasons = new SvelteSet<string>();
   let entry = $state<MediaEntry>();
   let notesEntry = $state<EditableEntry>();
+  let customEntry = $state<EditableEntry>();
+  let customFieldEditor = $state<CustomFieldEditor>();
+  let customState = $state<CustomFieldsState>({
+    saving: false,
+    status: '',
+    hasBlockingError: false
+  });
+  let wasCustomFieldsOpen = false;
+  $effect(() => {
+    if (wasCustomFieldsOpen && !customFieldsOpen) {
+      void customFieldEditor?.reload();
+    }
+    wasCustomFieldsOpen = customFieldsOpen;
+  });
   let previewSeasonCount = $state<number | null>(null);
   const uid = $props.id();
   const tagsInputId = `${uid}-tags`;
@@ -259,6 +282,9 @@
     return `${stars} ${stars === 1 ? 'star' : 'stars'}`;
   }
   let saveStatus = $state('');
+  let footerStatus = $derived(
+    saveStatus === 'Saving…' || customState.saving ? 'Saving…' : saveStatus || customState.status
+  );
   let saveError = $state('');
   let validationDraft = $state('');
   let conflictDraft = $state('');
@@ -413,7 +439,7 @@
       !canonicalSeries
     )
       return;
-    if (!(await flushChanges())) return;
+    if (!(await flushAll())) return;
     pending = 'open';
     try {
       const existing = await library.readEntryItem(part.id);
@@ -439,7 +465,7 @@
   }
 
   async function backToSeries() {
-    if (!stashedSeries || !(await flushChanges())) return;
+    if (!stashedSeries || !(await flushAll())) return;
     const saved = stashedSeries;
     stashedSeries = null;
     const confirmed = library.itemFor(saved.canonicalSeries.id);
@@ -795,8 +821,35 @@
     void loadCatalogEntry(target, current);
   }
 
+  function hasPendingTracking(): boolean {
+    if (saving) return true;
+    const tracking = draftTracking();
+    return Boolean(
+      tracking && sourceItem && JSON.stringify(tracking) !== JSON.stringify(sourceItem.tracking)
+    );
+  }
+
+  function flushAll(): Promise<boolean> {
+    if (!customFieldEditor?.needsFlush()) return flushChanges();
+    return Promise.all([flushChanges(), customFieldEditor.flush()]).then(
+      ([trackingOk, customOk]) => trackingOk && customOk
+    );
+  }
+
+  function manageCustomFields() {
+    if (!openCustomFields) return;
+    if (!hasPendingTracking() && !customFieldEditor?.needsFlush()) {
+      openCustomFields();
+      return;
+    }
+    void flushAll().then((ok) => {
+      if (ok) openCustomFields();
+    });
+  }
+
   async function requestClose() {
-    if (!busy && (await flushChanges())) close();
+    if (busy || customState.saving) return;
+    if (await flushAll()) close();
   }
 
   function discardAndClose() {
@@ -834,7 +887,7 @@
   }
 
   async function remove() {
-    if (!(await flushChanges()) || !item || !sourceItem) return;
+    if (!(await flushAll()) || !item || !sourceItem) return;
     pending = 'remove';
     try {
       const canonical = { ...item.entry, id: library.canonicalIdOf(item.entry.id) };
@@ -930,7 +983,7 @@
 <Dialog.Root
   open={dialogOpen}
   onOpenChange={(next) => {
-    if (!next) void requestClose();
+    if (!next && !customFieldsOpen) void requestClose();
   }}
 >
   <Dialog.Content
@@ -938,11 +991,11 @@
     class="max-h-[92dvh] gap-0 overflow-y-auto rounded-[18px] border border-border p-4.5 sm:max-w-[560px] sm:p-6"
     onEscapeKeydown={(e) => {
       e.preventDefault();
-      void requestClose();
+      if (!customFieldsOpen) void requestClose();
     }}
     onInteractOutside={(e) => {
       e.preventDefault();
-      void requestClose();
+      if (!customFieldsOpen) void requestClose();
     }}
     onOpenAutoFocus={(e) => {
       const target = searchInputEl ?? statusSelectEl;
@@ -959,7 +1012,7 @@
         {item ? formatMeta[item.entry.format].heading : 'Add media'}
       </Dialog.Title>
       <div class="flex items-center gap-2">
-        {#if item && !confirmDelete && !notesEntry}
+        {#if item && !confirmDelete && !notesEntry && !customEntry}
           <Toggle
             size="sm"
             class={[
@@ -993,7 +1046,29 @@
       </div>
     </div>
 
-    {#if notesEntry}
+    {#if customEntry}
+      <Button
+        type="button"
+        variant="link"
+        class="mb-2 justify-self-start px-0"
+        disabled={busy || customState.saving}
+        onclick={async () => {
+          if (!customFieldEditor || (await customFieldEditor.flush())) customEntry = undefined;
+        }}
+      >
+        Back
+      </Button>
+      <CustomFieldEditor
+        bind:this={customFieldEditor}
+        entryId={customEntry.id}
+        format={customEntry.format}
+        {library}
+        standalone={true}
+        onchange={() => library.refresh(false)}
+        onstate={(state) => (customState = state)}
+        onmanage={openCustomFields ? () => void manageCustomFields() : undefined}
+      />
+    {:else if notesEntry}
       <PrivateNotes
         {library}
         entry={notesEntry}
@@ -1082,6 +1157,15 @@
                   onclick={() => (notesEntry = candidate)}
                 >
                   Edit notes
+                </Button>
+                <Button
+                  variant="link"
+                  size="sm"
+                  class="h-auto px-0 py-0.5"
+                  disabled={busy}
+                  onclick={() => (customEntry = candidate)}
+                >
+                  Edit custom fields
                 </Button>
                 {#if candidate.format === 'series'}
                   <Button
@@ -1326,8 +1410,19 @@
               value={seriesTab}
               activationMode="manual"
               onValueChange={(value) => {
+                if (value !== 'details' && value !== 'seasons') return;
+                if (
+                  seriesTab === 'details' &&
+                  value === 'seasons' &&
+                  customFieldEditor?.needsFlush()
+                ) {
+                  void customFieldEditor.flush().then((ok) => {
+                    if (ok) seriesTab = value;
+                  });
+                  return;
+                }
                 if (value === 'details') syncAutoTrackedSeries();
-                if (value === 'details' || value === 'seasons') seriesTab = value;
+                seriesTab = value;
               }}
               class="justify-self-start"
             >
@@ -1615,6 +1710,16 @@
                 />
               </Label>
             {/if}
+            <CustomFieldEditor
+              bind:this={customFieldEditor}
+              entryId={library.canonicalIdOf(item.entry.id)}
+              format={item.entry.format}
+              {library}
+              disabled={busy}
+              onchange={() => library.refresh(false)}
+              onstate={(state) => (customState = state)}
+              onmanage={openCustomFields ? () => void manageCustomFields() : undefined}
+            />
             <div
               class="sticky -bottom-4.5 -mb-3 flex items-center justify-between gap-3 border-t border-border bg-popover py-3 sm:-bottom-6"
             >
@@ -1639,8 +1744,8 @@
               {:else}
                 <span></span>
               {/if}
-              {#if saveStatus}<span role="status" class="text-sm text-muted-foreground">
-                  {saveStatus}
+              {#if footerStatus}<span role="status" class="text-sm text-muted-foreground">
+                  {footerStatus}
                 </span>{/if}
             </div>
           {/if}
@@ -1679,6 +1784,18 @@
           </Button>
         </div>
       {/if}
+    {/if}
+
+    {#if !saveError && customState.hasBlockingError}
+      <div class="mt-3 flex flex-wrap items-center gap-2">
+        <Button
+          variant="destructive"
+          disabled={busy || customState.saving}
+          onclick={discardAndClose}
+        >
+          Discard changes and close
+        </Button>
+      </div>
     {/if}
 
     {#if saveError}
