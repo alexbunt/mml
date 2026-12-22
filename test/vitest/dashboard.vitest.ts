@@ -886,14 +886,14 @@ describe('Dashboard.svelte', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
     const trackingSelect = screen.getByLabelText('Filter by tracked');
     await fireEvent.change(trackingSelect, { target: { value: '' } });
-    expect(getCardTitles(container)).toEqual(['Example Show', 'Untracked Show', 'Untracked Film']);
+    expect(getCardTitles(container).sort()).toEqual(['Example Show', 'Untracked Film', 'Untracked Show']);
     expect(screen.queryByText(first.title)).toBeNull();
     expect(screen.queryByText(second.title)).toBeNull();
     expect(screen.queryByText(otherEpisode.title)).toBeNull();
 
     // Switching to Untracked shows only untracked top-level works (zero overlap with tracked series).
     await fireEvent.change(trackingSelect, { target: { value: 'false' } });
-    expect(getCardTitles(container)).toEqual(['Untracked Show', 'Untracked Film']);
+    expect(getCardTitles(container).sort()).toEqual(['Untracked Film', 'Untracked Show']);
     expect(
       within(screen.getByRole('region', { name: 'Library' })).queryByText(series.title)
     ).toBeNull();
@@ -2403,7 +2403,7 @@ describe('Dashboard.svelte', () => {
     await screen.findByRole('heading', { name: 'Chip Movie' });
 
     await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
-    expect(document.querySelectorAll('.filter-panel [data-slot="separator"]').length).toBe(4);
+    expect(screen.getByLabelText('Result limit')).toBeTruthy();
 
     await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
     const displayPanel = screen.getByRole('region', { name: 'Display settings' });

@@ -27,6 +27,7 @@ import {
   type ExplorerFieldValue,
   type ExplorerFilterNode,
   type ExplorerQueryConfig,
+  type ExplorerSortRule,
   type ExplorerWorking
 } from '../src/lib/explorer';
 import {
@@ -84,6 +85,56 @@ const movie = {
   metadata: { runtime: null }
 } satisfies CatalogEntry;
 const catalog = [show, season, first, second, movie];
+
+test('orders underlying values, breaks ties by identity and limits sorted matches', () => {
+  const episode2 = { ...first, title: 'Episode 2' };
+  const episode10 = { ...second, title: 'Episode 10' };
+  const duplicate = { ...movie, title: 'Episode 2' };
+  const items = [trackEntry(episode10, 1), trackEntry(duplicate, 2), trackEntry(episode2, 3)];
+  items[0].tracking.priority = 'high';
+  items[1].tracking.priority = 'urgent';
+  items[2].tracking.priority = 'urgent';
+  items[0].tracking.rating = 8;
+  items[1].tracking.rating = null;
+  items[2].tracking.rating = 9;
+  const context = prepareExplorer({ catalog: [episode10, duplicate, episode2], items });
+  const rule = (
+    fieldId: string,
+    direction: 'asc' | 'desc' = 'asc',
+    missing: 'first' | 'last' = 'last'
+  ) => ({ fieldId, direction, missing });
+  const ids = (sorts: ExplorerSortRule[], limit?: number | null) =>
+    queryExplorer({ context, filters: { sorts, limit } }).matches.map(({ entry }) => entry.id);
+
+  expect(ids([rule('title')])).toEqual([episode2.id, duplicate.id, episode10.id]);
+  expect(ids([rule('priority'), rule('title')], 2)).toEqual([episode2.id, duplicate.id]);
+  expect(ids([rule('priority'), rule('title')], null)).toEqual([
+    episode2.id,
+    duplicate.id,
+    episode10.id
+  ]);
+  expect(ids([rule('rating', 'desc', 'first')])).toEqual([duplicate.id, episode2.id, episode10.id]);
+  expect(ids([rule('rating', 'desc', 'last')])).toEqual([episode2.id, episode10.id, duplicate.id]);
+  for (const item of items) item.tracking.updatedAt = items[0].tracking.updatedAt;
+  const tied = prepareExplorer({ catalog: [episode10, duplicate, episode2], items });
+  expect(
+    queryExplorer({ context: tied, filters: { sorts: [rule('recent', 'desc')] } }).matches.map(
+      ({ entry }) => entry.id
+    )
+  ).toEqual([episode2.id, episode10.id, duplicate.id]);
+  expect(
+    explorerQueryConfigSchema.safeParse({ ...defaultExplorerQueryConfig(), limit: 0 }).success
+  ).toBe(false);
+  const base = defaultExplorerQueryConfig();
+  expect(explorerConfigsEqual(base, { ...base, limit: undefined })).toBe(true);
+  expect(explorerConfigsEqual(base, { ...base, limit: 2 })).toBe(false);
+  expect(explorerFilterPresetConfigSchema.parse({ ...base, limit: 2 }).limit).toBe(2);
+  expect(filterPresetSettings({ ...base, limit: 2 }, context)).toContainEqual({
+    key: 'limit',
+    label: 'Result limit',
+    value: '2'
+  });
+});
 
 test('custom fields distinguish missing, inapplicable, false and zero', () => {
   const check: CustomFieldDefinition = {

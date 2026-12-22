@@ -58,7 +58,10 @@ export function filterPresetSettings(
               `${context.fields.find((field) => field.id === sort.fieldId)?.label ?? sort.fieldId} ${sort.direction} (missing ${sort.missing})`
           )
           .join(', ') || 'None'
-    }
+    },
+    ...(config.limit == null
+      ? []
+      : [{ key: 'limit' as const, label: 'Result limit', value: String(config.limit) }])
   ];
 }
 
