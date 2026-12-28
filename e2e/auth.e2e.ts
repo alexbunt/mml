@@ -133,7 +133,9 @@ test.describe('Auth & session lifecycle', () => {
         freshPage.locator('section.cards button.card', { hasText: title })
       ).toBeVisible();
       await freshPage.locator('section.cards button.card', { hasText: title }).click();
-      await expect(freshPage.getByLabel('Review')).toHaveValue('Alice private review');
+      await expect(freshPage.getByLabel('Review', { exact: true })).toHaveValue(
+        'Alice private review'
+      );
     } finally {
       await freshContext.close();
     }

@@ -165,7 +165,7 @@ export async function addManualMovie(page: Page, input: ManualMovieInput, track 
   if (rating !== undefined) await setRating(editor, rating);
   if (favourite) await editor.getByRole('button', { name: 'Favourite' }).click();
   if (tags?.length) await editor.getByLabel('Tags').fill(tags.join(', '));
-  if (review !== undefined) await editor.getByLabel('Review').fill(review);
+  if (review !== undefined) await editor.getByLabel('Review', { exact: true }).fill(review);
 
   await closeEditor(editor);
 }
