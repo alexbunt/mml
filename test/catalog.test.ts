@@ -4,7 +4,6 @@ import {
   catalogEntrySchema,
   combineCatalogResults,
   extendEntry,
-  fromMovieEntry,
   isPart,
   partId,
   reconcileCatalogIdentity,
@@ -12,6 +11,7 @@ import {
   validateParents,
   type CatalogEntry
 } from '../src/lib/catalog';
+import { fromMovieEntry } from '../src/lib/movie';
 import { attachVerifiedReference } from '../src/lib/server/catalog';
 
 const legacy = {

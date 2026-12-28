@@ -2,11 +2,11 @@ import { error } from '@sveltejs/kit';
 import { z } from 'zod';
 import {
   catalogCandidateSchema,
+  posterPattern,
   type CatalogCandidate,
   type ProviderReference,
   type SeriesStatus
 } from '../catalog';
-import { posterPattern } from '../movie';
 import { upstreamLimiter, type RequestLane } from './upstream-limiter';
 
 const isoDate = z.iso.date();
@@ -83,6 +83,14 @@ export const tvSearch = z
     references: [{ provider: 'tmdb', mediaType: 'tv', externalId: String(item.id) }],
     poster: parsePoster(item.poster_path)
   }));
+
+export function candidateResultsSchema<T extends CatalogCandidate>(schema: z.ZodType<T>) {
+  return z.object({
+    results: z
+      .array(schema)
+      .transform((items) => items.filter((item) => catalogCandidateSchema.safeParse(item).success))
+  });
+}
 
 export const multiSearch = z.object({
   results: z
@@ -235,6 +243,42 @@ export const tvSeriesDetail = z
       seasons
     };
   });
+
+export function tmdbMovieSchemaFor(tmdbMovieId: number) {
+  return film.refine((value) =>
+    value.references.some(
+      (ref) =>
+        ref.provider === 'tmdb' &&
+        ref.mediaType === 'movie' &&
+        ref.externalId === String(tmdbMovieId)
+    )
+  );
+}
+
+export function tmdbSeriesSchemaFor(tmdbSeriesId: number) {
+  return tvSeriesDetail.refine((value) =>
+    value.series.references.some(
+      (ref) =>
+        ref.provider === 'tmdb' && ref.mediaType === 'tv' && ref.externalId === String(tmdbSeriesId)
+    )
+  );
+}
+
+export function tmdbSeasonSchemaFor(
+  season: { references: readonly ProviderReference[] },
+  seasonNumber: number
+) {
+  return tvSeasonDetail.refine(
+    (result) =>
+      result.seasonNumber === seasonNumber &&
+      season.references.some(
+        (ref) =>
+          ref.provider === 'tmdb' &&
+          ref.mediaType === 'tv-season' &&
+          ref.externalId === String(result.seasonId)
+      )
+  );
+}
 
 export type TmdbFetchResult<T> =
   | { ok: true; data: T }

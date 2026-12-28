@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '../../src/lib/auth-client';
 import { partId, type CatalogEntry } from '../../src/lib/catalog';
 import { trackEntry, type LibraryEntry, type Tracking } from '../../src/lib/tracking';
+import { makeLibraryEntry } from './fixtures';
 
 const signOutMock = vi.fn<() => Promise<{ error?: { message?: string } | null }>>();
 
@@ -24,29 +25,6 @@ import {
   type ExplorerInstance
 } from '../../src/lib/explorer';
 import Page from '../../src/routes/+page.svelte';
-
-function makeLibraryEntry(
-  entryOverrides: Partial<Extract<CatalogEntry, { format: 'movie' }>> = {},
-  trackingOverrides: Partial<Tracking> = {}
-): LibraryEntry {
-  const entry: CatalogEntry = {
-    id: crypto.randomUUID(),
-    format: 'movie',
-    title: 'Untitled',
-    year: 2020,
-    poster: null,
-    overview: '',
-    metadata: { runtime: 100 },
-    classifications: [],
-    references: [],
-    ...entryOverrides
-  };
-  const base = trackEntry(entry, 1024);
-  return {
-    entry,
-    tracking: { ...base.tracking, version: 1, ...trackingOverrides }
-  };
-}
 
 function makeSession(userId: string, overrides: Partial<Session> = {}): Session {
   return {
@@ -162,10 +140,6 @@ describe('Dashboard.svelte', () => {
       }
       if (path === '/api/tracking') return loadTracking();
       if (path === '/api/catalog') return Response.json(catalog());
-      if (path.startsWith('/api/notes?') && (!init?.method || init.method === 'GET')) {
-        const entryId = new URL(path, 'http://localhost').searchParams.get('entryId');
-        return Response.json({ entryId, notes: '', version: 0 });
-      }
       return Response.json([]);
     });
     const rendered = render(Dashboard, { session, user: session.user! });
@@ -2411,7 +2385,7 @@ describe('Dashboard.svelte', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
     const displayPanel = screen.getByRole('region', { name: 'Display settings' });
-    expect(displayPanel.querySelectorAll('[data-slot="separator"]').length).toBe(6);
+    expect(displayPanel.querySelectorAll('[data-slot="separator"]').length).toBe(5);
 
     await setLayout('Table');
     const tagsButton = screen.getByRole('button', { name: 'Edit Tag for Chip Movie' });
@@ -2437,9 +2411,22 @@ describe('Dashboard.svelte', () => {
     expect(screen.getByRole('button', { name: 'Remove tag sci-fi' })).toBeTruthy();
     await fireEvent.input(tagInput, { target: { value: 'classic,' } });
     expect(tagInput.value).toBe('');
-    expect(screen.getByRole('button', { name: 'Remove tag classic' })).toBeTruthy();
-    await fireEvent.click(screen.getByRole('button', { name: 'Remove tag noir' }));
+    const classicChip = screen
+      .getByRole('button', { name: 'Remove tag classic' })
+      .closest('[data-tag-chip]') as HTMLElement;
+    expect(classicChip.hasAttribute('data-entering')).toBe(true);
+    expect(classicChip.querySelector('.tag-outline-svg')).toBeTruthy();
+    const removeNoir = screen.getByRole('button', { name: 'Remove tag noir' });
+    const noirSlot = removeNoir.closest('.tag-slot') as HTMLElement;
+    await fireEvent.click(removeNoir, { clientX: 54, clientY: 10 });
     expect(screen.queryByRole('button', { name: 'Remove tag noir' })).toBeNull();
+    expect(noirSlot.hasAttribute('inert')).toBe(true);
+    expect(noirSlot.hasAttribute('data-burning')).toBe(true);
+    expect(noirSlot.querySelector('.tag-burn-fx')).toBeTruthy();
+    // User can keep typing and deleting other tags immediately while the chip burns out.
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove tag sci-fi' }));
+    await fireEvent.input(tagInput, { target: { value: 'drama,' } });
+    expect(screen.getByRole('button', { name: 'Remove tag drama' })).toBeTruthy();
   });
 
   it('shows interactive status bar in card and table views, supports sort drag-reorder, and toggles in Display', async () => {
@@ -2639,20 +2626,20 @@ describe('Dashboard.svelte', () => {
     expect(screen.getByRole('region', { name: 'Explorer status' })).toBeTruthy();
   });
 
-  it('hosts Grouping inside Filters and toggles leading "The" title handling from Display', async () => {
+  it('hosts Grouping and leading "The" title handling inside Filters', async () => {
     const items = [
       makeLibraryEntry({ title: 'Arrival', year: 2016 }),
       makeLibraryEntry({ title: 'The Matrix', year: 1999 }),
       makeLibraryEntry({ title: 'Zodiac', year: 2007 })
     ];
 
-    const savedDisplays: Array<Record<string, unknown>> = [];
+    const savedQueries: Array<Record<string, unknown>> = [];
     renderDashboard(items, undefined, undefined, (path, init) => {
       if (path === '/api/explorers' && init?.method === 'PUT') {
         const body = JSON.parse(String(init.body)) as {
-          working: { display: Record<string, unknown> };
+          working: { query: Record<string, unknown> };
         };
-        savedDisplays.push(body.working.display);
+        savedQueries.push(body.working.query);
       }
       return undefined;
     });
@@ -2669,11 +2656,9 @@ describe('Dashboard.svelte', () => {
     expect(within(results).getByRole('button', { name: 'Collapse M, 1 entries' })).toBeTruthy();
     expect(within(results).queryByRole('button', { name: 'Collapse T, 1 entries' })).toBeNull();
 
-    // Toggling the Display option off restores raw "T" grouping and persists.
-    await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
-    const displayPanel = within(screen.getByRole('region', { name: 'Display settings' }));
-    const leadingTheToggle = displayPanel.getByRole('checkbox', {
-      name: 'Sort, filter, and group "The Title" as "Title, The"'
+    // Toggling the Filters Sort option off restores raw "T" grouping and persists.
+    const leadingTheToggle = screen.getByRole('checkbox', {
+      name: 'Ignore leading "The" (treat "The Title" as "Title, The")'
     });
     expect(leadingTheToggle.getAttribute('aria-checked')).toBe('true');
 
@@ -2682,7 +2667,7 @@ describe('Dashboard.svelte', () => {
     expect(within(results).getByRole('button', { name: 'Collapse T, 1 entries' })).toBeTruthy();
     expect(within(results).queryByRole('button', { name: 'Collapse M, 1 entries' })).toBeNull();
     await vi.waitFor(() =>
-      expect(savedDisplays.some((display) => display.moveLeadingThe === false)).toBe(true)
+      expect(savedQueries.some((query) => query.moveLeadingThe === false)).toBe(true)
     );
   });
 });

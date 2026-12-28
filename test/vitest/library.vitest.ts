@@ -397,83 +397,88 @@ describe('TV import', () => {
   });
 });
 
-describe('Library confirmed state', () => {
-  it.each([false, true])(
-    'refreshes retained tracking after notes save (retry: %s)',
-    async (retry) => {
-      let retained = { ...tracking, deleted: true, notes: 'Old' };
-      let first = true;
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-          const path = String(input);
-          if (path === '/api/notes') {
-            if (first) {
-              first = false;
-              retained = { ...retained, version: retained.version + 1, notes: 'New' };
-              if (retry) throw new TypeError('Lost response');
-            }
-            return Response.json({ entryId: entry.id, notes: 'New', version: 1 });
-          }
-          if (path === '/api/catalog') return Response.json([entry]);
-          if (path === '/api/ownership') return Response.json([]);
-          if (path === '/api/explorers/layout')
-            return Response.json({ revision: 1, explorers: [] });
-          if (path === '/api/tracking' && init?.method === 'PUT') {
-            const next = JSON.parse(String(init.body));
-            if (next.version !== retained.version)
-              return Response.json({ message: 'Tracking changed' }, { status: 409 });
-            retained = { ...next, version: next.version + 1 };
-            return Response.json({ entry, tracking: retained });
-          }
-          return Response.json([{ entry, tracking: retained }]);
-        })
-      );
-      const library = new Library('user-a');
-      await library.refresh(false);
-      if (retry) {
-        await expect(library.saveNotes(entry.id, 'New', 0)).rejects.toThrow('Lost response');
-        await library.retryNotes(entry.id, 'New', 0);
-      } else {
-        await library.saveNotes(entry.id, 'New', 0);
-      }
-      const draft = library.draftFor(entry);
-      expect(draft.tracking).toMatchObject({ version: 2, deleted: false, notes: 'New' });
-      await library.saveEntryTracking(entry, draft.tracking);
-      expect(library.itemFor(entry.id)?.tracking).toMatchObject({
-        version: 3,
-        notes: 'New',
-        deleted: false
-      });
-    }
-  );
+describe('Queue moves', () => {
+  const entries = [
+    { ...entry, id: '00000000-0000-4000-8000-000000000001' },
+    { ...entry, id: '00000000-0000-4000-8000-000000000002' },
+    { ...entry, id: '00000000-0000-4000-8000-000000000003' }
+  ];
+  const queued = entries.map((item, index) => ({
+    entry: item,
+    tracking: { ...newTracking(item, (index + 1) * 1024), status: 'queued' as const, version: 1 }
+  }));
 
-  it('keeps a concurrently saved note when creating tracking for the first time', async () => {
+  it('does not write when moving past either end or moving an unknown entry', async () => {
+    const fetcher = vi.fn();
+    vi.stubGlobal('fetch', fetcher);
+    const library = new Library('user-a');
+    library.catalog = entries;
+    library.rows = queued.map(({ entry, tracking }) => ({ entryId: entry.id, tracking }));
+
+    await library.moveQueue(entries[0].id, -1);
+    await library.moveQueue(entries[2].id, 1);
+    await library.moveQueue('missing', 1);
+
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(library.items.map(({ tracking }) => tracking.queueOrder)).toEqual([1024, 2048, 3072]);
+  });
+
+  it('sends the sorted observed snapshot and publishes the server-confirmed move', async () => {
     const response = Promise.withResolvers<Response>();
-    const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-      expect(init?.method).toBe('PUT');
-      expect(JSON.parse(String(init?.body)).notes).toBe('');
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe('/api/tracking');
+      expect(JSON.parse(String(init?.body))).toEqual({
+        kind: 'queue',
+        observed: queued.map(({ entry, tracking }) => ({
+          entryId: entry.id,
+          queueOrder: tracking.queueOrder
+        })),
+        order: [entries[1].id, entries[0].id, entries[2].id]
+      });
       return response.promise;
     });
     vi.stubGlobal('fetch', fetcher);
     const library = new Library('user-a');
-    library.catalog = [entry];
-    const draft = library.draftFor(entry);
-    const saving = library.saveEntryTracking(entry, draft.tracking, {
-      base: draft.tracking,
-      tracked: false
-    });
-    response.resolve(
-      Response.json({
-        entry,
-        tracking: { ...draft.tracking, version: 1, notes: 'Saved by another device' }
-      })
-    );
-    expect((await saving).notes).toBe('Saved by another device');
-    expect(library.itemFor(entry.id)?.tracking.notes).toBe('Saved by another device');
+    library.catalog = entries;
+    library.rows = [...queued].reverse().map(({ entry, tracking }) => ({
+      entryId: entry.id,
+      tracking
+    }));
+
+    const moving = library.moveQueue(entries[1].id, -1);
     expect(fetcher).toHaveBeenCalledOnce();
+    expect(library.itemFor(entries[1].id)?.tracking.queueOrder).toBe(2048);
+
+    response.resolve(
+      Response.json([
+        { ...queued[1], tracking: { ...queued[1].tracking, queueOrder: 1024 } },
+        { ...queued[0], tracking: { ...queued[0].tracking, queueOrder: 2048 } }
+      ])
+    );
+    await moving;
+    expect(library.itemFor(entries[1].id)?.tracking.queueOrder).toBe(1024);
+    expect(library.itemFor(entries[0].id)?.tracking.queueOrder).toBe(2048);
   });
 
+  it('retains confirmed order when a move fails', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('Network unavailable');
+      })
+    );
+    const library = new Library('user-a');
+    library.catalog = entries;
+    library.rows = queued.map(({ entry, tracking }) => ({ entryId: entry.id, tracking }));
+
+    await expect(library.moveQueue(entries[0].id, 1)).rejects.toThrow('Network unavailable');
+    expect(entries.map((item) => library.itemFor(item.id)?.tracking.queueOrder)).toEqual([
+      1024, 2048, 3072
+    ]);
+  });
+});
+
+describe('Library confirmed state', () => {
   it('retains confirmed data after a failed read until an explicit successful retry', async () => {
     let unavailable = false;
     vi.stubGlobal(
@@ -510,23 +515,23 @@ describe('Library confirmed state', () => {
       vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
         requests.push(init!);
         if (requests.length === 1) return response.promise;
-        return Response.json({ entry, tracking: { ...tracking, version: 2, notes: 'Confirmed' } });
+        return Response.json({ entry, tracking: { ...tracking, version: 2, review: 'Confirmed' } });
       })
     );
     const library = new Library('user-a');
     library.catalog = [entry];
     library.rows = [{ entryId: entry.id, tracking }];
-    const draft = { ...tracking, notes: 'Confirmed' };
+    const draft = { ...tracking, review: 'Confirmed' };
     const saving = library.saveEntryTracking(entry, draft, { base: tracking, tracked: true });
     expect(library.pending).toBe(true);
-    expect(library.items[0]?.tracking.notes).toBe('');
+    expect(library.items[0]?.tracking.review).toBe('');
     response.reject(new TypeError('Lost response'));
     await expect(saving).rejects.toThrow('Lost response');
     expect(library.pending).toBe(false);
-    expect(library.items[0]?.tracking.notes).toBe('');
+    expect(library.items[0]?.tracking.review).toBe('');
 
     await library.retry();
-    expect(library.items[0]?.tracking.notes).toBe('Confirmed');
+    expect(library.items[0]?.tracking.review).toBe('Confirmed');
     const firstHeaders = new Headers(requests[0]?.headers);
     const retryHeaders = new Headers(requests[1]?.headers);
     expect(firstHeaders.get('Idempotency-Key')).toBeTruthy();

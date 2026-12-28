@@ -2,6 +2,7 @@ import type { RequestHandler } from '@sveltejs/kit';
 import { and, asc, desc, eq, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { withAdministrator, type AdminTransaction } from '#lib/server/admin.ts';
+import { jsonError, uuidSchema } from '#lib/server/api.ts';
 import {
   kickFetchQueue,
   PRIORITY_INTERACTIVE,
@@ -12,7 +13,6 @@ import { upstreamLimiter } from '#lib/server/upstream-limiter.ts';
 
 const statusFilterSchema = z.enum(['queued', 'running', 'failed']);
 const providerNameSchema = z.string().trim().min(1).max(64);
-const uuidSchema = z.uuid().toLowerCase();
 
 const adminQueueActionSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('pause_provider'), provider: providerNameSchema }),
@@ -26,7 +26,11 @@ const adminQueueActionSchema = z.discriminatedUnion('action', [
 
 async function buildQueueSnapshot(
   tx: AdminTransaction,
-  filters: { status?: 'queued' | 'running' | 'failed'; provider?: string }
+  filters: {
+    status?: 'queued' | 'running' | 'failed';
+    provider?: string;
+    clearedCooldownProvider?: string;
+  }
 ) {
   const [providerRows, countRows, jobRows] = await Promise.all([
     tx.select().from(fetchProviders),
@@ -94,7 +98,11 @@ async function buildQueueSnapshot(
 
   const providers = allProviders.map((name) => {
     const dbRow = providerRowMap.get(name);
-    const limiter = upstreamLimiter.snapshot(name);
+    const rawLimiter = upstreamLimiter.snapshot(name);
+    const limiter =
+      filters.clearedCooldownProvider === name
+        ? { ...rawLimiter, cooldownUntil: null }
+        : rawLimiter;
     const dbCooldown =
       dbRow?.cooldownUntil && dbRow.cooldownUntil.getTime() > Date.now()
         ? dbRow.cooldownUntil.toISOString()
@@ -128,41 +136,41 @@ async function buildQueueSnapshot(
   };
 }
 
+async function missingOrConflict(tx: AdminTransaction, id: string, conflictMessage: string) {
+  const [job] = await tx.select({ id: fetchJobs.id }).from(fetchJobs).where(eq(fetchJobs.id, id));
+  return job ? jsonError(conflictMessage, 409) : jsonError('Job not found.', 404);
+}
+
 export const GET: RequestHandler = ({ locals, url }) => {
   const statusRaw = url.searchParams.get('status');
   const providerRaw = url.searchParams.get('provider');
   const statusParsed = statusRaw ? statusFilterSchema.safeParse(statusRaw) : null;
-  if (statusParsed && !statusParsed.success) {
-    return Response.json({ message: 'Invalid status filter.' }, { status: 400 });
-  }
   const providerParsed = providerRaw ? providerNameSchema.safeParse(providerRaw) : null;
-  if (providerParsed && !providerParsed.success) {
-    return Response.json({ message: 'Invalid provider filter.' }, { status: 400 });
-  }
-  return withAdministrator(locals.user!.id, async (tx) =>
-    Response.json(
+  return withAdministrator(locals.user!.id, async (tx) => {
+    if (statusParsed && !statusParsed.success) return jsonError('Invalid status filter.', 400);
+    if (providerParsed && !providerParsed.success)
+      return jsonError('Invalid provider filter.', 400);
+    return Response.json(
       await buildQueueSnapshot(tx, {
         status: statusParsed?.data,
         provider: providerParsed?.data
       })
-    )
-  );
+    );
+  });
 };
 
 export const POST: RequestHandler = async ({ locals, request }) => {
   const parsed = adminQueueActionSchema.safeParse(await request.json().catch(() => null));
-  if (!parsed.success) {
-    return Response.json(
-      { message: parsed.error.issues[0]?.message ?? 'Invalid queue action.' },
-      { status: 400 }
-    );
-  }
-  const input = parsed.data;
   const now = new Date();
   let kickProvider: string | undefined;
   let shouldKickAll = false;
+  let resumedProvider: string | undefined;
 
   const response = await withAdministrator(locals.user!.id, async (tx) => {
+    if (!parsed.success) {
+      return jsonError(parsed.error.issues[0]?.message ?? 'Invalid queue action.', 400);
+    }
+    const input = parsed.data;
     switch (input.action) {
       case 'pause_provider':
         await setProviderPaused(input.provider, true, tx);
@@ -170,6 +178,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
       case 'resume_provider':
         await setProviderPaused(input.provider, false, tx);
         kickProvider = input.provider;
+        resumedProvider = input.provider;
         break;
       case 'retry_job': {
         const [updated] = await tx
@@ -184,9 +193,9 @@ export const POST: RequestHandler = async ({ locals, request }) => {
             generation: sql`${fetchJobs.generation} + 1`,
             updatedAt: now
           })
-          .where(eq(fetchJobs.id, input.id))
+          .where(and(eq(fetchJobs.id, input.id), ne(fetchJobs.status, 'running')))
           .returning({ provider: fetchJobs.provider });
-        if (!updated) return Response.json({ message: 'Job not found.' }, { status: 404 });
+        if (!updated) return missingOrConflict(tx, input.id, 'Running jobs cannot be retried.');
         kickProvider = updated.provider;
         break;
       }
@@ -198,9 +207,10 @@ export const POST: RequestHandler = async ({ locals, request }) => {
             nextAttemptAt: now,
             updatedAt: now
           })
-          .where(eq(fetchJobs.id, input.id))
+          .where(and(eq(fetchJobs.id, input.id), eq(fetchJobs.status, 'queued')))
           .returning({ provider: fetchJobs.provider });
-        if (!updated) return Response.json({ message: 'Job not found.' }, { status: 404 });
+        if (!updated)
+          return missingOrConflict(tx, input.id, 'Only queued jobs can be prioritized.');
         kickProvider = updated.provider;
         break;
       }
@@ -209,15 +219,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
           .delete(fetchJobs)
           .where(and(eq(fetchJobs.id, input.id), ne(fetchJobs.status, 'running')))
           .returning({ id: fetchJobs.id });
-        if (!deleted) {
-          const [job] = await tx
-            .select({ id: fetchJobs.id })
-            .from(fetchJobs)
-            .where(eq(fetchJobs.id, input.id));
-          return job
-            ? Response.json({ message: 'Running jobs cannot be cancelled.' }, { status: 409 })
-            : Response.json({ message: 'Job not found.' }, { status: 404 });
-        }
+        if (!deleted) return missingOrConflict(tx, input.id, 'Running jobs cannot be cancelled.');
         break;
       }
       case 'retry_failed': {
@@ -255,11 +257,13 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         break;
       }
     }
-    return Response.json(await buildQueueSnapshot(tx, {}));
+    return Response.json(
+      await buildQueueSnapshot(tx, { clearedCooldownProvider: resumedProvider })
+    );
   });
 
   if (response.ok) {
-    if (input.action === 'resume_provider') upstreamLimiter.clearCooldown(input.provider);
+    if (resumedProvider) upstreamLimiter.clearCooldown(resumedProvider);
     if (kickProvider) kickFetchQueue(kickProvider);
     else if (shouldKickAll) kickFetchQueue();
   }

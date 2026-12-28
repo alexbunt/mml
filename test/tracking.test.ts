@@ -1,7 +1,6 @@
 import { test, expect } from 'bun:test';
-import { catalogCandidateSchema, fromMovieEntry, type CatalogEntry } from '../src/lib/catalog';
+import { catalogCandidateSchema, type CatalogEntry } from '../src/lib/catalog';
 import {
-  newMovie,
   changeStatus,
   queuePosition,
   reorderQueue,
@@ -9,7 +8,6 @@ import {
   selectQueue,
   sortQueue,
   trackEntry,
-  fromMovie,
   trackingSchema,
   libraryEntrySchema,
   validateProgress,
@@ -23,7 +21,13 @@ import {
   type Progress,
   type TrackingStatus
 } from '../src/lib/tracking';
-import { movieSchema } from '../src/lib/movie';
+import {
+  changeLegacyMovieStatus,
+  fromMovie,
+  fromMovieEntry,
+  movieSchema,
+  newMovie
+} from '../src/lib/movie';
 import { film } from '../src/lib/server/tmdb';
 import {
   seasonEpisodesLoaded,
@@ -358,13 +362,13 @@ test('incomplete released seasons block uncertain next episodes in canonical ord
 test('resuming preserves progress, rewatching preserves completed history', () => {
   const movie = create();
   movie.progress = 22;
-  changeStatus(movie, 'watching', '2026-01-01');
-  changeStatus(movie, 'on-hold', '2026-01-01');
-  changeStatus(movie, 'watching', '2026-01-02');
+  changeLegacyMovieStatus(movie, 'watching', '2026-01-01');
+  changeLegacyMovieStatus(movie, 'on-hold', '2026-01-01');
+  changeLegacyMovieStatus(movie, 'watching', '2026-01-02');
   expect(movie.progress).toBe(22);
-  changeStatus(movie, 'completed', '2026-01-03');
+  changeLegacyMovieStatus(movie, 'completed', '2026-01-03');
   expect(movie.progress).toBe(117);
-  changeStatus(movie, 'watching', '2026-01-04');
+  changeLegacyMovieStatus(movie, 'watching', '2026-01-04');
   expect(movie.progress).toBe(0);
   expect(movie.history).toEqual([
     { started: '2026-01-01', finished: '2026-01-03' },
@@ -463,7 +467,7 @@ test('adding to the Catalog creates no Tracking and users track the same UUID in
     priority: 'normal',
     rating: null,
     favourite: false,
-    notes: '',
+    review: '',
     tags: [],
     progress: { format: 'movie', minutes: 0 },
     queueOrder: 100,
@@ -476,14 +480,14 @@ test('adding to the Catalog creates no Tracking and users track the same UUID in
   first.tracking.priority = 'urgent';
   first.tracking.rating = 9.5;
   first.tracking.favourite = true;
-  first.tracking.notes = 'Unsettling';
+  first.tracking.review = 'Unsettling';
   first.tracking.tags.push('thriller');
   first.tracking.queueOrder = 50;
 
   changeStatus(second, 'queued', '2026-01-04');
   second.tracking.priority = 'low';
   second.tracking.rating = 7;
-  second.tracking.notes = 'Watch soon';
+  second.tracking.review = 'Watch soon';
   second.tracking.tags.push('anime');
   second.tracking.queueOrder = 500;
 
@@ -498,7 +502,7 @@ test('adding to the Catalog creates no Tracking and users track the same UUID in
     priority: 'low',
     rating: 7,
     favourite: false,
-    notes: 'Watch soon',
+    review: 'Watch soon',
     tags: ['anime'],
     queueOrder: 500
   });
@@ -546,6 +550,7 @@ test('generalized statuses map #37 watching to in-progress without changing hist
   };
 
   const converted = fromMovie(legacy);
+  expect(converted.tracking.review).toBe('');
   expect(converted).toEqual({
     entry: fromMovieEntry({
       id: legacy.id,
@@ -564,7 +569,7 @@ test('generalized statuses map #37 watching to in-progress without changing hist
       priority: 'high',
       rating: 8.5,
       favourite: true,
-      notes: 'Halfway through',
+      review: '',
       tags: ['sci-fi', 'classic'],
       progress: { format: 'movie', minutes: 45 },
       queueOrder: 512,

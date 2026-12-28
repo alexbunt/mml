@@ -9,10 +9,11 @@ import { catalog } from './movie-schema';
 import {
   TMDB_INTERACTIVE_TIMEOUT_MS,
   tmdbSafe,
-  tvSeasonDetail,
+  tmdbSeasonSchemaFor,
   type TmdbFetchResult,
   type TmdbSeasonEpisodesDetail
 } from './tmdb';
+import { fetchFailure } from './tmdb-fetch-result';
 import type { RequestLane } from './upstream-limiter';
 
 export const TMDB_TV_SEASON_KIND = 'tmdb.tv_season';
@@ -50,16 +51,7 @@ export type SeasonFetcher = (
 ) => Promise<TmdbFetchResult<TmdbSeasonEpisodesDetail>>;
 
 export function tvSeasonSchemaFor(season: SeasonEntry, seasonNumber: number) {
-  return tvSeasonDetail.refine(
-    (result) =>
-      result.seasonNumber === seasonNumber &&
-      season.references.some(
-        (ref) =>
-          ref.provider === 'tmdb' &&
-          ref.mediaType === 'tv-season' &&
-          ref.externalId === String(result.seasonId)
-      )
-  );
+  return tmdbSeasonSchemaFor(season, seasonNumber);
 }
 
 const defaultFetchSeason: SeasonFetcher = (tmdbSeriesId, seasonNumber, season, lane, promote) =>
@@ -178,16 +170,7 @@ export function seasonOutcomeToFetchResult(outcome: SeasonImportOutcome): FetchH
   if (outcome.ok) {
     return { kind: 'ok', detail: `${outcome.episodes.length} episodes` };
   }
-  if (outcome.kind === 'unconfigured') {
-    return { kind: 'unconfigured', message: outcome.message };
-  }
-  if (outcome.kind === 'rate_limited') {
-    return { kind: 'rate_limited', retryAfterMs: outcome.retryAfterMs, message: outcome.message };
-  }
-  if (outcome.kind === 'not_found' || outcome.kind === 'conflict') {
-    return { kind: 'permanent', message: outcome.message };
-  }
-  return { kind: 'retryable', message: outcome.message };
+  return fetchFailure(outcome);
 }
 
 registerFetchHandler(TMDB_TV_SEASON_KIND, {

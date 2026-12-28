@@ -3,17 +3,19 @@ import {
   asc,
   desc,
   eq,
+  gt,
   inArray,
   isNotNull,
   isNull,
   lte,
   ne,
+  notExists,
   notInArray,
   or,
   sql
 } from 'drizzle-orm';
 import type { z } from 'zod';
-import { db } from './db';
+import { db, type DbExecutor } from './db';
 import { fetchJobs, fetchProviders } from './movie-schema';
 import { upstreamLimiter } from './upstream-limiter';
 
@@ -59,6 +61,7 @@ export type EnqueueFetchJobInput = {
   priority?: number;
   maxAttempts?: number;
   nextAttemptAt?: Date;
+  supersedeRunning?: boolean;
 };
 
 export type QueueStepOutcome =
@@ -67,8 +70,6 @@ export type QueueStepOutcome =
   | { kind: 'failed'; jobId: string; dedupeKey: string; reason: string }
   | { kind: 'paused'; jobId: string; dedupeKey: string; reason: string }
   | { kind: 'retry'; jobId: string; dedupeKey: string; nextAttemptAt: Date; reason: string };
-
-type Executor = Pick<typeof db, 'insert' | 'select' | 'update' | 'delete'>;
 
 const handlers = new Map<string, FetchHandler<unknown>>();
 
@@ -80,14 +81,15 @@ export function getFetchHandler(kind: string): FetchHandler<unknown> | undefined
   return handlers.get(kind);
 }
 
-export async function enqueueFetchJob(database: Executor, input: EnqueueFetchJobInput) {
+export async function enqueueFetchJob(database: DbExecutor, input: EnqueueFetchJobInput) {
   const priority = input.priority ?? PRIORITY_IMPORT;
   const maxAttempts = input.maxAttempts ?? 5;
   const nextAttemptAt = input.nextAttemptAt ?? new Date();
+  const supersedeRunning = input.supersedeRunning ?? true;
   const now = new Date();
 
   const nextAttemptIso = nextAttemptAt.toISOString();
-  await database
+  const [job] = await database
     .insert(fetchJobs)
     .values({
       dedupeKey: input.dedupeKey,
@@ -119,20 +121,24 @@ export async function enqueueFetchJob(database: Executor, input: EnqueueFetchJob
         payload: input.payload,
         priority: sql`GREATEST(${fetchJobs.priority}, ${priority})`,
         status: sql`CASE WHEN ${fetchJobs.status} = 'running' THEN 'running' ELSE 'queued' END`,
-        generation: sql`CASE WHEN ${fetchJobs.status} = 'running' OR ${fetchJobs.status} = 'failed' THEN ${fetchJobs.generation} + 1 ELSE ${fetchJobs.generation} END`,
+        generation: supersedeRunning
+          ? sql`CASE WHEN ${fetchJobs.status} = 'running' OR ${fetchJobs.status} = 'failed' THEN ${fetchJobs.generation} + 1 ELSE ${fetchJobs.generation} END`
+          : sql`CASE WHEN ${fetchJobs.status} = 'failed' THEN ${fetchJobs.generation} + 1 ELSE ${fetchJobs.generation} END`,
         attempts: sql`CASE WHEN ${fetchJobs.status} = 'failed' THEN 0 ELSE ${fetchJobs.attempts} END`,
         lastError: sql`CASE WHEN ${fetchJobs.status} = 'failed' THEN NULL ELSE ${fetchJobs.lastError} END`,
         nextAttemptAt: sql`CASE WHEN ${fetchJobs.status} = 'failed' THEN ${nextAttemptIso}::timestamptz ELSE LEAST(${fetchJobs.nextAttemptAt}, ${nextAttemptIso}::timestamptz) END`,
         updatedAt: now
       }
-    });
+    })
+    .returning({ id: fetchJobs.id, status: fetchJobs.status });
+  return job;
 }
 
 export async function recordProviderCooldown(
   provider: string,
   cooldownUntil: Date,
   lastError: string | null,
-  database: Executor = db
+  database: DbExecutor = db
 ) {
   const now = new Date();
   const cooldownIso = cooldownUntil.toISOString();
@@ -159,7 +165,7 @@ export async function recordProviderCooldown(
 export async function setProviderPaused(
   provider: string,
   paused: boolean,
-  database: Executor = db
+  database: DbExecutor = db
 ) {
   const now = new Date();
   await database
@@ -200,20 +206,15 @@ export async function processNextFetchJob({
   const leaseToken = crypto.randomUUID();
   const normalizedParent = parentId?.toLowerCase();
 
-  const providerRows = await database
-    .select()
-    .from(fetchProviders)
-    .where(provider ? eq(fetchProviders.provider, provider) : undefined);
-  const blockedProviders: string[] = [];
-
-  for (const row of providerRows) {
-    if (row.paused) {
-      blockedProviders.push(row.provider);
-      continue;
-    }
-    if (row.cooldownUntil && row.cooldownUntil.getTime() > currentMs) {
-      blockedProviders.push(row.provider);
-      upstreamLimiter.setCooldown(row.provider, row.cooldownUntil.getTime());
+  const limiterBlockedProviders: string[] = [];
+  let earliestLimiterWakeMs: number | undefined;
+  const candidateProviders = provider ? [provider] : upstreamLimiter.knownProviders();
+  for (const name of candidateProviders) {
+    const untilMs = upstreamLimiter.getCooldownUntil(name);
+    if (untilMs > currentMs) {
+      limiterBlockedProviders.push(name);
+      earliestLimiterWakeMs =
+        earliestLimiterWakeMs === undefined ? untilMs : Math.min(earliestLimiterWakeMs, untilMs);
     }
   }
 
@@ -227,6 +228,18 @@ export async function processNextFetchJob({
     and(eq(fetchJobs.status, 'running'), lte(fetchJobs.leasedUntil, currentDate))
   );
 
+  const providerNotBlocked = notExists(
+    database
+      .select({ provider: fetchProviders.provider })
+      .from(fetchProviders)
+      .where(
+        and(
+          eq(fetchProviders.provider, fetchJobs.provider),
+          or(eq(fetchProviders.paused, true), gt(fetchProviders.cooldownUntil, currentDate))
+        )
+      )
+  );
+
   const claimed = await database.transaction(async (tx) => {
     const [candidate] = await tx
       .select()
@@ -235,7 +248,10 @@ export async function processNextFetchJob({
         and(
           eligibleCondition,
           ...scopeParts,
-          blockedProviders.length ? notInArray(fetchJobs.provider, blockedProviders) : undefined
+          providerNotBlocked,
+          limiterBlockedProviders.length
+            ? notInArray(fetchJobs.provider, limiterBlockedProviders)
+            : undefined
         )
       )
       .orderBy(desc(fetchJobs.priority), asc(fetchJobs.nextAttemptAt), asc(fetchJobs.createdAt))
@@ -277,8 +293,16 @@ export async function processNextFetchJob({
       )
       .orderBy(asc(eligibleAt))
       .limit(1);
+    let nextWakeAt = next?.nextWakeAt;
+    if (
+      nextWakeAt &&
+      earliestLimiterWakeMs !== undefined &&
+      earliestLimiterWakeMs > nextWakeAt.getTime()
+    ) {
+      nextWakeAt = new Date(earliestLimiterWakeMs);
+    }
     // A due row skipped while another transaction held its lock may still need a worker.
-    return { kind: 'empty', nextWakeAt: next?.nextWakeAt };
+    return { kind: 'empty', nextWakeAt };
   }
 
   let outcome: FetchHandlerResult;
@@ -440,7 +464,7 @@ export async function processNextFetchJob({
   }
 
   const backoffMs = Math.min(BASE_BACKOFF_MS * 2 ** claimed.attempts, MAX_BACKOFF_MS);
-  const nextAttemptAt = new Date(now() + backoffMs);
+  const nextAttemptAt = new Date(finishedAt.getTime() + backoffMs);
   const [updated] = await database
     .update(fetchJobs)
     .set({
@@ -540,51 +564,46 @@ function drainProviderQueue(provider: string) {
   }
 }
 
+let bootstrapped = false;
+let discoveryInFlight = false;
+let discoveryRetryTimer: ReturnType<typeof setTimeout> | undefined;
+
+function discoverAndDrainProviders(markBootstrapped: boolean) {
+  if (discoveryInFlight) return;
+  discoveryInFlight = true;
+  if (discoveryRetryTimer) {
+    clearTimeout(discoveryRetryTimer);
+    discoveryRetryTimer = undefined;
+  }
+  void db
+    .selectDistinct({ provider: fetchJobs.provider })
+    .from(fetchJobs)
+    .where(inArray(fetchJobs.status, ['queued', 'running']))
+    .then((rows) => {
+      if (markBootstrapped) bootstrapped = true;
+      for (const row of rows) void drainProviderQueue(row.provider);
+    })
+    .catch(() => {
+      discoveryRetryTimer = setTimeout(() => {
+        discoveryRetryTimer = undefined;
+        discoverAndDrainProviders(markBootstrapped);
+      }, STARTUP_RETRY_MS);
+      discoveryRetryTimer.unref?.();
+    })
+    .finally(() => {
+      discoveryInFlight = false;
+    });
+}
+
 export function kickFetchQueue(provider?: string) {
   if (provider) {
     void drainProviderQueue(provider);
     return;
   }
-  void db
-    .selectDistinct({ provider: fetchJobs.provider })
-    .from(fetchJobs)
-    .where(inArray(fetchJobs.status, ['queued', 'running']))
-    .then((rows) => {
-      for (const row of rows) void drainProviderQueue(row.provider);
-    })
-    .catch(() => {
-      const t = setTimeout(() => kickFetchQueue(), STARTUP_RETRY_MS);
-      t.unref?.();
-    });
+  discoverAndDrainProviders(false);
 }
 
-let bootstrapped = false;
-let bootstrapInFlight = false;
-let bootstrapRetryTimer: ReturnType<typeof setTimeout> | undefined;
-
 export function ensureFetchQueueStarted() {
-  if (bootstrapped || bootstrapInFlight) return;
-  bootstrapInFlight = true;
-  if (bootstrapRetryTimer) {
-    clearTimeout(bootstrapRetryTimer);
-    bootstrapRetryTimer = undefined;
-  }
-  void db
-    .selectDistinct({ provider: fetchJobs.provider })
-    .from(fetchJobs)
-    .where(inArray(fetchJobs.status, ['queued', 'running']))
-    .then((rows) => {
-      bootstrapped = true;
-      for (const row of rows) void drainProviderQueue(row.provider);
-    })
-    .catch(() => {
-      bootstrapRetryTimer = setTimeout(() => {
-        bootstrapRetryTimer = undefined;
-        ensureFetchQueueStarted();
-      }, STARTUP_RETRY_MS);
-      bootstrapRetryTimer.unref?.();
-    })
-    .finally(() => {
-      bootstrapInFlight = false;
-    });
+  if (bootstrapped) return;
+  discoverAndDrainProviders(true);
 }

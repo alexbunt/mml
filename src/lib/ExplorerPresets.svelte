@@ -121,6 +121,9 @@
     const current = panel;
     return current?.kind === 'details' ? rows.find(({ id }) => id === current.id) : undefined;
   });
+  const inspectedSettings = $derived(
+    inspected ? presetSettings(presetKind, inspected.config, context) : []
+  );
   const dialogLabel = $derived(
     initial.kind === 'new'
       ? copy.saveTitle
@@ -132,11 +135,13 @@
     if (panel?.kind !== 'overwrite') return [];
     const before = panel.preset.config as Record<string, unknown>;
     const after = panel.config as Record<string, unknown>;
-    const oldValues = presetSettings(presetKind, panel.preset.config, context);
-    return presetSettings(presetKind, panel.config, context).flatMap(({ key, label, value }, i) =>
+    const oldValues = new Map(
+      presetSettings(presetKind, panel.preset.config, context).map((row) => [row.key, row.value])
+    );
+    return presetSettings(presetKind, panel.config, context).flatMap(({ key, label, value }) =>
       JSON.stringify(before[key]) === JSON.stringify(after[key])
         ? []
-        : [{ key, label, before: oldValues[i].value, after: value }]
+        : [{ key, label, before: oldValues.get(key) ?? '', after: value }]
     );
   });
 
@@ -413,20 +418,17 @@
     {/if}
 
     {#if !standalone}
-      <div class={inspected ? 'hidden' : 'space-y-3'} hidden={!!inspected}>
+      <div class="space-y-3" hidden={!!inspected}>
         {#if presets.state}
           <ul class="m-0 list-none divide-y divide-border p-0" aria-label={`Saved ${copy.plural}`}>
             {#each rows as preset (preset.id)}
-              {@const active = selectedId === preset.id}
-              {@const isDefault = presets.state?.defaultId === preset.id}
-              {@const editingName = panel?.kind === 'rename' && panel.id === preset.id}
               <li
                 class={[
                   'flex items-center justify-between gap-3 px-2.5 py-2 first:rounded-t-lg last:rounded-b-lg',
-                  active && 'rounded-lg bg-secondary'
+                  selectedId === preset.id && 'rounded-lg bg-secondary'
                 ]}
               >
-                {#if editingName}
+                {#if panel?.kind === 'rename' && panel.id === preset.id}
                   <form
                     id={renameFormId}
                     class="min-w-0 flex-1 space-y-1.5"
@@ -474,17 +476,16 @@
                   </div>
                 {/if}
                 <div
-                  class={[
-                    'flex min-w-0 flex-wrap items-center gap-2 wrap-anywhere',
-                    editingName && 'hidden'
-                  ]}
-                  hidden={editingName}
+                  class="flex min-w-0 flex-wrap items-center gap-2 wrap-anywhere"
+                  hidden={panel?.kind === 'rename' && panel.id === preset.id}
                 >
                   <strong class="font-semibold text-foreground">{preset.title}</strong>
-                  {#if active}<Badge variant="default">Selected</Badge>{/if}
-                  {#if isDefault}<Badge variant="secondary">Default</Badge>{/if}
+                  {#if selectedId === preset.id}<Badge variant="default">Selected</Badge>{/if}
+                  {#if presets.state?.defaultId === preset.id}<Badge variant="secondary">
+                      Default
+                    </Badge>{/if}
                 </div>
-                <div class={['shrink-0', editingName && 'hidden']} hidden={editingName}>
+                <div class="shrink-0" hidden={panel?.kind === 'rename' && panel.id === preset.id}>
                   <DropdownMenu.Root
                     open={openMenuId === preset.id}
                     onOpenChange={(next) => {
@@ -563,7 +564,7 @@
                         Rename
                       </DropdownMenu.Item>
                       <DropdownMenu.Item
-                        disabled={busy || isDefault}
+                        disabled={busy || presets.state?.defaultId === preset.id}
                         onSelect={() => void change('default', preset.id)}
                       >
                         Set as default
@@ -588,7 +589,7 @@
             <Button
               variant="link"
               size="sm"
-              class={['h-auto gap-1.5 px-0', panel?.kind === 'new' && 'hidden']}
+              class="h-auto gap-1.5 px-0"
               hidden={panel?.kind === 'new'}
               disabled={busy}
               onclick={(event) =>
@@ -621,7 +622,7 @@
           </Card.Header>
           <Card.Content>
             <dl class="grid grid-cols-[minmax(6rem,1fr)_2fr] gap-x-3 gap-y-1.5 text-sm">
-              {#each presetSettings(presetKind, inspected.config, context) as setting (setting.key)}
+              {#each inspectedSettings as setting (setting.key)}
                 <dt class="text-muted-foreground">{setting.label}</dt>
                 <dd class="m-0 wrap-anywhere text-foreground">{setting.value}</dd>
               {/each}

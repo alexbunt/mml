@@ -351,7 +351,11 @@ export class UpstreamLimiter {
     const state = this.getState(provider);
     const nowMs = this.now();
     const hasWaitingInteractive = state.waiters.some((w) => w.lane === 'interactive');
-    const immediate = this.canStart(state, lane, endpoint, hasWaitingInteractive, nowMs);
+    const hasWaitingAhead =
+      lane === 'interactive' ? hasWaitingInteractive : state.waiters.length > 0;
+    const immediate = !hasWaitingAhead
+      ? this.canStart(state, lane, endpoint, hasWaitingInteractive, nowMs)
+      : { ok: false as const, waitMs: null };
 
     if (immediate.ok) {
       this.claimSlot(state, lane, endpoint, nowMs);
@@ -367,13 +371,17 @@ export class UpstreamLimiter {
         else state.waiters.splice(firstBg, 0, waiter);
       };
       const onAbort = () => {
-        state.waiters.splice(state.waiters.indexOf(waiter), 1);
+        const idx = state.waiters.indexOf(waiter);
+        if (idx === -1) return;
+        state.waiters.splice(idx, 1);
         waiter.cleanup?.();
         reject(signal?.reason);
         this.pump(provider);
       };
       const onPromote = () => {
-        state.waiters.splice(state.waiters.indexOf(waiter), 1);
+        const idx = state.waiters.indexOf(waiter);
+        if (idx === -1) return;
+        state.waiters.splice(idx, 1);
         waiter.lane = 'interactive';
         enqueue();
         this.pump(provider);

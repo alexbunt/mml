@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
+  import { cubicOut } from 'svelte/easing';
   import { Search, X } from '@lucide/svelte';
   import type { ExplorerField, ExplorerFilterPredicate } from './explorer';
   import {
@@ -8,6 +9,7 @@
     type QuickFilterCompletionItem,
     type QuickFilterToken
   } from './explorer-quick-filter';
+  import { prefersReducedMotion, safeSlide, slidingThumb } from './motion';
 
   let {
     value,
@@ -46,6 +48,45 @@
   let forceOpen = $state(false);
   let selectedIndex = $state(0);
   let commitError = $state('');
+  let commitPulsing = $state(false);
+  let commitPulseTimer: ReturnType<typeof setTimeout> | undefined;
+  const visibleCommitError = $derived(value ? commitError : '');
+
+  onDestroy(() => {
+    clearTimeout(commitPulseTimer);
+  });
+
+  function triggerCommitPulse() {
+    if (prefersReducedMotion()) return;
+    clearTimeout(commitPulseTimer);
+    commitPulsing = false;
+    requestAnimationFrame(() => {
+      commitPulsing = true;
+      commitPulseTimer = setTimeout(() => {
+        commitPulsing = false;
+      }, 360);
+    });
+  }
+
+  function popoverMotion(_node: Element, { out = false }: { out?: boolean } = {}) {
+    if (prefersReducedMotion()) return { duration: 0 };
+    return {
+      duration: out ? 95 : 145,
+      easing: cubicOut,
+      css: (t: number, u: number) =>
+        `opacity: ${t}; transform: translateY(${-4 * u}px) scale(${0.985 + 0.015 * t}); transform-origin: top center;`
+    };
+  }
+
+  function clearBtnMotion(node: Element) {
+    void node;
+    if (prefersReducedMotion()) return { duration: 0 };
+    return {
+      duration: 120,
+      easing: cubicOut,
+      css: (t: number) => `opacity: ${t}; transform: translateY(-50%) scale(${0.82 + 0.18 * t});`
+    };
+  }
 
   const parsed = $derived(parseQuickFilter(value, fields));
   const highlightActive = $derived(
@@ -95,22 +136,22 @@
   }
 
   $effect(() => {
-    if (!value) commitError = '';
-    void tick().then(() => {
-      syncScroll();
-    });
+    void value;
+    void tick().then(syncScroll);
   });
 
   function tokenClass(token: QuickFilterToken): string {
     switch (token.kind) {
       case 'flag':
-        return 'rounded-[3px] bg-[#b4befe]/12 text-[#b4befe]';
+        return 'rounded-[3px] bg-primary/12 text-primary transition-colors duration-150';
       case 'operator':
-        return 'text-[#f9e2af]';
+        return 'text-[var(--rating)] transition-colors duration-150';
       case 'value':
-        return token.quoted ? 'rounded-[3px] bg-[#a6e3a1]/10 text-[#a6e3a1]' : 'text-[#a6e3a1]';
+        return token.quoted
+          ? 'rounded-[3px] bg-[var(--success)]/10 text-[var(--success)] transition-colors duration-150'
+          : 'text-[var(--success)] transition-colors duration-150';
       case 'invalid':
-        return 'text-destructive underline decoration-destructive/80 decoration-wavy underline-offset-2';
+        return 'text-destructive underline decoration-destructive/80 decoration-wavy underline-offset-2 transition-colors duration-150';
       case 'text':
       case 'whitespace':
         return 'text-foreground';
@@ -231,6 +272,7 @@
           forceOpen = false;
           return;
         }
+        triggerCommitPulse();
         dismissed = parsed.errors.length > 0;
         forceOpen = false;
         void tick().then(() => {
@@ -289,7 +331,10 @@
     <Search
       size={17}
       aria-hidden="true"
-      class="pointer-events-none absolute top-1/2 left-3.5 z-10 -translate-y-1/2 text-muted-foreground"
+      class={[
+        'pointer-events-none absolute top-1/2 left-3.5 z-10 -translate-y-1/2 transition-colors duration-150',
+        focused ? 'text-primary/80' : 'text-muted-foreground'
+      ]}
     />
     <!-- prettier-ignore -->
     <div
@@ -310,15 +355,16 @@
       aria-expanded={menuOpen}
       aria-controls={menuOpen ? listboxId : undefined}
       aria-activedescendant={activeOptionId}
-      aria-invalid={commitError ? 'true' : undefined}
-      aria-describedby={commitError ? errorId : undefined}
+      aria-invalid={visibleCommitError ? 'true' : undefined}
+      aria-describedby={visibleCommitError ? errorId : undefined}
       autocomplete="off"
       spellcheck={false}
       {placeholder}
       {value}
       class={[
-        'search-typography search-input relative z-[1] block w-full min-w-0 rounded-md border border-input bg-transparent caret-foreground shadow-xs transition-[color,box-shadow] outline-none selection:bg-primary/25 placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&::-webkit-search-cancel-button]:hidden',
+        'search-typography search-input relative z-[1] block w-full min-w-0 rounded-md border border-input bg-transparent caret-foreground shadow-xs transition-[color,box-shadow,border-color] outline-none selection:bg-primary/25 placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&::-webkit-search-cancel-button]:hidden',
         highlightActive ? 'text-transparent' : 'text-foreground',
+        commitPulsing && 'search-commit-pulse',
         padRight
       ]}
       oninput={handleInput}
@@ -333,6 +379,15 @@
     {#if value.length > 0}
       <button
         type="button"
+        transition:clearBtnMotion
+        onintrostart={(event) => {
+          event.currentTarget.removeAttribute('inert');
+          event.currentTarget.removeAttribute('aria-hidden');
+        }}
+        onoutrostart={(event) => {
+          event.currentTarget.setAttribute('inert', '');
+          event.currentTarget.setAttribute('aria-hidden', 'true');
+        }}
         aria-label="Clear search"
         title="Clear search"
         class="absolute top-1/2 right-2 z-10 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
@@ -344,6 +399,16 @@
     {/if}
     {#if menuOpen && completions}
       <div
+        in:popoverMotion
+        out:popoverMotion={{ out: true }}
+        onintrostart={(event) => {
+          event.currentTarget.removeAttribute('inert');
+          event.currentTarget.removeAttribute('aria-hidden');
+        }}
+        onoutrostart={(event) => {
+          event.currentTarget.setAttribute('inert', '');
+          event.currentTarget.setAttribute('aria-hidden', 'true');
+        }}
         class="absolute top-[calc(100%+0.375rem)] right-0 left-0 z-40 overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-lg"
       >
         <div
@@ -351,59 +416,76 @@
           id={listboxId}
           role="listbox"
           aria-label="Quick filter suggestions"
-          class="max-h-72 overflow-y-auto p-1"
+          {@attach slidingThumb(
+            '[aria-selected="true"]',
+            `${completions.stage}:${activeIndex}:${items.length}`
+          )}
+          class="relative max-h-72 overflow-y-auto p-1"
         >
-          {#each groupedItems as group (group.label)}
-            <div role="group" aria-labelledby="{id}-group-{group.label.toLowerCase()}">
-              <div
-                id="{id}-group-{group.label.toLowerCase()}"
-                class="px-2 pt-1.5 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase"
-              >
-                {group.label}
-              </div>
-              {#each group.entries as { item, index } (`${item.kind}:${item.id}`)}
-                <button
-                  type="button"
-                  id="{id}-opt-{index}"
-                  role="option"
-                  tabindex="-1"
-                  aria-selected={index === activeIndex}
-                  data-option-index={index}
-                  data-completion-stage={completions.stage}
-                  class={[
-                    'flex w-full items-center justify-between gap-3 rounded-md px-2 py-1.5 text-left text-sm transition-colors',
-                    index === activeIndex
-                      ? 'bg-accent text-accent-foreground'
-                      : 'text-popover-foreground hover:bg-accent/60'
-                  ]}
-                  onmousedown={(event) => event.preventDefault()}
-                  onmouseenter={() => (selectedIndex = index)}
-                  onclick={() => applyCompletion(item)}
-                >
-                  <span class="flex min-w-0 items-baseline gap-2 truncate">
-                    <span
+          <span
+            data-seg-thumb
+            aria-hidden="true"
+            class="seg-thumb option-thumb pointer-events-none absolute top-0 left-0 z-0 rounded-md bg-accent opacity-0"
+          ></span>
+          {#key completions.stage}
+            <div class="completion-stage relative z-10">
+              {#each groupedItems as group (group.label)}
+                <div role="group" aria-labelledby="{id}-group-{group.label.toLowerCase()}">
+                  <div
+                    id="{id}-group-{group.label.toLowerCase()}"
+                    class="px-2 pt-1.5 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase"
+                  >
+                    {group.label}
+                  </div>
+                  {#each group.entries as { item, index } (`${item.kind}:${item.id}`)}
+                    <button
+                      type="button"
+                      id="{id}-opt-{index}"
+                      role="option"
+                      tabindex="-1"
+                      aria-selected={index === activeIndex}
+                      data-option-index={index}
+                      data-completion-stage={completions.stage}
                       class={[
-                        'truncate',
-                        item.kind === 'field' && 'max-w-[60%] font-mono text-[13px] text-[#b4befe]',
-                        item.kind === 'operator' && 'shrink-0 font-mono text-[13px] text-[#f9e2af]',
-                        item.kind === 'value' && 'text-[13px] font-medium text-[#a6e3a1]'
+                        'flex w-full items-center justify-between gap-3 rounded-md px-2 py-1.5 text-left text-sm transition-colors',
+                        index === activeIndex
+                          ? 'text-accent-foreground'
+                          : 'text-popover-foreground hover:bg-accent/45'
                       ]}
+                      onmousedown={(event) => event.preventDefault()}
+                      onmouseenter={() => (selectedIndex = index)}
+                      onclick={() => applyCompletion(item)}
                     >
-                      {item.label}
-                    </span>
-                    {#if item.description}
-                      <span class="truncate text-xs text-muted-foreground">{item.description}</span>
-                    {/if}
-                  </span>
-                  {#if item.detail}
-                    <span class="shrink-0 font-mono text-[11px] text-muted-foreground">
-                      {item.detail}
-                    </span>
-                  {/if}
-                </button>
+                      <span class="flex min-w-0 items-baseline gap-2 truncate">
+                        <span
+                          class={[
+                            'truncate',
+                            item.kind === 'field' &&
+                              'max-w-[60%] font-mono text-[13px] text-primary',
+                            item.kind === 'operator' &&
+                              'shrink-0 font-mono text-[13px] text-[var(--rating)]',
+                            item.kind === 'value' && 'text-[13px] font-medium text-[var(--success)]'
+                          ]}
+                        >
+                          {item.label}
+                        </span>
+                        {#if item.description}
+                          <span class="truncate text-xs text-muted-foreground">
+                            {item.description}
+                          </span>
+                        {/if}
+                      </span>
+                      {#if item.detail}
+                        <span class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                          {item.detail}
+                        </span>
+                      {/if}
+                    </button>
+                  {/each}
+                </div>
               {/each}
             </div>
-          {/each}
+          {/key}
         </div>
         <div class="border-t border-border/60 px-2 py-1 text-[11px] text-muted-foreground">
           Tab / Enter to accept · Enter again to add filter · Esc to close
@@ -411,8 +493,10 @@
       </div>
     {/if}
   </div>
-  {#if commitError}
-    <p id={errorId} role="alert" class="mt-1.5 text-xs text-destructive">{commitError}</p>
+  {#if visibleCommitError}
+    <p id={errorId} role="alert" transition:safeSlide class="mt-1.5 text-xs text-destructive">
+      {visibleCommitError}
+    </p>
   {/if}
 </div>
 
@@ -443,6 +527,38 @@
   @media (max-width: 600px) {
     .search-typography {
       font-size: 16px;
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .option-thumb {
+      transition-duration: 115ms;
+    }
+
+    .completion-stage {
+      animation: completion-stage-in 130ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .search-commit-pulse {
+      animation: search-commit-ring 340ms ease-out;
+    }
+  }
+
+  @keyframes completion-stage-in {
+    from {
+      opacity: 0;
+      transform: translateX(4px);
+    }
+  }
+
+  @keyframes search-commit-ring {
+    0% {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 38%, transparent);
+    }
+    100% {
+      border-color: var(--input);
+      box-shadow: 0 0 0 0 transparent;
     }
   }
 </style>

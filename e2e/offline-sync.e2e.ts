@@ -19,14 +19,16 @@ test.describe('Server-confirmed library', () => {
     const alice = uniqueUser('confirmed-alice');
     await signUp(page, alice);
     const title = `Private tracking ${crypto.randomUUID()}`;
-    await seedMovies(page, [{ title, year: 2024, notes: 'Alice private note', favourite: true }]);
+    await seedMovies(page, [
+      { title, year: 2024, review: 'Alice private review', favourite: true }
+    ]);
 
     const fresh = await browser.newContext();
     const aliceDevice = await fresh.newPage();
     await signIn(aliceDevice, alice);
     await expect(card(aliceDevice, title)).toBeVisible();
     const editor = await editMovie(aliceDevice, title);
-    await expect(editor.getByLabel('Private notes')).toHaveValue('Alice private note');
+    await expect(editor.getByLabel('Review', { exact: true })).toHaveValue('Alice private review');
     await expect(editor.getByRole('button', { name: 'Favourite' })).toHaveAttribute(
       'aria-pressed',
       'true'
@@ -42,12 +44,14 @@ test.describe('Server-confirmed library', () => {
     await add.getByRole('button', { name: /2024.*Add to library$/ }).click();
     await expect(add).toBeHidden();
     const bobEditor = await editMovie(bobPage, title);
-    await expect(bobEditor.getByLabel('Private notes')).toHaveValue('');
-    await bobEditor.getByLabel('Private notes').fill('Bob private note');
+    await expect(bobEditor.getByLabel('Review', { exact: true })).toHaveValue('');
+    await bobEditor.getByLabel('Review', { exact: true }).fill('Bob private review');
     await expect(bobEditor.getByText('Changes saved')).toBeVisible();
     await aliceDevice.reload();
     const aliceEditor = await editMovie(aliceDevice, title);
-    await expect(aliceEditor.getByLabel('Private notes')).toHaveValue('Alice private note');
+    await expect(aliceEditor.getByLabel('Review', { exact: true })).toHaveValue(
+      'Alice private review'
+    );
     await fresh.close();
     await other.close();
   });
@@ -76,13 +80,13 @@ test.describe('Server-confirmed library', () => {
       return route.continue();
     });
 
-    await editor.getByLabel('Private notes').fill('Saved once');
+    await editor.getByLabel('Review', { exact: true }).fill('Saved once');
     await received.promise;
     await expect(editor.getByText('Saving…')).toBeVisible();
     await expect(editor.getByText('Changes saved')).toHaveCount(0);
     gate.resolve();
     await expect(editor.getByRole('button', { name: 'Retry save' })).toBeVisible();
-    await expect(editor.getByLabel('Private notes')).toHaveValue('Saved once');
+    await expect(editor.getByLabel('Review', { exact: true })).toHaveValue('Saved once');
     await editor.getByRole('button', { name: 'Retry save' }).click();
     await expect(editor.getByText('Changes saved')).toBeVisible();
     expect(keys).toHaveLength(2);
@@ -93,7 +97,7 @@ test.describe('Server-confirmed library', () => {
     const device = await fresh.newPage();
     await signIn(device, user);
     const confirmed = await editMovie(device, title);
-    await expect(confirmed.getByLabel('Private notes')).toHaveValue('Saved once');
+    await expect(confirmed.getByLabel('Review', { exact: true })).toHaveValue('Saved once');
     await fresh.close();
   });
 
@@ -137,7 +141,7 @@ test.describe('Server-confirmed library', () => {
       await gate.promise;
       return route.abort('failed');
     });
-    await draft.getByLabel('Private notes').fill('Unsent draft');
+    await draft.getByLabel('Review', { exact: true }).fill('Unsent draft');
     await received.promise;
     const remote = await editMovie(other, title);
     await remote.getByLabel('Status').selectOption('in-progress');
@@ -149,7 +153,7 @@ test.describe('Server-confirmed library', () => {
     );
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await refreshed;
-    await expect(draft.getByLabel('Private notes')).toHaveValue('Unsent draft');
+    await expect(draft.getByLabel('Review', { exact: true })).toHaveValue('Unsent draft');
     await expect(page.locator('.watching button', { hasText: title })).toHaveCount(1);
     gate.resolve();
     await fresh.close();
@@ -220,17 +224,17 @@ test.describe('Server-confirmed library', () => {
       await gate.promise;
       return route.continue();
     });
-    await draft.getByLabel('Private notes').fill('My conflicting draft');
+    await draft.getByLabel('Review', { exact: true }).fill('My conflicting draft');
     await received.promise;
     const remote = await editMovie(other, title);
-    await remote.getByLabel('Private notes').fill('Newer confirmed edit');
+    await remote.getByLabel('Review', { exact: true }).fill('Newer confirmed edit');
     await expect(remote.getByText('Changes saved')).toBeVisible();
     gate.resolve();
     await expect(draft.getByText('Your draft is preserved for copying')).toBeVisible();
     await expect(draft.getByLabel('Conflict draft')).toHaveValue(/My conflicting draft/);
-    await expect(draft.getByLabel('Private notes')).toHaveValue('My conflicting draft');
+    await expect(draft.getByLabel('Review', { exact: true })).toHaveValue('My conflicting draft');
     await draft.getByRole('button', { name: 'Start new edit' }).click();
-    await expect(draft.getByLabel('Private notes')).toHaveValue('Newer confirmed edit');
+    await expect(draft.getByLabel('Review', { exact: true })).toHaveValue('Newer confirmed edit');
     await fresh.close();
   });
 });

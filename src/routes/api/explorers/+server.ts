@@ -1,8 +1,7 @@
-import { createHash } from 'node:crypto';
 import type { RequestHandler } from '@sveltejs/kit';
 import { and, eq } from 'drizzle-orm';
-import { z } from 'zod';
 import { explorerMutationSchema } from '#lib/explorer.ts';
+import { jsonError, parseIdempotentBody } from '#lib/server/api.ts';
 import { db } from '#lib/server/db.ts';
 import {
   ensureExplorers,
@@ -12,9 +11,6 @@ import {
 } from '#lib/server/explorers.ts';
 import { explorerMutations } from '#lib/server/movie-schema.ts';
 
-const uuid = z.uuid().toLowerCase();
-const error = (message: string, status: number) => Response.json({ message }, { status });
-
 export const GET: RequestHandler = async ({ locals }) => {
   const userId = locals.user!.id;
   const explorers = await db.transaction((tx) => ensureExplorers(tx, userId));
@@ -22,36 +18,33 @@ export const GET: RequestHandler = async ({ locals }) => {
 };
 
 export const PUT: RequestHandler = async ({ request, locals }) => {
-  const key = uuid.safeParse(request.headers.get('Idempotency-Key'));
-  if (!key.success) return error('Invalid mutation ID.', 400);
-  const input = explorerMutationSchema.safeParse(await request.json().catch(() => null));
-  if (!input.success) return error(input.error.issues[0].message, 400);
+  const parsed = await parseIdempotentBody(request, explorerMutationSchema);
+  if (!parsed.ok) return parsed.response;
   const userId = locals.user!.id;
-  const mutation = input.data;
-  const payload = createHash('sha256').update(JSON.stringify(mutation)).digest('hex');
+  const { key, data: mutation, payload } = parsed;
 
   return db.transaction(async (tx) => {
     await lockExplorersOwner(tx, userId);
     const [previous] = await tx
       .select()
       .from(explorerMutations)
-      .where(and(eq(explorerMutations.userId, userId), eq(explorerMutations.id, key.data)));
+      .where(and(eq(explorerMutations.userId, userId), eq(explorerMutations.id, key)));
     if (previous) {
       if (previous.payload !== payload)
-        return error('Mutation ID already used for a different operation.', 409);
+        return jsonError('Mutation ID already used for a different operation.', 409);
       const existing = await readExplorer(tx, userId, previous.explorerId);
-      if (!existing) return error('Explorer not found.', 404);
+      if (!existing) return jsonError('Explorer not found.', 404);
       return Response.json(existing);
     }
 
     const current = await readExplorer(tx, userId, mutation.id);
-    if (!current) return error('Explorer not found.', 404);
+    if (!current) return jsonError('Explorer not found.', 404);
     if (current.version !== mutation.version) return Response.json(current, { status: 409 });
 
     const updated = await updateExplorerConfig(tx, userId, current, mutation.working);
     await tx.insert(explorerMutations).values({
       userId,
-      id: key.data,
+      id: key,
       explorerId: current.id,
       payload
     });

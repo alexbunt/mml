@@ -4,7 +4,12 @@
   import { Input } from './components/ui/input/index.js';
   import { Label } from './components/ui/label/index.js';
   import { NativeSelect } from './components/ui/native-select/index.js';
-  import type { ExplorerField, ExplorerFilterGroup, ExplorerFilterNode } from './explorer';
+  import type {
+    ExplorerField,
+    ExplorerFilterGroup,
+    ExplorerFilterNode,
+    ExplorerFilterPredicate
+  } from './explorer';
   import ExplorerFilterGroupEditor from './ExplorerFilterGroup.svelte';
 
   let {
@@ -24,20 +29,76 @@
   } = $props();
 
   const id = $props.id();
+  const fieldById = $derived(new Map(fields.map((field) => [field.id, field])));
   const filterableFields = $derived(
     fields.filter((field) => field.operators.length && isEnabled(field))
   );
+
+  // Stable slot keys for child nodes across structuredClone updates.
+  let nextKey = 1;
+  const childKeys: number[] = [];
+  function syncChildKeys(length: number): number[] {
+    while (childKeys.length < length) childKeys.push(nextKey++);
+    if (childKeys.length > length) childKeys.length = length;
+    return childKeys;
+  }
+
+  function optionDisplayLabels(field: ExplorerField): Map<string, string> {
+    const counts = new Map<string, number>();
+    for (const option of field.options ?? []) {
+      counts.set(option.label, (counts.get(option.label) ?? 0) + 1);
+    }
+    const labels = new Map<string, string>();
+    for (const option of field.options ?? []) {
+      const duplicate = field.category === 'custom' && (counts.get(option.label) ?? 0) > 1;
+      labels.set(option.value, duplicate ? `${option.label} (${option.value})` : option.label);
+    }
+    return labels;
+  }
+
+  function describePredicate(child: ExplorerFilterPredicate) {
+    const field = fieldById.get(child.fieldId);
+    const operator = field?.operators.find((item) => item.id === child.operator);
+    const optionValues = field?.options ? new Set(field.options.map((o) => o.value)) : null;
+    const invalidOption = Boolean(
+      field?.category === 'custom' &&
+      optionValues &&
+      (typeof child.value === 'string'
+        ? !optionValues.has(child.value)
+        : Array.isArray(child.value) && child.value.some((value) => !optionValues.has(value)))
+    );
+    const unknownMultiValues =
+      Array.isArray(child.value) && optionValues
+        ? child.value.filter((value) => !optionValues.has(value))
+        : [];
+    const labels = field?.options ? optionDisplayLabels(field) : null;
+    return { field, operator, invalidOption, optionValues, unknownMultiValues, labels };
+  }
+
+  const childItems = $derived.by(() => {
+    const keys = syncChildKeys(group.children.length);
+    return group.children.map((child, index) => ({
+      key: keys[index],
+      index,
+      child,
+      meta: child.kind === 'predicate' ? describePredicate(child) : null
+    }));
+  });
 
   function updateChild(index: number, child: ExplorerFilterNode) {
     onchange({ ...group, children: group.children.map((item, i) => (i === index ? child : item)) });
   }
   function removeChild(index: number) {
+    syncChildKeys(group.children.length);
+    childKeys.splice(index, 1);
     onchange({ ...group, children: group.children.filter((_, i) => i !== index) });
   }
   function addRule() {
     const field = filterableFields[0];
     if (!field) return;
     const operator = field.operators[0];
+    syncChildKeys(group.children.length);
+    childKeys.push(nextKey++);
     onchange({
       ...group,
       children: [
@@ -52,6 +113,8 @@
     });
   }
   function addGroup() {
+    syncChildKeys(group.children.length);
+    childKeys.push(nextKey++);
     onchange({
       ...group,
       children: [...group.children, { kind: 'group', op: 'all', children: [] }]
@@ -122,9 +185,9 @@
       {/if}
     </div>
   </div>
-  {#if group.children.length}
+  {#if childItems.length}
     <div class="mt-2 grid gap-2">
-      {#each group.children as child, index (index)}
+      {#each childItems as { key, index, child, meta } (key)}
         <div class="min-w-0">
           {#if child.kind === 'group'}
             <ExplorerFilterGroupEditor
@@ -135,26 +198,15 @@
               onchange={(value) => updateChild(index, value)}
               onremove={() => removeChild(index)}
             />
-          {:else}
-            {@const field = fields.find((item) => item.id === child.fieldId)}
-            {@const operator = field?.operators.find((item) => item.id === child.operator)}
-            {@const invalidOption =
-              field?.category === 'custom' &&
-              field.options &&
-              (typeof child.value === 'string'
-                ? !field.options.some((option) => option.value === child.value)
-                : Array.isArray(child.value) &&
-                  child.value.some(
-                    (value) => !field.options?.some((option) => option.value === value)
-                  ))}
-            {#if invalidOption}
+          {:else if meta}
+            {#if meta.invalidOption}
               <p role="alert" class="mb-1 text-[12.5px] text-destructive">
                 This filter references a deleted option. Select a valid value.
               </p>
             {/if}
-            {#if !field || !operator}
+            {#if !meta.field || !meta.operator}
               <p role="alert" class="mb-1 text-[12.5px] text-destructive">
-                This filter cannot be applied: unknown {!field ? 'field' : 'operator'}.
+                This filter cannot be applied: unknown {!meta.field ? 'field' : 'operator'}.
               </p>
             {/if}
             <div class="flex flex-wrap items-center gap-1.5">
@@ -164,7 +216,7 @@
                 class="w-auto max-w-full bg-background text-base sm:text-[13px]"
                 value={child.fieldId}
                 onchange={(event) => {
-                  const next = fields.find((item) => item.id === event.currentTarget.value);
+                  const next = fieldById.get(event.currentTarget.value);
                   if (!next || !next.operators.length) return;
                   const op = next.operators[0];
                   updateChild(index, {
@@ -175,11 +227,11 @@
                   });
                 }}
               >
-                {#if !field}<option value={child.fieldId}>
+                {#if !meta.field}<option value={child.fieldId}>
                     Unknown field: {child.fieldId}
                   </option>{/if}
-                {#if field && !isEnabled(field)}<option value={field.id}>
-                    {field.label} (hidden)
+                {#if meta.field && !isEnabled(meta.field)}<option value={meta.field.id}>
+                    {meta.field.label} (hidden)
                   </option>{/if}
                 {#each filterableFields as item (item.id)}<option value={item.id}>
                     {item.label}{item.category === 'custom' ? ` (${item.id.slice(-8)})` : ''}
@@ -191,23 +243,25 @@
                 class="w-auto max-w-full bg-background text-base sm:text-[13px]"
                 value={child.operator}
                 onchange={(event) => {
-                  const op = field?.operators.find((item) => item.id === event.currentTarget.value);
-                  if (field && op)
+                  const op = meta.field?.operators.find(
+                    (item) => item.id === event.currentTarget.value
+                  );
+                  if (meta.field && op)
                     updateChild(index, {
                       ...child,
                       operator: op.id,
-                      value: defaultValue(field, op.valueType)
+                      value: defaultValue(meta.field, op.valueType)
                     });
                 }}
               >
-                {#if !operator}<option value={child.operator}>
+                {#if !meta.operator}<option value={child.operator}>
                     Unknown operator: {child.operator}
                   </option>{/if}
-                {#each field?.operators ?? [] as item (item.id)}<option value={item.id}>
+                {#each meta.field?.operators ?? [] as item (item.id)}<option value={item.id}>
                     {item.label}
                   </option>{/each}
               </NativeSelect>
-              {#if operator?.valueType === 'number'}
+              {#if meta.operator?.valueType === 'number'}
                 <Input
                   type="number"
                   step="any"
@@ -219,7 +273,7 @@
                       updateChild(index, { ...child, value: event.currentTarget.valueAsNumber });
                   }}
                 />
-              {:else if operator?.valueType === 'boolean'}
+              {:else if meta.operator?.valueType === 'boolean'}
                 <NativeSelect
                   size="sm"
                   aria-label="Value"
@@ -231,9 +285,9 @@
                   <option value="true">True</option>
                   <option value="false">False</option>
                 </NativeSelect>
-              {:else if operator?.valueType === 'strings' && field?.category === 'custom' && field.options}
-                <div aria-label="Values" class="flex flex-wrap gap-2">
-                  {#each field.options as option (option.value)}
+              {:else if meta.operator?.valueType === 'strings' && meta.field?.category === 'custom' && meta.field.options}
+                <div role="group" aria-label="Values" class="flex flex-wrap gap-2">
+                  {#each meta.field.options as option (option.value)}
                     <label>
                       <input
                         type="checkbox"
@@ -248,13 +302,10 @@
                           });
                         }}
                       />
-                      {option.label}{field.options.filter((item) => item.label === option.label)
-                        .length > 1
-                        ? ` (${option.value})`
-                        : ''}
+                      {meta.labels?.get(option.value) ?? option.label}
                     </label>
                   {/each}
-                  {#each Array.isArray(child.value) ? child.value.filter((value) => !field.options?.some((option) => option.value === value)) : [] as value (value)}
+                  {#each meta.unknownMultiValues as value (value)}
                     <button
                       type="button"
                       onclick={() =>
@@ -267,7 +318,7 @@
                     </button>
                   {/each}
                 </div>
-              {:else if operator?.valueType === 'strings'}
+              {:else if meta.operator?.valueType === 'strings'}
                 <Input
                   aria-label="Values, comma separated"
                   class="h-8 w-[170px] max-w-full bg-background px-2.5 text-base sm:text-[13px]"
@@ -282,7 +333,7 @@
                         .filter(Boolean)
                     })}
                 />
-              {:else if operator?.valueType === 'string' && field?.options}
+              {:else if meta.operator?.valueType === 'string' && meta.field?.options}
                 <NativeSelect
                   size="sm"
                   aria-label="Value"
@@ -291,19 +342,16 @@
                   onchange={(event) =>
                     updateChild(index, { ...child, value: event.currentTarget.value })}
                 >
-                  {#if !field.options.some((option) => option.value === child.value)}<option
+                  {#if !meta.optionValues?.has(String(child.value))}<option
                       value={String(child.value)}
                     >
                       Unknown value: {String(child.value)}
                     </option>{/if}
-                  {#each field.options as option (option.value)}<option value={option.value}>
-                      {option.label}{field.category === 'custom' &&
-                      field.options.filter((item) => item.label === option.label).length > 1
-                        ? ` (${option.value})`
-                        : ''}
+                  {#each meta.field.options as option (option.value)}<option value={option.value}>
+                      {meta.labels?.get(option.value) ?? option.label}
                     </option>{/each}
                 </NativeSelect>
-              {:else if operator?.valueType === 'string'}
+              {:else if meta.operator?.valueType === 'string'}
                 <Input
                   aria-label="Value"
                   class="h-8 w-[170px] max-w-full bg-background px-2.5 text-base sm:text-[13px]"
@@ -313,7 +361,7 @@
                   oninput={(event) =>
                     updateChild(index, { ...child, value: event.currentTarget.value })}
                 />
-              {:else if !operator}
+              {:else if !meta.operator}
                 <span class="text-[12.5px] text-muted-foreground">
                   Value: {JSON.stringify(child.value)}
                 </span>

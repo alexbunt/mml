@@ -23,7 +23,13 @@ export type CurrencyAffix = {
   space: boolean;
 };
 
+const affixCache = new Map<string, CurrencyAffix>();
+
 export function currencyAffix(currency: string, locale?: string): CurrencyAffix {
+  const key = `${locale ?? ''}:${currency}`;
+  const cached = affixCache.get(key);
+  if (cached) return cached;
+  let result: CurrencyAffix;
   try {
     const parts = new Intl.NumberFormat(locale, {
       style: 'currency',
@@ -42,10 +48,12 @@ export function currencyAffix(currency: string, locale?: string): CurrencyAffix 
           )
         : [];
     const space = between.some((part) => part.type === 'literal' && /\s/.test(part.value));
-    return { symbol, position, space };
+    result = { symbol, position, space };
   } catch {
-    return { symbol: currency, position: 'prefix', space: true };
+    result = { symbol: currency, position: 'prefix', space: true };
   }
+  affixCache.set(key, result);
+  return result;
 }
 
 export function formatCurrencyValue(value: string, currency: string, locale?: string): string {
@@ -55,4 +63,15 @@ export function formatCurrencyValue(value: string, currency: string, locale?: st
   const sep = space ? ' ' : '';
   const body = position === 'suffix' ? `${abs}${sep}${symbol}` : `${symbol}${sep}${abs}`;
   return negative ? `-${body}` : body;
+}
+
+let cachedCurrencyOptions: { code: string; label: string }[] | null = null;
+
+export function getCurrencyOptions(): readonly { code: string; label: string }[] {
+  if (cachedCurrencyOptions) return cachedCurrencyOptions;
+  cachedCurrencyOptions = [...currencyMinorUnits.keys()].sort().map((code) => {
+    const symbol = currencyAffix(code).symbol;
+    return { code, label: symbol && symbol !== code ? `${code} (${symbol})` : code };
+  });
+  return cachedCurrencyOptions;
 }

@@ -1,12 +1,11 @@
-import { createHash } from 'node:crypto';
 import type { RequestHandler } from '@sveltejs/kit';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { db } from '#lib/server/db.ts';
+import { jsonError, parseIdempotentBody } from '#lib/server/api.ts';
+import { db, type DbTransaction } from '#lib/server/db.ts';
 import { lockExplorersOwner } from '#lib/server/explorers.ts';
 import { explorerFieldMutations, explorerFieldOverrides } from '#lib/server/movie-schema.ts';
 
-const uuid = z.uuid().toLowerCase();
 const mutationSchema = z
   .discriminatedUnion('kind', [
     z.strictObject({
@@ -27,11 +26,8 @@ const mutationSchema = z
       !['title', 'tracked'].includes(mutation.fieldId),
     { message: 'Required fields cannot be disabled.' }
   );
-const error = (message: string, status: number) => Response.json({ message }, { status });
 
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
-
-async function readOverrides(tx: Pick<Tx, 'select'>, userId: string) {
+async function readOverrides(tx: Pick<DbTransaction, 'select'>, userId: string) {
   const rows = await tx
     .select({ fieldId: explorerFieldOverrides.fieldId, enabled: explorerFieldOverrides.enabled })
     .from(explorerFieldOverrides)
@@ -48,12 +44,9 @@ export const GET: RequestHandler = async ({ locals }) => {
 };
 
 export const PUT: RequestHandler = async ({ request, locals }) => {
-  const key = uuid.safeParse(request.headers.get('Idempotency-Key'));
-  if (!key.success) return error('Invalid mutation ID.', 400);
-  const parsed = mutationSchema.safeParse(await request.json().catch(() => null));
-  if (!parsed.success) return error(parsed.error.issues[0].message, 400);
-  const mutation = parsed.data;
-  const payload = createHash('sha256').update(JSON.stringify(mutation)).digest('hex');
+  const parsed = await parseIdempotentBody(request, mutationSchema);
+  if (!parsed.ok) return parsed.response;
+  const { key, data: mutation, payload } = parsed;
   const userId = locals.user!.id;
 
   return db.transaction(async (tx) => {
@@ -61,12 +54,10 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
     const [previous] = await tx
       .select()
       .from(explorerFieldMutations)
-      .where(
-        and(eq(explorerFieldMutations.userId, userId), eq(explorerFieldMutations.id, key.data))
-      );
+      .where(and(eq(explorerFieldMutations.userId, userId), eq(explorerFieldMutations.id, key)));
     if (previous) {
       if (previous.payload !== payload)
-        return error('Mutation ID already used with a different payload.', 409);
+        return jsonError('Mutation ID already used with a different payload.', 409);
       return Response.json(await readOverrides(tx, userId));
     }
     if (mutation.kind === 'reset') {
@@ -80,7 +71,7 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
           set: { enabled: mutation.enabled }
         });
     }
-    await tx.insert(explorerFieldMutations).values({ userId, id: key.data, payload });
+    await tx.insert(explorerFieldMutations).values({ userId, id: key, payload });
     return Response.json(await readOverrides(tx, userId));
   });
 };

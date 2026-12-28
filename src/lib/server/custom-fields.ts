@@ -1,67 +1,29 @@
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, sql } from 'drizzle-orm';
 import {
   customFieldApplies,
   customFieldDefinitionSchema,
   type CustomFieldDefinition,
   type CustomFieldValue
 } from '../custom-fields';
-import { lockCatalogClaims } from './catalog';
-import { db } from './db';
-import { catalog } from './movie-schema';
+import {
+  accessibleEntry,
+  isAccessibleInAncestors,
+  lockCatalogAncestors
+} from './catalog-visibility';
+import { lockAdvisory, type DbTransaction } from './db';
 import {
   customFieldDefinitions,
   customFieldOptions,
   customFieldValues
 } from './custom-fields-schema';
 
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export { accessibleEntry };
 
-export async function lockCustomFieldsOwner(tx: Tx, userId: string) {
-  await tx.execute(
-    sql`select pg_advisory_xact_lock(hashtextextended(${`custom-fields:${userId}`}, 0))`
-  );
+export async function lockCustomFieldsOwner(tx: DbTransaction, userId: string) {
+  await lockAdvisory(tx, `custom-fields:${userId}`);
 }
 
-async function lockEntryClaims(tx: Tx, ids: string[]) {
-  const ancestors = await tx.select({ id: catalog.id }).from(catalog).where(sql`${catalog.id} in (
-    with recursive ancestors as (
-      select id, parent_id from catalog where id in (${sql.join(
-        ids.map((id) => sql`${id}::uuid`),
-        sql`, `
-      )})
-      union
-      select parent.id, parent.parent_id from catalog parent join ancestors child on child.parent_id = parent.id
-    ) select id from ancestors
-  )`);
-  await lockCatalogClaims(tx, [...ids, ...ancestors.map((row) => row.id)], []);
-}
-
-// Lock the entry and its ancestors against Block and Removal until the transaction ends.
-export async function accessibleEntry(tx: Tx, entryId: string) {
-  await lockEntryClaims(tx, [entryId]);
-  const rows = await tx
-    .select({ id: catalog.id, format: catalog.format, blocked: catalog.blocked })
-    .from(catalog)
-    .where(
-      sql`${catalog.id} in (
-      with recursive ancestors as (
-        select id, parent_id from catalog where id = ${entryId}::uuid
-        union
-        select parent.id, parent.parent_id from catalog parent join ancestors child on child.parent_id = parent.id
-      ) select id from ancestors
-    )`
-    )
-    .orderBy(
-      sql`case when ${catalog.parentId} is null then 0
-      when ${catalog.format} in ('season', 'volume', 'issue') then 1 else 2 end`,
-      asc(catalog.id)
-    )
-    .for('share');
-  const entry = rows.find((row) => row.id === entryId);
-  return entry && !rows.some((row) => row.blocked) ? entry : null;
-}
-
-export async function readDefinitions(tx: Tx, userId: string) {
+export async function readDefinitions(tx: DbTransaction, userId: string) {
   const rows = await tx
     .select()
     .from(customFieldDefinitions)
@@ -72,6 +34,12 @@ export async function readDefinitions(tx: Tx, userId: string) {
     .from(customFieldOptions)
     .where(eq(customFieldOptions.userId, userId))
     .orderBy(asc(customFieldOptions.position), asc(customFieldOptions.id));
+  const optionsByField = new Map<string, { id: string; label: string }[]>();
+  for (const option of options) {
+    const list = optionsByField.get(option.fieldId) ?? [];
+    list.push({ id: option.id, label: option.label });
+    optionsByField.set(option.fieldId, list);
+  }
   return rows.map((row) =>
     customFieldDefinitionSchema.parse({
       id: row.id,
@@ -81,18 +49,19 @@ export async function readDefinitions(tx: Tx, userId: string) {
       version: row.version,
       ...(row.type === 'currency' ? { currency: row.currency } : {}),
       ...(row.type === 'single-choice' || row.type === 'multiple-choice'
-        ? {
-            options: options
-              .filter((option) => option.fieldId === row.id)
-              .map(({ id, label }) => ({ id, label }))
-          }
+        ? { options: optionsByField.get(row.id) ?? [] }
         : {})
     })
   );
 }
 
-export async function readValues(tx: Tx, userId: string) {
-  return tx
+export async function readValue(
+  tx: DbTransaction,
+  userId: string,
+  entryId: string,
+  fieldId: string
+) {
+  const [row] = await tx
     .select({
       entryId: customFieldValues.entryId,
       fieldId: customFieldValues.fieldId,
@@ -100,81 +69,89 @@ export async function readValues(tx: Tx, userId: string) {
       version: customFieldValues.version
     })
     .from(customFieldValues)
-    .where(eq(customFieldValues.userId, userId));
+    .where(
+      and(
+        eq(customFieldValues.userId, userId),
+        eq(customFieldValues.entryId, entryId),
+        eq(customFieldValues.fieldId, fieldId)
+      )
+    );
+  return row ?? null;
 }
 
-export async function definitionsWithCounts(tx: Tx, userId: string) {
-  const definitions = await readDefinitions(tx, userId);
-  const values = await readValues(tx, userId);
-  return definitions.map((definition) => ({
-    ...definition,
-    affectedEntries: values.filter(
-      (value) => value.fieldId === definition.id && value.value !== null
-    ).length
-  }));
-}
-
-export async function readCustomFields(tx: Tx, userId: string, entryId?: string) {
-  const initialValues = await readValues(tx, userId);
-  const ids = [
-    ...new Set([...initialValues.map((value) => value.entryId), ...(entryId ? [entryId] : [])])
-  ];
-  if (!ids.length) return { definitions: await definitionsWithCounts(tx, userId), values: [] };
-  await lockEntryClaims(tx, ids);
+export async function countAffectedEntries(
+  tx: DbTransaction,
+  userId: string,
+  fieldId?: string
+): Promise<Map<string, number>> {
   const rows = await tx
     .select({
-      id: catalog.id,
-      parentId: catalog.parentId,
-      format: catalog.format,
-      blocked: catalog.blocked
+      fieldId: customFieldValues.fieldId,
+      count: sql<number>`count(*)::int`
     })
-    .from(catalog)
+    .from(customFieldValues)
     .where(
-      sql`${catalog.id} in (
-      with recursive ancestors as (
-        select id, parent_id from catalog where id in (${sql.join(
-          ids.map((id) => sql`${id}::uuid`),
-          sql`, `
-        )})
-        union
-        select parent.id, parent.parent_id from catalog parent join ancestors child on child.parent_id = parent.id
-      ) select id from ancestors
-    )`
+      and(
+        eq(customFieldValues.userId, userId),
+        isNotNull(customFieldValues.value),
+        fieldId ? eq(customFieldValues.fieldId, fieldId) : undefined
+      )
     )
-    .orderBy(
-      sql`case when ${catalog.parentId} is null then 0
-      when ${catalog.format} in ('season', 'volume', 'issue') then 1 else 2 end`,
-      asc(catalog.id)
-    )
-    .for('share');
-  const values = await readValues(tx, userId);
-  const definitions = (await readDefinitions(tx, userId)).map((definition) => ({
+    .groupBy(customFieldValues.fieldId);
+  return new Map(rows.map((row) => [row.fieldId, row.count]));
+}
+
+export async function definitionsWithCounts(tx: DbTransaction, userId: string) {
+  const definitions = await readDefinitions(tx, userId);
+  const counts = await countAffectedEntries(tx, userId);
+  return definitions.map((definition) => ({
     ...definition,
-    affectedEntries: values.filter(
-      (value) => value.fieldId === definition.id && value.value !== null
-    ).length
+    affectedEntries: counts.get(definition.id) ?? 0
   }));
-  const candidates = entryId ? values.filter((value) => value.entryId === entryId) : values;
-  const entries = new Map(rows.map((row) => [row.id, row]));
+}
+
+export async function readCustomFields(tx: DbTransaction, userId: string, entryId?: string) {
+  const candidates = await tx
+    .select({
+      entryId: customFieldValues.entryId,
+      fieldId: customFieldValues.fieldId,
+      value: customFieldValues.value,
+      version: customFieldValues.version
+    })
+    .from(customFieldValues)
+    .where(
+      and(
+        eq(customFieldValues.userId, userId),
+        entryId ? eq(customFieldValues.entryId, entryId) : undefined
+      )
+    );
+  const ids = [
+    ...new Set([...candidates.map((value) => value.entryId), ...(entryId ? [entryId] : [])])
+  ];
+  const entries = ids.length ? await lockCatalogAncestors(tx, ids) : new Map();
+  if (entryId && !isAccessibleInAncestors(entryId, entries)) return null;
+
+  const definitions = await definitionsWithCounts(tx, userId);
+  if (!candidates.length) return { definitions, values: [] };
+
   const fields = new Map(definitions.map((definition) => [definition.id, definition]));
   return {
     definitions,
     values: candidates.filter((value) => {
       const entry = entries.get(value.entryId);
       const definition = fields.get(value.fieldId);
-      if (!entry || !definition || !customFieldApplies(definition, entry.format)) return false;
-      let current: typeof entry | undefined = entry;
-      while (current) {
-        if (current.blocked) return false;
-        current = current.parentId ? entries.get(current.parentId) : undefined;
-      }
-      return true;
+      return (
+        !!entry &&
+        !!definition &&
+        customFieldApplies(definition, entry.format) &&
+        isAccessibleInAncestors(value.entryId, entries)
+      );
     })
   };
 }
 
 export async function saveDefinition(
-  tx: Tx,
+  tx: DbTransaction,
   userId: string,
   definition: CustomFieldDefinition,
   position: number,
@@ -218,7 +195,7 @@ export async function saveDefinition(
 }
 
 export async function removeChoiceValues(
-  tx: Tx,
+  tx: DbTransaction,
   userId: string,
   previous: CustomFieldDefinition,
   next: CustomFieldDefinition
@@ -233,9 +210,23 @@ export async function removeChoiceValues(
     previous.options.filter((option) => !allowed.has(option.id)).map((option) => option.id)
   );
   if (!removed.size) return;
-  const values = await readValues(tx, userId);
+  const values = await tx
+    .select({
+      entryId: customFieldValues.entryId,
+      fieldId: customFieldValues.fieldId,
+      value: customFieldValues.value,
+      version: customFieldValues.version
+    })
+    .from(customFieldValues)
+    .where(
+      and(
+        eq(customFieldValues.userId, userId),
+        eq(customFieldValues.fieldId, previous.id),
+        isNotNull(customFieldValues.value)
+      )
+    );
   for (const row of values) {
-    if (row.fieldId !== previous.id || row.value === null) continue;
+    if (row.value === null) continue;
     let value: CustomFieldValue = row.value;
     if (previous.type === 'single-choice' && typeof value === 'string' && removed.has(value))
       value = null;

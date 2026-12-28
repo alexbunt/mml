@@ -1,8 +1,13 @@
 import type { RequestHandler } from '@sveltejs/kit';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { partId, type CatalogEntry } from '#lib/catalog.ts';
-import { newTracking, type LibraryEntry } from '#lib/tracking.ts';
+import { deepEqual } from '#lib/deep-equal.ts';
+import { jsonError, parseIdempotentBody } from '#lib/server/api.ts';
+import {
+  createCatalogMembership,
+  replayCatalogMembership
+} from '#lib/server/catalog-membership.ts';
 import {
   catalogEntryColumns,
   findCatalogClaims,
@@ -11,13 +16,17 @@ import {
   lockCatalogClaims,
   reconcileTmdbEpisode,
   reconcileTmdbSeason,
-  reconcileTmdbSeries,
-  trackingColumns,
-  trackingValues
+  reconcileTmdbSeries
 } from '#lib/server/catalog.ts';
-import { db } from '#lib/server/db.ts';
-import { catalog, catalogMutations, tracking } from '#lib/server/movie-schema.ts';
-import { tmdb, tvSeasonDetail, tvSeriesDetail } from '#lib/server/tmdb.ts';
+import { db, lockAdvisory } from '#lib/server/db.ts';
+import { catalog, catalogMutations } from '#lib/server/movie-schema.ts';
+import {
+  tmdb,
+  tmdbSeasonSchemaFor,
+  tmdbSeriesSchemaFor,
+  type TmdbSeasonEpisodesDetail,
+  type TmdbSeriesDetail
+} from '#lib/server/tmdb.ts';
 import { seasonEpisodesLoaded } from '#lib/tv.ts';
 
 const importSchema = z.strictObject({
@@ -45,23 +54,26 @@ class ImportConverge extends Error {
 
 export const POST: RequestHandler = async ({ request, locals }) => {
   const userId = locals.user!.id;
-  const keyHeader = z.uuid().safeParse(request.headers.get('Idempotency-Key'));
-  if (!keyHeader.success)
-    return Response.json({ message: 'Invalid mutation ID.' }, { status: 400 });
-  const input = importSchema.safeParse(await request.json().catch(() => null));
-  if (!input.success)
-    return Response.json({ message: input.error.issues[0].message }, { status: 400 });
-  const mutationId = keyHeader.data.toLowerCase();
+  const parsed = await parseIdempotentBody(request, importSchema);
+  if (!parsed.ok) return parsed.response;
+  const { key: mutationId, data: inputData, payload } = parsed;
 
   // Check if this mutation was already acknowledged before hitting TMDB.
   const [already] = await db
-    .select({ entryId: catalogMutations.entryId })
+    .select({
+      entryId: catalogMutations.entryId,
+      kind: catalogMutations.kind,
+      payload: catalogMutations.payload
+    })
     .from(catalogMutations)
     .where(and(eq(catalogMutations.userId, userId), eq(catalogMutations.id, mutationId)));
+  if (already && already.kind === 'catalog-tv' && already.payload && already.payload !== payload) {
+    return jsonError('Mutation ID already used for a different operation.', 409);
+  }
   const reference = {
     provider: 'tmdb',
     mediaType: 'tv',
-    externalId: String(input.data.tmdbId)
+    externalId: String(inputData.tmdbId)
   } as const;
   const claims = already ? [] : await findCatalogClaims(db, [], [reference]);
   let [snapshot] = claims.length
@@ -82,41 +94,22 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         .where(and(eq(catalog.parentId, snapshot.id), eq(catalog.format, 'season')))
     : [];
   let converging = false;
-  let detail: z.infer<typeof tvSeriesDetail> | null = null;
+  let detail: TmdbSeriesDetail | null = null;
   let fetchError: unknown;
-  const seasonDetails: z.infer<typeof tvSeasonDetail>[] = [];
+  const seasonDetails: TmdbSeasonEpisodesDetail[] = [];
   const fetchHierarchy = async () => {
     detail = null;
     fetchError = undefined;
     seasonDetails.length = 0;
     try {
-      detail = await tmdb(
-        'tv/' + input.data.tmdbId,
-        tvSeriesDetail.refine((value) =>
-          value.series.references.some(
-            (ref) =>
-              ref.provider === 'tmdb' &&
-              ref.mediaType === 'tv' &&
-              ref.externalId === String(input.data.tmdbId)
-          )
-        )
-      );
+      detail = await tmdb('tv/' + inputData.tmdbId, tmdbSeriesSchemaFor(inputData.tmdbId));
       for (let i = 0; i < detail.seasons.length; i += 4) {
         const batch = detail.seasons.slice(i, i + 4);
         const loaded = await Promise.all(
           batch.map(async (season) => {
             const value = await tmdb(
-              `tv/${input.data.tmdbId}/season/${season.number}`,
-              tvSeasonDetail.refine(
-                (value) =>
-                  value.seasonNumber === season.number &&
-                  season.references.some(
-                    (ref) =>
-                      ref.provider === 'tmdb' &&
-                      ref.mediaType === 'tv-season' &&
-                      ref.externalId === String(value.seasonId)
-                  )
-              )
+              `tv/${inputData.tmdbId}/season/${season.number}`,
+              tmdbSeasonSchemaFor(season, season.number)
             );
             if (season.episodeCount !== undefined && value.episodes.length < season.episodeCount)
               throw new ImportConflict('TMDB season inventory is incomplete. Try again.', 503);
@@ -133,16 +126,21 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 
   const runImport = () =>
     db.transaction(async (tx) => {
-      await tx.execute(
-        sql`select pg_advisory_xact_lock(hashtextextended(${`${userId}:${mutationId}`}, 0))`
-      );
+      await lockAdvisory(tx, `${userId}:${mutationId}`);
       const [previous] = await tx
-        .select({ entry: catalogEntryColumns, track: catalogMutations.collect })
+        .select({
+          entry: catalogEntryColumns,
+          track: catalogMutations.collect,
+          kind: catalogMutations.kind,
+          payload: catalogMutations.payload
+        })
         .from(catalogMutations)
         .innerJoin(catalog, eq(catalog.id, catalogMutations.entryId))
         .where(and(eq(catalogMutations.userId, userId), eq(catalogMutations.id, mutationId)));
 
       if (previous) {
+        if (previous.kind === 'catalog-tv' && previous.payload && previous.payload !== payload)
+          throw new ImportConflict('Mutation ID already used for a different operation.', 409);
         const entry = previous.entry as CatalogEntry;
         const seasons = (await tx
           .select(catalogEntryColumns)
@@ -165,25 +163,11 @@ export const POST: RequestHandler = async ({ request, locals }) => {
                 )
               )) as EpisodeEntry[])
           : [];
-        if (!previous.track) return { entry, seasons, episodes, library: null };
-        await tx.execute(
-          sql`select pg_advisory_xact_lock(hashtextextended(${`tracking:${userId}`}, 0))`
-        );
-        const [row] = await tx
-          .select(trackingColumns)
-          .from(tracking)
-          .where(
-            and(
-              eq(tracking.userId, userId),
-              eq(tracking.entryId, entry.id),
-              eq(tracking.deleted, false)
-            )
-          );
         return {
           entry,
           seasons,
           episodes,
-          library: row ? ({ entry, tracking: row } satisfies LibraryEntry) : null
+          library: await replayCatalogMembership(tx, userId, entry, previous.track)
         };
       }
 
@@ -261,8 +245,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
           existing.year === planned.year &&
           existing.poster === planned.poster &&
           existing.overview === planned.overview &&
-          JSON.stringify(existing.metadata) === JSON.stringify(planned.metadata) &&
-          JSON.stringify(existing.references) === JSON.stringify(planned.references);
+          deepEqual(existing.metadata, planned.metadata) &&
+          deepEqual(existing.references, planned.references);
         let complete =
           root?.format === 'series' &&
           !!root.metadata.refreshedAt &&
@@ -345,51 +329,19 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         }
       }
 
-      await tx
-        .insert(catalogMutations)
-        .values({ userId, id: mutationId, entryId: entry.id, collect: input.data.track });
-      if (!input.data.track) return { entry, seasons, episodes, library: null };
-
-      await tx.execute(
-        sql`select pg_advisory_xact_lock(hashtextextended(${`tracking:${userId}`}, 0))`
-      );
-      const initial = trackingValues(newTracking(entry, Date.now()));
-      const [tracked] = await tx
-        .insert(tracking)
-        .values({ ...initial, userId, entryId: entry.id, version: 1 })
-        .onConflictDoUpdate({
-          target: [tracking.userId, tracking.entryId],
-          set: {
-            deleted: false,
-            queueOrder: sql`case when ${tracking.status} = 'queued' then (
-            select coalesce(max(q.queue_order), 0) + 1
-            from tracking q
-            where q.user_id = ${userId} and q.deleted = false and q.status = 'queued'
-          ) else ${tracking.queueOrder} end`,
-            version: sql`${tracking.version} + 1`,
-            lastMutationId: null
-          },
-          setWhere: eq(tracking.deleted, true)
-        })
-        .returning(trackingColumns);
-      if (tracked) {
-        return {
-          entry,
-          seasons,
-          episodes,
-          library: { entry, tracking: tracked } satisfies LibraryEntry
-        };
-      }
-
-      const [existing] = await tx
-        .select(trackingColumns)
-        .from(tracking)
-        .where(and(eq(tracking.userId, userId), eq(tracking.entryId, entry.id)));
+      await tx.insert(catalogMutations).values({
+        userId,
+        id: mutationId,
+        entryId: entry.id,
+        collect: inputData.track,
+        kind: 'catalog-tv',
+        payload
+      });
       return {
         entry,
         seasons,
         episodes,
-        library: { entry, tracking: existing } satisfies LibraryEntry
+        library: await createCatalogMembership(tx, userId, entry, inputData.track)
       };
     });
 

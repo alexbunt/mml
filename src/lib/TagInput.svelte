@@ -1,4 +1,12 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
+  import {
+    CHIP_ENTER_DURATION,
+    chipSmolderOut,
+    clearSmolderState,
+    prefersReducedMotion
+  } from './motion';
   import TagChip from './TagChip.svelte';
   import { splitTagDraft } from './tag-colors';
 
@@ -29,11 +37,71 @@
   } = $props();
 
   const locked = $derived(disabled || readonly);
+  const enteringTags = new SvelteSet<string>();
+  const enterTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const burnOrigins = new Map<string, { x: number; y: number }>();
 
-  function removeTag(target: string) {
+  onDestroy(() => {
+    for (const timer of enterTimers.values()) clearTimeout(timer);
+    enterTimers.clear();
+  });
+
+  function markEntering(added: readonly string[]) {
+    if (prefersReducedMotion()) return;
+    for (const tag of added) {
+      const prev = enterTimers.get(tag);
+      if (prev !== undefined) clearTimeout(prev);
+      enteringTags.add(tag);
+      enterTimers.set(
+        tag,
+        setTimeout(() => {
+          enteringTags.delete(tag);
+          enterTimers.delete(tag);
+        }, CHIP_ENTER_DURATION)
+      );
+    }
+  }
+
+  function clearEntering(tag: string) {
+    const prev = enterTimers.get(tag);
+    if (prev !== undefined) {
+      clearTimeout(prev);
+      enterTimers.delete(tag);
+    }
+    enteringTags.delete(tag);
+  }
+
+  function burnOut(node: Element, { tag, gap }: { tag: string; gap: number }) {
+    const origin = burnOrigins.get(tag);
+    burnOrigins.delete(tag);
+    return chipSmolderOut(node, {
+      gap,
+      origin,
+      defaultRightInset: compact ? 9 : 11
+    });
+  }
+
+  function removeTag(target: string, event?: MouseEvent) {
     if (locked) return;
+    if (
+      event &&
+      (event.clientX !== 0 || event.clientY !== 0) &&
+      event.currentTarget instanceof Element
+    ) {
+      const slot =
+        event.currentTarget.closest('.tag-slot') ?? event.currentTarget.closest('[data-tag-chip]');
+      if (slot) {
+        const rect = slot.getBoundingClientRect();
+        burnOrigins.set(target, {
+          x: event.clientX - rect.left,
+          y: event.clientY - rect.top
+        });
+      }
+    }
+    clearEntering(target);
     tags = tags.filter((tag) => tag !== target);
     onChange?.(tags);
+    ref?.focus({ preventScroll: true });
   }
 
   function commitDraft() {
@@ -44,6 +112,7 @@
       return false;
     }
     if (!tags.includes(cleaned)) {
+      markEntering([cleaned]);
       tags = [...tags, cleaned];
       onChange?.(tags);
     }
@@ -54,7 +123,10 @@
   function handleInput(event: Event & { currentTarget: HTMLInputElement }) {
     const raw = event.currentTarget.value;
     if (raw.includes(',')) {
+      const previous = new Set(tags);
       const split = splitTagDraft(tags, raw);
+      const added = split.tags.filter((tag) => !previous.has(tag));
+      if (added.length) markEntering(added);
       tags = split.tags;
       draft = split.draft;
       // Keep the DOM input immediately synchronized with the post-comma draft.
@@ -69,6 +141,8 @@
     if (locked) return;
     if (event.key === 'Backspace' && draft === '' && tags.length > 0) {
       event.preventDefault();
+      const target = tags[tags.length - 1];
+      clearEntering(target);
       tags = tags.slice(0, -1);
       onChange?.(tags);
     } else if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && commitOnEnter) {
@@ -95,13 +169,33 @@
   }}
 >
   {#each tags as tag (tag)}
-    <TagChip
-      {tag}
-      size={compact ? 'sm' : 'default'}
-      removable
-      disabled={locked}
-      onRemove={removeTag}
-    />
+    <span
+      class="tag-slot chip-slot relative inline-flex max-w-full shrink-0 items-center"
+      out:burnOut={{ tag, gap: compact ? 4 : 6 }}
+      onintrostart={(event) => {
+        const node = event.currentTarget;
+        node.removeAttribute('inert');
+        node.removeAttribute('aria-hidden');
+        node.style.pointerEvents = '';
+        clearSmolderState(node);
+      }}
+      onoutrostart={(event) => {
+        const node = event.currentTarget;
+        node.setAttribute('inert', '');
+        node.setAttribute('aria-hidden', 'true');
+        node.style.pointerEvents = 'none';
+      }}
+      onoutroend={(event) => clearSmolderState(event.currentTarget)}
+    >
+      <TagChip
+        {tag}
+        size={compact ? 'sm' : 'default'}
+        removable
+        entering={enteringTags.has(tag)}
+        disabled={locked}
+        onRemove={removeTag}
+      />
+    </span>
   {/each}
   <input
     bind:this={ref}

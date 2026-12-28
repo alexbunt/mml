@@ -1,14 +1,12 @@
 import { z } from 'zod';
-import { catalogEntrySchema } from './catalog';
+import { catalogFormats, type CatalogFormat } from './catalog';
 import { currencyMinorUnits } from './iso-currency';
 
 const id = z.uuid().toLowerCase();
 const label = z.string().trim().min(1);
-const catalogFormats = new Set<string>(
-  catalogEntrySchema.options.map((entry) => entry.shape.format.value)
-);
+const mediaTypeSchema = z.enum(catalogFormats);
 const mediaTypes = z
-  .array(z.string().refine((value) => catalogFormats.has(value), 'Invalid media type'))
+  .array(mediaTypeSchema)
   .refine((values) => new Set(values).size === values.length)
   .nullable();
 const option = z.strictObject({ id, label });
@@ -33,6 +31,13 @@ export const customFieldDefinitionSchema = z.discriminatedUnion('type', [
 export type CustomFieldDefinition = z.infer<typeof customFieldDefinitionSchema>;
 export type CustomFieldValue = string | number | boolean | string[] | null;
 
+export const userFacingCustomFieldFormats: readonly CatalogFormat[] = [
+  'movie',
+  'series',
+  'season',
+  'episode'
+];
+
 export function customFieldDefinitionUpdateSchema(previous: CustomFieldDefinition) {
   return customFieldDefinitionSchema.refine(
     (next) =>
@@ -44,20 +49,34 @@ export function customFieldDefinitionUpdateSchema(previous: CustomFieldDefinitio
   );
 }
 
-export function customFieldApplies(definition: CustomFieldDefinition, mediaType: string) {
-  return definition.mediaTypes === null || definition.mediaTypes.includes(mediaType);
+export function customFieldApplies(
+  definition: CustomFieldDefinition,
+  mediaType: CatalogFormat | string
+) {
+  return (
+    definition.mediaTypes === null || definition.mediaTypes.includes(mediaType as CatalogFormat)
+  );
 }
 
-function isCalendarDate(value: string) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-  if (!match) return false;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  if (year === 0 || month < 1 || month > 12 || day < 1) return false;
-  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  return day <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+export function customOptionLabels(
+  options: readonly { id: string; label: string }[]
+): Map<string, string> {
+  const counts = new Map<string, number>();
+  for (const item of options) {
+    const key = item.label.trim().toLowerCase();
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const labels = new Map<string, string>();
+  for (const item of options) {
+    const duplicate = (counts.get(item.label.trim().toLowerCase()) ?? 0) > 1;
+    labels.set(item.id, duplicate ? `${item.label} (${item.id.slice(0, 6)})` : item.label);
+  }
+  return labels;
 }
+
+const calendarDateSchema = z.iso
+  .date()
+  .refine((value) => !value.startsWith('0000-'), 'Invalid calendar date');
 
 export function customFieldValueSchema(
   definition: CustomFieldDefinition
@@ -87,7 +106,10 @@ export function customFieldValueSchema(
     case 'date':
       return z
         .string()
-        .refine((value) => value === '' || isCalendarDate(value), 'Invalid calendar date')
+        .refine(
+          (value) => value === '' || calendarDateSchema.safeParse(value).success,
+          'Invalid calendar date'
+        )
         .transform((value) => (value === '' ? null : value))
         .nullable();
     case 'checkbox':

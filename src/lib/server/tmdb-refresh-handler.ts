@@ -8,39 +8,39 @@ import {
   lockCatalogClaims,
   refreshTmdbMovieInDb
 } from './catalog';
-import type { db } from './db';
+import type { DbTransaction } from './db';
 import { registerFetchHandler, type FetchHandler, type FetchHandlerResult } from './fetch-queue';
 import { catalog, fetchJobs } from './movie-schema';
-import { film, tmdbSafe, tvSeasonDetail, tvSeriesDetail, type TmdbFetchResult } from './tmdb';
+import {
+  tmdbMovieSchemaFor,
+  tmdbSafe,
+  tmdbSeasonSchemaFor,
+  tmdbSeriesSchemaFor,
+  type TmdbSeasonEpisodesDetail
+} from './tmdb';
+import { fetchFailure } from './tmdb-fetch-result';
 
 export const TMDB_TV_REFRESH_KIND = 'tmdb.tv_refresh';
 export const TMDB_MOVIE_REFRESH_KIND = 'tmdb.movie_refresh';
 
-function fetchFailure(
-  result: Extract<TmdbFetchResult<unknown>, { ok: false }>
-): FetchHandlerResult {
-  if (result.kind === 'unconfigured') return { kind: 'permanent', message: result.message };
-  if (result.kind === 'rate_limited')
-    return { kind: 'rate_limited', message: result.message, retryAfterMs: result.retryAfterMs };
-  if (result.kind === 'not_found') return { kind: 'permanent', message: result.message };
-  return { kind: 'retryable', message: result.message };
-}
-
 type RefreshContext = Parameters<FetchHandler['run']>[1];
-type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+class PermanentRefreshError extends Error {}
 
 function renewRefreshLease({ database, job }: RefreshContext) {
   // A refresh may span many rate-limited requests. Renew only while this worker owns the lease.
-  return setInterval(() => {
+  const timer = setInterval(() => {
     void database
       .update(fetchJobs)
       .set({ leasedUntil: new Date(Date.now() + 60_000) })
       .where(and(eq(fetchJobs.id, job.id), eq(fetchJobs.leaseToken, job.leaseToken!)))
       .catch(() => {});
   }, 20_000);
+  timer.unref?.();
+  return timer;
 }
 
-async function lockRefreshLease(tx: Transaction, job: RefreshContext['job']) {
+async function lockRefreshLease(tx: DbTransaction, job: RefreshContext['job']) {
   // Lock the lease through all catalog writes; expired owners must never publish.
   const [lease] = await tx
     .select({ id: fetchJobs.id })
@@ -78,40 +78,23 @@ export async function refreshTmdbSeries(
       .select({ revision: catalog.revision })
       .from(catalog)
       .where(eq(catalog.id, seriesId));
-    if (!snapshot) return { kind: 'retryable', message: 'Series not found.' };
+    if (!snapshot) return { kind: 'permanent', message: 'Series not found.' };
     const seasonSnapshots = await database
       .select({ id: catalog.id, revision: catalog.revision })
       .from(catalog)
       .where(and(eq(catalog.parentId, seriesId), eq(catalog.format, 'season')));
-    const detail = await fetcher(
-      `tv/${tmdbSeriesId}`,
-      tvSeriesDetail.refine((value) =>
-        value.series.references.some(
-          (ref) =>
-            ref.provider === 'tmdb' &&
-            ref.mediaType === 'tv' &&
-            ref.externalId === String(tmdbSeriesId)
-        )
-      ),
-      { lane: 'background', endpoint: 'tv-detail' }
-    );
+    const detail = await fetcher(`tv/${tmdbSeriesId}`, tmdbSeriesSchemaFor(tmdbSeriesId), {
+      lane: 'background',
+      endpoint: 'tv-detail'
+    });
     if (!detail.ok) return fetchFailure(detail);
-    const seasons: z.infer<typeof tvSeasonDetail>[] = [];
+    const seasons: TmdbSeasonEpisodesDetail[] = [];
     const shortSeasons = new Set<number>();
     let incomplete = false;
     for (const season of detail.data.seasons) {
       const result = await fetcher(
         `tv/${tmdbSeriesId}/season/${season.number}`,
-        tvSeasonDetail.refine(
-          (value) =>
-            value.seasonNumber === season.number &&
-            season.references.some(
-              (ref) =>
-                ref.provider === 'tmdb' &&
-                ref.mediaType === 'tv-season' &&
-                ref.externalId === String(value.seasonId)
-            )
-        ),
+        tmdbSeasonSchemaFor(season, season.number),
         { lane: 'background', endpoint: 'tv-season' }
       );
       if (!result.ok) return fetchFailure(result);
@@ -166,18 +149,20 @@ export async function refreshTmdbSeries(
         false
       );
       if ('status' in series || series.entry.id !== seriesId)
-        throw new Error('TMDB series identity conflict.');
+        throw new PermanentRefreshError('TMDB series identity conflict.');
       for (const season of seasons) {
         const savedSeason = series.seasons.find(
           (entry) => entry.metadata.number === season.seasonNumber
         );
-        if (!savedSeason) throw new Error('TMDB season identity conflict.');
+        if (!savedSeason) throw new PermanentRefreshError('TMDB season identity conflict.');
         const saved = await importTmdbTvSeason(tx, savedSeason.id, season.episodes);
-        if ('status' in saved) throw new Error(saved.message);
+        if ('status' in saved) throw new PermanentRefreshError(saved.message);
         if (shortSeasons.has(season.seasonNumber)) {
+          const nextMetadata = { ...saved.season.metadata };
+          delete nextMetadata.loadedEpisodeNumbers;
           await tx
             .update(catalog)
-            .set({ metadata: { ...saved.season.metadata, loadedEpisodeNumbers: undefined } })
+            .set({ metadata: nextMetadata })
             .where(eq(catalog.id, savedSeason.id));
         }
       }
@@ -185,6 +170,11 @@ export async function refreshTmdbSeries(
         ? { kind: 'retryable', message: 'TMDB season inventory is incomplete.' }
         : { kind: 'ok' };
     });
+  } catch (error) {
+    if (error instanceof PermanentRefreshError) {
+      return { kind: 'permanent', message: error.message };
+    }
+    throw error;
   } finally {
     clearInterval(renew);
   }
@@ -203,26 +193,23 @@ export async function refreshTmdbMovie(
 ): Promise<FetchHandlerResult> {
   const renew = renewRefreshLease({ database, job });
   try {
-    const detail = await fetcher(
-      `movie/${tmdbMovieId}`,
-      film.refine((value) =>
-        value.references.some(
-          (ref) =>
-            ref.provider === 'tmdb' &&
-            ref.mediaType === 'movie' &&
-            ref.externalId === String(tmdbMovieId)
-        )
-      ),
-      { lane: 'background', endpoint: 'movie-detail' }
-    );
+    const detail = await fetcher(`movie/${tmdbMovieId}`, tmdbMovieSchemaFor(tmdbMovieId), {
+      lane: 'background',
+      endpoint: 'movie-detail'
+    });
     if (!detail.ok) return fetchFailure(detail);
     return await database.transaction(async (tx): Promise<FetchHandlerResult> => {
       if (!(await lockRefreshLease(tx, job)))
         return { kind: 'retryable', message: 'Refresh lease expired.' };
       const saved = await refreshTmdbMovieInDb(tx, movieId, detail.data, new Date().toISOString());
-      if ('status' in saved) throw new Error('TMDB movie identity conflict.');
+      if ('status' in saved) throw new PermanentRefreshError('TMDB movie identity conflict.');
       return { kind: 'ok' };
     });
+  } catch (error) {
+    if (error instanceof PermanentRefreshError) {
+      return { kind: 'permanent', message: error.message };
+    }
+    throw error;
   } finally {
     clearInterval(renew);
   }
@@ -238,6 +225,6 @@ registerFetchHandler(TMDB_MOVIE_REFRESH_KIND, {
 registerFetchHandler(TMDB_TV_REFRESH_KIND, {
   provider: 'tmdb',
   endpoint: 'tv-detail',
-  payloadSchema,
+  payloadSchema: payloadSchema,
   run: refreshTmdbSeries
 });

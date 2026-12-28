@@ -156,7 +156,7 @@ test.describe('Instance administrators on a fresh database', () => {
         const memberItem = await addToLibrary(member, entry);
         const saved = await member.page.request.put('/api/tracking', {
           headers: { ...userHeaders(member.user.id), 'Idempotency-Key': crypto.randomUUID() },
-          data: { ...memberItem.tracking, favourite: true, notes: 'Private member notes' }
+          data: { ...memberItem.tracking, favourite: true, review: 'Private member review' }
         });
         await expect(saved).toBeOK();
         expect(await libraryEntries(member)).toEqual([
@@ -165,7 +165,7 @@ test.describe('Instance administrators on a fresh database', () => {
             tracking: expect.objectContaining({
               entryId: entry.id,
               favourite: true,
-              notes: 'Private member notes'
+              review: 'Private member review'
             })
           }
         ]);
@@ -175,7 +175,7 @@ test.describe('Instance administrators on a fresh database', () => {
             tracking: expect.objectContaining({
               entryId: entry.id,
               favourite: false,
-              notes: ''
+              review: ''
             })
           }
         ]);

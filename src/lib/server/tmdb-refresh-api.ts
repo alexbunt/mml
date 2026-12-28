@@ -1,8 +1,12 @@
-import { and, eq, sql } from 'drizzle-orm';
-import { z } from 'zod';
+import type { RequestHandler } from '@sveltejs/kit';
+import { and, eq } from 'drizzle-orm';
+import type { CatalogEntry } from '../catalog';
+import { jsonError, uuidSchema } from './api';
+import { catalogEntryColumns } from './catalog';
+import { accessibleEntry } from './catalog-visibility';
 import { db } from './db';
-import { kickFetchQueue, PRIORITY_INTERACTIVE } from './fetch-queue';
-import { fetchJobs } from './movie-schema';
+import { enqueueFetchJob, kickFetchQueue, PRIORITY_INTERACTIVE } from './fetch-queue';
+import { catalog, fetchJobs } from './movie-schema';
 
 export async function enqueueTmdbRefresh(input: {
   dedupeKey: string;
@@ -12,25 +16,13 @@ export async function enqueueTmdbRefresh(input: {
   label: string;
   payload: Record<string, unknown>;
 }) {
-  const [job] = await db
-    .insert(fetchJobs)
-    .values({
-      ...input,
-      provider: 'tmdb',
-      parentId: input.subjectId,
-      priority: PRIORITY_INTERACTIVE
-    })
-    .onConflictDoUpdate({
-      target: fetchJobs.dedupeKey,
-      set: {
-        status: sql`case when ${fetchJobs.status} = 'failed' then 'queued' else ${fetchJobs.status} end`,
-        attempts: sql`case when ${fetchJobs.status} = 'failed' then 0 else ${fetchJobs.attempts} end`,
-        lastError: sql`case when ${fetchJobs.status} = 'failed' then null else ${fetchJobs.lastError} end`,
-        nextAttemptAt: sql`case when ${fetchJobs.status} = 'failed' then now() else ${fetchJobs.nextAttemptAt} end`,
-        priority: sql`greatest(${fetchJobs.priority}, ${PRIORITY_INTERACTIVE})`
-      }
-    })
-    .returning({ id: fetchJobs.id, status: fetchJobs.status });
+  const job = await enqueueFetchJob(db, {
+    ...input,
+    provider: 'tmdb',
+    parentId: input.subjectId,
+    priority: PRIORITY_INTERACTIVE,
+    supersedeRunning: false
+  });
   kickFetchQueue('tmdb');
   return Response.json({ jobId: job.id, status: job.status });
 }
@@ -40,24 +32,55 @@ export async function tmdbRefreshStatus(
   requestedJobId: string | null,
   kind: string
 ) {
-  const id = z.uuid().safeParse(subjectId);
-  const jobId = z.uuid().safeParse(requestedJobId);
-  if (!id.success || !jobId.success)
-    return Response.json({ message: 'Invalid refresh job.' }, { status: 400 });
-  const normalizedJobId = jobId.data.toLowerCase();
+  const id = uuidSchema.safeParse(subjectId);
+  const jobId = uuidSchema.safeParse(requestedJobId);
+  if (!id.success || !jobId.success) return jsonError('Invalid refresh job.', 400);
   const [job] = await db
     .select({ status: fetchJobs.status, message: fetchJobs.lastError })
     .from(fetchJobs)
     .where(
-      and(
-        eq(fetchJobs.id, normalizedJobId),
-        eq(fetchJobs.subjectId, id.data.toLowerCase()),
-        eq(fetchJobs.kind, kind)
-      )
+      and(eq(fetchJobs.id, jobId.data), eq(fetchJobs.subjectId, id.data), eq(fetchJobs.kind, kind))
     );
   return Response.json({
-    jobId: normalizedJobId,
+    jobId: jobId.data,
     status: job?.status ?? 'completed',
     ...(job?.message ? { message: job.message } : {})
   });
+}
+
+export function createTmdbRefreshHandlers<F extends 'movie' | 'series'>(config: {
+  format: F;
+  label: string;
+  dedupePrefix: string;
+  endpoint: string;
+  kind: string;
+  externalId: (entry: Extract<CatalogEntry, { format: F }>) => number | null;
+  payload: (id: string, externalId: number) => Record<string, unknown>;
+}): { POST: RequestHandler; GET: RequestHandler } {
+  return {
+    POST: async ({ params }) => {
+      const parsed = uuidSchema.safeParse(params.id);
+      if (!parsed.success) return jsonError(`${config.label} not found.`, 404);
+      const id = parsed.data;
+      const entry = await db.transaction(async (tx) => {
+        if (!(await accessibleEntry(tx, id))) return null;
+        const [row] = await tx.select(catalogEntryColumns).from(catalog).where(eq(catalog.id, id));
+        return row as CatalogEntry | undefined;
+      });
+      if (!entry || entry.format !== config.format)
+        return jsonError(`${config.label} not found.`, 404);
+      const externalId = config.externalId(entry as Extract<CatalogEntry, { format: F }>);
+      if (!externalId) return jsonError(`${config.label} is not linked to TMDB.`, 400);
+      return enqueueTmdbRefresh({
+        dedupeKey: `${config.dedupePrefix}:${id}`,
+        endpoint: config.endpoint,
+        kind: config.kind,
+        subjectId: id,
+        label: entry.title,
+        payload: config.payload(id, externalId)
+      });
+    },
+    GET: ({ params, url }) =>
+      tmdbRefreshStatus(params.id, url.searchParams.get('jobId'), config.kind)
+  };
 }

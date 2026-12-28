@@ -104,24 +104,24 @@
             <legend class="mb-1.5 text-xs font-bold text-muted-foreground">{group.label}</legend>
             <div class="flex flex-wrap gap-x-4 gap-y-2">
               {#each group.fields as field (field.id)}
-                {@const fieldId = `${id}-field-${field.id}`}
-                {@const locked = field.id === 'title' || field.id === 'tracked'}
                 <div class="inline-flex min-w-0 items-center gap-1.5">
                   <Checkbox
-                    id={fieldId}
+                    id={`${id}-field-${field.id}`}
                     checked={preferences.isEnabled(field)}
-                    disabled={locked}
+                    disabled={field.id === 'title' || field.id === 'tracked'}
                     onCheckedChange={(checked) =>
                       preferences.setEnabled(field.id, Boolean(checked))}
                   />
                   <Label
-                    for={fieldId}
+                    for={`${id}-field-${field.id}`}
                     class={[
                       'text-[13px] font-normal text-foreground',
-                      locked ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'
+                      field.id === 'title' || field.id === 'tracked'
+                        ? 'cursor-not-allowed opacity-60'
+                        : 'cursor-pointer'
                     ]}
                   >
-                    {field.label}{#if locked}
+                    {field.label}{#if field.id === 'title' || field.id === 'tracked'}
                       (always on){/if}
                   </Label>
                 </div>

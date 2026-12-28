@@ -38,7 +38,7 @@ describe('Explorer field availability', () => {
     ]) {
       expect(preferences.isEnabled(field(id)), id).toBe(true);
     }
-    for (const id of ['catalog.year', 'catalog.overview', 'tracking.notes']) {
+    for (const id of ['catalog.year', 'catalog.overview', 'tracking.review']) {
       expect(preferences.isEnabled(field(id)), id).toBe(false);
     }
     expect(preferences.isEnabled({ ...field('title'), id: 'catalog.metadata.customValue' })).toBe(

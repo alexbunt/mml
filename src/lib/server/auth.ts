@@ -6,8 +6,10 @@ import { db } from './db';
 import * as schema from './auth-schema';
 
 const env = process.env;
+const trimmed = (name: string) => env[name]?.trim() ?? '';
+
 function flag(name: string, fallback: boolean) {
-  const raw = env[name]?.trim().toLowerCase();
+  const raw = trimmed(name).toLowerCase();
   if (!raw) return fallback;
   if (raw === 'true' || raw === '1' || raw === 'yes' || raw === 'on') return true;
   if (raw === 'false' || raw === '0' || raw === 'no' || raw === 'off') return false;
@@ -16,11 +18,14 @@ function flag(name: string, fallback: boolean) {
 }
 const password = flag('AUTH_PASSWORD_ENABLED', true);
 const registration = flag('AUTH_REGISTRATION_ENABLED', true);
-const github = { clientId: env.GITHUB_CLIENT_ID!, clientSecret: env.GITHUB_CLIENT_SECRET! };
+const github = {
+  clientId: trimmed('GITHUB_CLIENT_ID'),
+  clientSecret: trimmed('GITHUB_CLIENT_SECRET')
+};
 const oidc = {
-  clientId: env.OIDC_CLIENT_ID!,
-  clientSecret: env.OIDC_CLIENT_SECRET!,
-  issuer: env.OIDC_ISSUER!
+  clientId: trimmed('OIDC_CLIENT_ID'),
+  clientSecret: trimmed('OIDC_CLIENT_SECRET'),
+  issuer: trimmed('OIDC_ISSUER')
 };
 function configured(name: string, config: Record<string, string>) {
   const values = Object.values(config);
@@ -38,8 +43,10 @@ export const options = {
     ...(useOidc ? [{ id: 'oidc', name: 'OpenID Connect' }] : [])
   ]
 };
+const baseURL = trimmed('BETTER_AUTH_URL');
+const secret = trimmed('BETTER_AUTH_SECRET');
 if (!building) {
-  if (!env.BETTER_AUTH_URL || (env.BETTER_AUTH_SECRET?.trim().length ?? 0) < 32)
+  if (!baseURL || secret.length < 32)
     throw new Error(
       'Set BETTER_AUTH_URL and a random BETTER_AUTH_SECRET of at least 32 characters.'
     );
@@ -49,8 +56,8 @@ if (!building) {
 
 export const auth = betterAuth({
   appName: 'My Media List',
-  baseURL: env.BETTER_AUTH_URL,
-  secret: building ? crypto.randomUUID() : env.BETTER_AUTH_SECRET,
+  baseURL: baseURL || undefined,
+  secret: building ? crypto.randomUUID() : secret,
   database: drizzleAdapter(db, { provider: 'pg', schema, transaction: true }),
   emailAndPassword: { enabled: password, disableSignUp: !registration },
   account: {

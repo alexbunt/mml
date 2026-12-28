@@ -17,32 +17,8 @@ import ExplorerSearchInput from '../../src/lib/ExplorerSearchInput.svelte';
 import { ExplorerController } from '../../src/lib/explorer-store.svelte';
 import type { Library } from '../../src/lib/library.svelte';
 import MediaExplorer from '../../src/lib/MediaExplorer.svelte';
-import { trackEntry, type LibraryEntry, type Tracking } from '../../src/lib/tracking';
-
-type MovieEntry = Extract<CatalogEntry, { format: 'movie' }>;
-
-function makeLibraryEntry(
-  entryOverrides: Partial<MovieEntry> = {},
-  trackingOverrides: Partial<Tracking> = {}
-): LibraryEntry {
-  const entry: MovieEntry = {
-    id: crypto.randomUUID(),
-    format: 'movie',
-    title: 'Untitled',
-    year: 2020,
-    poster: null,
-    overview: '',
-    metadata: { runtime: 100 },
-    classifications: [],
-    references: [],
-    ...entryOverrides
-  };
-  const base = trackEntry(entry, 1024);
-  return {
-    entry,
-    tracking: { ...base.tracking, version: 1, ...trackingOverrides }
-  };
-}
+import { trackEntry, type LibraryEntry } from '../../src/lib/tracking';
+import { makeLibraryEntry } from './fixtures';
 
 function buildSampleFields(): readonly ExplorerField[] {
   const ownedEditionId = 'c0000000-0000-4000-8000-000000000001';
@@ -60,7 +36,7 @@ function buildSampleFields(): readonly ExplorerField[] {
       rating: 9.5,
       favourite: true,
       tags: ['sci-fi', 'must watch', 'classic'],
-      notes: 'Great cinematography'
+      review: 'Great cinematography'
     }
   );
   return prepareExplorer({

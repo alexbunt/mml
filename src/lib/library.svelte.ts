@@ -16,12 +16,12 @@ import { ExplorerController } from './explorer-store.svelte';
 import { ExplorerPresets } from './explorer-presets.svelte';
 import { ExplorerFieldPreferences } from './explorer-field-preferences.svelte';
 import type { CustomFieldDefinition, CustomFieldValue } from './custom-fields';
+import { isUnauthorizedError, sendIdempotentJson } from './idempotent-client';
 import {
   groupLibrary,
   markEpisodeUnwatched,
   markEpisodeWatched,
   newTracking,
-  reorderQueue,
   sortQueue,
   today,
   trackingSchema,
@@ -56,6 +56,8 @@ type LayoutAction =
   | { kind: 'remove'; id: string }
   | { kind: 'reorder'; ids: string[] };
 
+const MAX_REFRESH_POLL_ATTEMPTS = 120;
+
 class RequestError extends Error {
   constructor(
     message: string,
@@ -68,6 +70,7 @@ class RequestError extends Error {
 export class Library {
   private owner: string;
   private active = true;
+  private sessionGeneration = 0;
   private generation = 0;
   private readGeneration = 0;
   private failedWrite?: () => Promise<unknown>;
@@ -106,6 +109,7 @@ export class Library {
   stale = $state(false);
   warning = $state('');
   private catalogById = $derived(new Map(this.catalog.map((entry) => [entry.id, entry])));
+  private rowByEntryId = $derived(new Map(this.rows.map((row) => [row.entryId, row])));
   records = $derived.by(() => {
     const records: LibraryEntry[] = [];
     for (const row of this.rows) {
@@ -114,8 +118,9 @@ export class Library {
     }
     return records.sort((a, b) => b.tracking.updatedAt.localeCompare(a.tracking.updatedAt));
   });
+  private recordById = $derived(new Map(this.records.map((item) => [item.entry.id, item])));
   items = $derived(this.records.filter((item) => !item.tracking.deleted));
-  groups = $derived(groupLibrary(this.items, this.catalog, new Map()));
+  groups = $derived(groupLibrary(this.items, this.catalog));
 
   constructor(owner: string) {
     this.owner = owner;
@@ -134,58 +139,28 @@ export class Library {
   }
 
   itemFor(catalogId: string): LibraryEntry | undefined {
-    const id = catalogId.toLowerCase();
-    return this.items.find((item) => item.entry.id === id);
+    const record = this.recordById.get(catalogId.toLowerCase());
+    return record && !record.tracking.deleted ? record : undefined;
   }
 
   recordFor(catalogId: string): LibraryEntry | undefined {
-    const id = catalogId.toLowerCase();
-    return this.records.find((item) => item.entry.id === id);
+    return this.recordById.get(catalogId.toLowerCase());
   }
 
   async readEntryItem(catalogId: string): Promise<LibraryEntry | undefined> {
     return this.recordFor(catalogId);
   }
 
-  async readNotes(entryId: string): Promise<{ entryId: string; notes: string; version: number }> {
-    return this.response(
-      await this.request(`notes?entryId=${encodeURIComponent(entryId)}`),
-      'Could not load notes.'
-    );
-  }
-
-  async saveNotes(entryId: string, notes: string, version: number) {
-    const result = await this.write<
-      { entryId: string; notes: string; version: number },
-      { entryId: string; notes: string; version: number }
-    >('notes', 'PUT', { entryId, notes, version }, (result) => result);
-    await this.refresh(false);
-    return result;
-  }
-
-  async retryNotes(entryId: string, notes: string, version: number) {
-    const key = `notes:${JSON.stringify({ entryId, notes, version })}`;
-    if (!this.failedWrite || this.failedWriteKey !== key)
-      throw new Error('This notes save is no longer available to retry. Your draft is preserved.');
-    const result = (await this.failedWrite()) as {
-      entryId: string;
-      notes: string;
-      version: number;
-    };
-    await this.refresh(false);
-    return result;
-  }
-
   group(items: readonly LibraryEntry[] = this.items) {
-    return groupLibrary(items, this.catalog, new Map());
+    return groupLibrary(items, this.catalog);
   }
 
   isInLibrary(entry: Pick<CatalogEntry, 'id' | 'references'>): boolean {
+    if (this.itemFor(entry.id)) return true;
+    if (!entry.references.length) return false;
     const refs = new Set(entry.references.map(providerReferenceKey));
-    return this.items.some(
-      ({ entry: current }) =>
-        current.id === entry.id ||
-        current.references.some((ref) => refs.has(providerReferenceKey(ref)))
+    return this.items.some(({ entry: current }) =>
+      current.references.some((ref) => refs.has(providerReferenceKey(ref)))
     );
   }
 
@@ -201,10 +176,24 @@ export class Library {
     return () => {
       stopFieldPreferences();
       this.active = false;
+      ++this.sessionGeneration;
       ++this.generation;
       this.clearExplorers();
       window.removeEventListener('focus', focus);
     };
+  }
+
+  private clearState() {
+    this.rows = [];
+    this.catalog = [];
+    this.customDefinitions = [];
+    this.customValueRecords = [];
+    this.ownedEditionIds = new Set();
+    this.clearExplorers();
+    this.failedWrite = undefined;
+    this.failedWriteKey = undefined;
+    this.retryableWrite = false;
+    this.warning = '';
   }
 
   private clearExplorers() {
@@ -249,39 +238,47 @@ export class Library {
     key: string;
     body: LayoutAction & { revision: number };
   }) {
-    const generation = this.generation;
+    const sessionGen = this.sessionGeneration;
     this.layoutPending = true;
     this.layoutError = '';
     try {
-      const res = await this.request('explorers/layout', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': operation.key },
-        body: JSON.stringify(operation.body)
-      });
-      const data = await res.json().catch(() => null);
-      if (!this.active || generation !== this.generation) return;
-      const layout = explorerStackSchema.safeParse(data);
-      if (res.status === 409 && layout.success) {
-        this.applyLayout(layout.data);
-        this.failedLayout = undefined;
-        this.layoutRetryable = false;
-        this.layoutError = 'Explorers changed elsewhere. Review the latest layout and try again.';
-      } else if (!res.ok) {
-        this.failedLayout = res.status >= 500 ? operation : undefined;
+      const outcome = await sendIdempotentJson(
+        (path, init) => this.request(path, init),
+        'explorers/layout',
+        'PUT',
+        operation.key,
+        operation.body
+      );
+      if (!this.active || sessionGen !== this.sessionGeneration) return;
+      if (outcome.kind === 'conflict') {
+        const layout = explorerStackSchema.safeParse(outcome.data);
+        if (layout.success) {
+          this.applyLayout(layout.data);
+          this.failedLayout = undefined;
+          this.layoutRetryable = false;
+          this.layoutError = 'Explorers changed elsewhere. Review the latest layout and try again.';
+        } else {
+          this.failedLayout = undefined;
+          this.layoutRetryable = false;
+          this.layoutError = outcome.message || 'Could not change Explorers.';
+        }
+      } else if (outcome.kind !== 'ok') {
+        this.failedLayout = outcome.kind === 'retryable' ? operation : undefined;
         this.layoutRetryable = !!this.failedLayout;
-        this.layoutError = data?.message || 'Could not change Explorers.';
+        this.layoutError = outcome.message || 'Could not change Explorers.';
       } else {
-        this.applyLayout(explorerStackSchema.parse(data));
+        this.applyLayout(explorerStackSchema.parse(outcome.data));
         this.failedLayout = undefined;
         this.layoutRetryable = false;
       }
     } catch (error) {
-      if (!this.active || generation !== this.generation) return;
+      if (!this.active || sessionGen !== this.sessionGeneration || isUnauthorizedError(error))
+        return;
       this.failedLayout = operation;
       this.layoutRetryable = true;
       this.layoutError = error instanceof Error ? error.message : 'Could not change Explorers.';
     } finally {
-      if (this.active && generation === this.generation) this.layoutPending = false;
+      if (this.active && sessionGen === this.sessionGeneration) this.layoutPending = false;
     }
   }
 
@@ -321,14 +318,9 @@ export class Library {
       headers: { 'X-MML-User': this.owner, Accept: 'application/json', ...init?.headers }
     });
     if (res.status === 401) {
-      this.rows = [];
-      this.catalog = [];
-      this.customDefinitions = [];
-      this.customValueRecords = [];
-      this.ownedEditionIds = new Set();
-      this.clearExplorers();
-      this.failedWrite = undefined;
-      this.retryableWrite = false;
+      ++this.sessionGeneration;
+      ++this.generation;
+      this.clearState();
       location.reload();
       throw new RequestError('Sign in again.', 401);
     }
@@ -393,7 +385,7 @@ export class Library {
       this.stale = false;
       if (!this.retryableWrite) this.warning = '';
       if (revalidate) {
-        for (const { root } of groupLibrary(tracking, this.catalog, new Map())) {
+        for (const { root } of groupLibrary(tracking, this.catalog)) {
           if (root.format === 'series' || root.format === 'movie') {
             void this.refreshMedia(root).catch(() => {});
           }
@@ -420,6 +412,7 @@ export class Library {
   private refreshCatalogEntry(id: string, format: 'tv' | 'movie'): Promise<void> {
     const existing = this.catalogRefreshes.get(id);
     if (existing) return existing;
+    const sessionGen = this.sessionGeneration;
     const run = async () => {
       const path = `catalog/${format}/${id}/refresh`;
       const job = await this.response<{ jobId: string; status: string }>(
@@ -427,11 +420,18 @@ export class Library {
         'Could not refresh from TMDB.'
       );
       let status = job.status;
-      while (this.active && (status === 'queued' || status === 'running')) {
+      let attempts = 0;
+      while (
+        this.active &&
+        sessionGen === this.sessionGeneration &&
+        (status === 'queued' || status === 'running') &&
+        attempts < MAX_REFRESH_POLL_ATTEMPTS
+      ) {
+        attempts += 1;
         const { promise, resolve } = Promise.withResolvers<void>();
         setTimeout(resolve, 1000);
         await promise;
-        if (!this.active) return;
+        if (!this.active || sessionGen !== this.sessionGeneration) return;
         const result = await this.response<{ status: string; message?: string }>(
           await this.request(`${path}?jobId=${encodeURIComponent(job.jobId)}`),
           'Could not check TMDB refresh.'
@@ -439,7 +439,8 @@ export class Library {
         status = result.status;
         if (status === 'failed') throw new Error(result.message || 'Could not refresh from TMDB.');
       }
-      if (this.active && status === 'completed') await this.refresh(false);
+      if (this.active && sessionGen === this.sessionGeneration && status === 'completed')
+        await this.refresh(false);
     };
     const promise = run().finally(() => this.catalogRefreshes.delete(id));
     this.catalogRefreshes.set(id, promise);
@@ -469,7 +470,7 @@ export class Library {
       if (this.pending) throw new Error('Another save is in progress.');
       this.pending = true;
       this.warning = '';
-      const generation = this.generation;
+      const sessionGen = this.sessionGeneration;
       try {
         const res = await this.request(path, {
           method,
@@ -477,18 +478,21 @@ export class Library {
           body: payload
         });
         const data = await this.response<T>(res, 'Could not save changes.');
-        if (!this.active || generation !== this.generation) throw new Error('Session changed.');
+        if (!this.active || sessionGen !== this.sessionGeneration)
+          throw new Error('Session changed.');
         ++this.generation;
         this.failedWrite = undefined;
+        this.failedWriteKey = undefined;
         this.retryableWrite = false;
         return apply(data);
       } catch (error) {
         const status = error instanceof RequestError ? error.status : 0;
         if (status === 409 || (status >= 400 && status < 500)) {
           this.failedWrite = undefined;
+          this.failedWriteKey = undefined;
           this.retryableWrite = false;
           if (status === 409 || reloadOnFailure) await this.refresh();
-        } else if (this.active && generation === this.generation) {
+        } else if (this.active && sessionGen === this.sessionGeneration) {
           this.failedWrite = send;
           this.failedWriteKey = `${path}:${payload}`;
           this.retryableWrite = true;
@@ -501,6 +505,7 @@ export class Library {
       }
     };
     this.failedWrite = undefined;
+    this.failedWriteKey = undefined;
     this.retryableWrite = false;
     return send();
   }
@@ -560,6 +565,7 @@ export class Library {
     const key = `${seriesId}:${seasonNumber}`;
     const existing = this.seasonLoads.get(key);
     if (existing) return existing;
+    const sessionGen = this.sessionGeneration;
     const promise = (async () => {
       const res = await this.request(
         `catalog/tv/${encodeURIComponent(seriesId)}/seasons/${seasonNumber}`,
@@ -569,6 +575,7 @@ export class Library {
         res,
         'Could not load season episodes.'
       );
+      if (!this.active || sessionGen !== this.sessionGeneration) return [];
       const season = catalogEntrySchema.parse(data.season);
       if (
         season.format !== 'season' ||
@@ -587,7 +594,7 @@ export class Library {
       const entries = new Map(this.catalog.map((entry) => [entry.id, entry]));
       for (const entry of [season, ...episodes]) entries.set(entry.id, entry);
       this.catalog = [...entries.values()];
-      ++this.generation;
+      ++this.readGeneration;
       return episodes;
     })().finally(() => this.seasonLoads.delete(key));
     this.seasonLoads.set(key, promise);
@@ -595,7 +602,7 @@ export class Library {
   }
 
   draftFor(entry: CatalogEntry, deleted = false): LibraryEntry {
-    const tracking = this.rows.find((row) => row.entryId === entry.id)?.tracking;
+    const tracking = this.rowByEntryId.get(entry.id)?.tracking;
     return {
       entry,
       tracking: { ...structuredClone(tracking ?? newTracking(entry, Date.now())), deleted }
@@ -652,7 +659,7 @@ export class Library {
   ): Promise<void> {
     const entry = this.catalogById.get(episodeId.toLowerCase());
     if (!entry || entry.format !== 'episode') throw new Error('Entry is not an episode.');
-    const current = this.rows.find((row) => row.entryId === entry.id)?.tracking;
+    const current = this.rowByEntryId.get(entry.id)?.tracking;
     if (current && (current.status === 'completed') === watched) return;
     const item = this.draftFor(entry, current ? current.deleted : true);
     if (!watched) {
@@ -682,7 +689,7 @@ export class Library {
   async watchEpisodeAgain(episodeId: string, currentDay = today()): Promise<void> {
     const entry = this.catalogById.get(episodeId.toLowerCase());
     if (!entry || entry.format !== 'episode') throw new Error('Entry is not an episode.');
-    const current = this.rows.find((row) => row.entryId === entry.id)?.tracking;
+    const current = this.rowByEntryId.get(entry.id)?.tracking;
     const item = this.draftFor(entry, current ? current.deleted : true);
     watchEpisodeAgain(item, currentDay);
     const seriesTracking = this.autoTrackSeriesDraft(entry);
@@ -724,7 +731,7 @@ export class Library {
     }
     const items: Tracking[] = [];
     for (const episode of releasedSeasonEpisodes(episodes, currentDay, upToNumber)) {
-      const current = this.rows.find((row) => row.entryId === episode.id)?.tracking;
+      const current = this.rowByEntryId.get(episode.id)?.tracking;
       if (current && current.status === 'completed') continue;
       const item = this.draftFor(episode, current ? current.deleted : true);
       markEpisodeWatched(item, currentDay);
@@ -796,10 +803,6 @@ export class Library {
     });
   }
 
-  async save(item: Tracking): Promise<void> {
-    await this.saveTracking(item);
-  }
-
   async moveQueue(id: string, step: -1 | 1): Promise<void> {
     const queue = sortQueue(
       this.items
@@ -807,13 +810,10 @@ export class Library {
         .map(({ entry, tracking }) => ({ id: entry.id, queueOrder: tracking.queueOrder }))
     );
     const index = queue.findIndex((item) => item.id === id);
-    if (index < 0) return;
-    const updates = reorderQueue(queue, index, step);
-    if (!updates.length) return;
-    const changed = new Map(updates.map((item) => [item.id, item.queueOrder]));
-    const order = sortQueue(
-      queue.map((item) => ({ ...item, queueOrder: changed.get(item.id) ?? item.queueOrder }))
-    ).map((item) => item.id);
+    const target = index + step;
+    if (index < 0 || target < 0 || target >= queue.length) return;
+    const order = queue.map((item) => item.id);
+    [order[index], order[target]] = [order[target], order[index]];
     await this.write<LibraryEntry[], void>(
       'tracking',
       'POST',
@@ -828,12 +828,8 @@ export class Library {
 
   async destroy() {
     this.active = false;
+    ++this.sessionGeneration;
     ++this.generation;
-    this.rows = [];
-    this.catalog = [];
-    this.ownedEditionIds = new Set();
-    this.clearExplorers();
-    this.failedWrite = undefined;
-    this.retryableWrite = false;
+    this.clearState();
   }
 }
