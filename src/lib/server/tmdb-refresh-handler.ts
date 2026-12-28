@@ -11,20 +11,11 @@ import {
 import type { db } from './db';
 import { registerFetchHandler, type FetchHandler, type FetchHandlerResult } from './fetch-queue';
 import { catalog, fetchJobs } from './movie-schema';
-import { film, tmdbSafe, tvSeasonDetail, tvSeriesDetail, type TmdbFetchResult } from './tmdb';
+import { film, tmdbSafe, tvSeasonDetail, tvSeriesDetail } from './tmdb';
+import { fetchFailure } from './tmdb-fetch-result';
 
 export const TMDB_TV_REFRESH_KIND = 'tmdb.tv_refresh';
 export const TMDB_MOVIE_REFRESH_KIND = 'tmdb.movie_refresh';
-
-function fetchFailure(
-  result: Extract<TmdbFetchResult<unknown>, { ok: false }>
-): FetchHandlerResult {
-  if (result.kind === 'unconfigured') return { kind: 'permanent', message: result.message };
-  if (result.kind === 'rate_limited')
-    return { kind: 'rate_limited', message: result.message, retryAfterMs: result.retryAfterMs };
-  if (result.kind === 'not_found') return { kind: 'permanent', message: result.message };
-  return { kind: 'retryable', message: result.message };
-}
 
 type RefreshContext = Parameters<FetchHandler['run']>[1];
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];

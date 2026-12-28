@@ -397,6 +397,87 @@ describe('TV import', () => {
   });
 });
 
+describe('Queue moves', () => {
+  const entries = [
+    { ...entry, id: '00000000-0000-4000-8000-000000000001' },
+    { ...entry, id: '00000000-0000-4000-8000-000000000002' },
+    { ...entry, id: '00000000-0000-4000-8000-000000000003' }
+  ];
+  const queued = entries.map((item, index) => ({
+    entry: item,
+    tracking: { ...newTracking(item, (index + 1) * 1024), status: 'queued' as const, version: 1 }
+  }));
+
+  it('does not write when moving past either end or moving an unknown entry', async () => {
+    const fetcher = vi.fn();
+    vi.stubGlobal('fetch', fetcher);
+    const library = new Library('user-a');
+    library.catalog = entries;
+    library.rows = queued.map(({ entry, tracking }) => ({ entryId: entry.id, tracking }));
+
+    await library.moveQueue(entries[0].id, -1);
+    await library.moveQueue(entries[2].id, 1);
+    await library.moveQueue('missing', 1);
+
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(library.items.map(({ tracking }) => tracking.queueOrder)).toEqual([1024, 2048, 3072]);
+  });
+
+  it('sends the sorted observed snapshot and publishes the server-confirmed move', async () => {
+    const response = Promise.withResolvers<Response>();
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe('/api/tracking');
+      expect(JSON.parse(String(init?.body))).toEqual({
+        kind: 'queue',
+        observed: queued.map(({ entry, tracking }) => ({
+          entryId: entry.id,
+          queueOrder: tracking.queueOrder
+        })),
+        order: [entries[1].id, entries[0].id, entries[2].id]
+      });
+      return response.promise;
+    });
+    vi.stubGlobal('fetch', fetcher);
+    const library = new Library('user-a');
+    library.catalog = entries;
+    library.rows = [...queued].reverse().map(({ entry, tracking }) => ({
+      entryId: entry.id,
+      tracking
+    }));
+
+    const moving = library.moveQueue(entries[1].id, -1);
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(library.itemFor(entries[1].id)?.tracking.queueOrder).toBe(2048);
+
+    response.resolve(
+      Response.json([
+        { ...queued[1], tracking: { ...queued[1].tracking, queueOrder: 1024 } },
+        { ...queued[0], tracking: { ...queued[0].tracking, queueOrder: 2048 } }
+      ])
+    );
+    await moving;
+    expect(library.itemFor(entries[1].id)?.tracking.queueOrder).toBe(1024);
+    expect(library.itemFor(entries[0].id)?.tracking.queueOrder).toBe(2048);
+  });
+
+  it('retains confirmed order when a move fails', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('Network unavailable');
+      })
+    );
+    const library = new Library('user-a');
+    library.catalog = entries;
+    library.rows = queued.map(({ entry, tracking }) => ({ entryId: entry.id, tracking }));
+
+    await expect(library.moveQueue(entries[0].id, 1)).rejects.toThrow('Network unavailable');
+    expect(entries.map((item) => library.itemFor(item.id)?.tracking.queueOrder)).toEqual([
+      1024, 2048, 3072
+    ]);
+  });
+});
+
 describe('Library confirmed state', () => {
   it.each([false, true])(
     'refreshes retained tracking after notes save (retry: %s)',

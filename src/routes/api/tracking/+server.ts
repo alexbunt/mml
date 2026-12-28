@@ -111,6 +111,52 @@ async function queueEnd(tx: Tx, userId: string) {
   return (rows.length + 1) * 1024;
 }
 
+function validateTracking(
+  next: z.infer<typeof trackingSchema>,
+  entry: CatalogEntry,
+  current: LibraryEntry | undefined,
+  single = false
+) {
+  if ((!current && next.version !== 0) || (current && current.tracking.version !== next.version))
+    return single
+      ? current
+        ? Response.json(current, { status: 409 })
+        : error('Tracking changed.', 409)
+      : error('Tracking changed. Reload and retry.', 409);
+  if (next.deleted && next.review !== (current?.tracking.review ?? ''))
+    return error('Review requires Library membership.', 400);
+  const progressError = validateProgress(next.progress, entry);
+  if (progressError) return error(progressError, 400);
+}
+
+async function saveTracking(
+  tx: Tx,
+  userId: string,
+  mutationId: string,
+  next: z.infer<typeof trackingSchema>,
+  current: LibraryEntry | undefined
+) {
+  const values = trackingValues(next);
+  if (current?.tracking.deleted && !next.deleted && next.status === 'queued')
+    values.queueOrder = await queueEnd(tx, userId);
+  const version = next.version + 1;
+  if (current)
+    await tx
+      .update(tracking)
+      .set({ ...values, version, lastMutationId: mutationId })
+      .where(and(eq(tracking.userId, userId), eq(tracking.entryId, next.entryId)));
+  else
+    await tx.insert(tracking).values({
+      ...values,
+      userId,
+      entryId: next.entryId,
+      version,
+      lastMutationId: mutationId
+    });
+  if (!current || current.tracking.notes !== next.notes)
+    await writeTrackingNotes(tx, userId, next.entryId, next.notes, !current);
+}
+
 export const GET: RequestHandler = async ({ locals, request }) => {
   const userId = locals.user!.id;
   const match = request.headers.get('If-None-Match');
@@ -157,28 +203,9 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
       .for('share');
     if (!entry) return error('Entry not found.', 404);
     const [current] = await currentRows(tx, userId, [next.entryId]);
-    if ((!current && next.version !== 0) || (current && current.tracking.version !== next.version))
-      return current ? Response.json(current, { status: 409 }) : error('Tracking changed.', 409);
-    if (next.deleted && next.review !== (current?.tracking.review ?? ''))
-      return error('Review requires Library membership.', 400);
-    const progressError = validateProgress(next.progress, entry as CatalogEntry);
-    if (progressError) return error(progressError, 400);
-    const values = trackingValues(next);
-    if (current?.tracking.deleted && !next.deleted && next.status === 'queued')
-      values.queueOrder = await queueEnd(tx, userId);
-    const version = next.version + 1;
-    if (current) {
-      await tx
-        .update(tracking)
-        .set({ ...values, version, lastMutationId: key.data })
-        .where(and(eq(tracking.userId, userId), eq(tracking.entryId, next.entryId)));
-    } else {
-      await tx
-        .insert(tracking)
-        .values({ ...values, userId, entryId: next.entryId, version, lastMutationId: key.data });
-    }
-    if (!current || current.tracking.notes !== next.notes)
-      await writeTrackingNotes(tx, userId, next.entryId, next.notes, !current);
+    const validationError = validateTracking(next, entry as CatalogEntry, current, true);
+    if (validationError) return validationError;
+    await saveTracking(tx, userId, key.data, next, current);
     await saveReceipt(tx, userId, key.data, 'single', payload, [next.entryId]);
     const [saved] = await currentRows(tx, userId, [next.entryId]);
     return Response.json(saved);
@@ -297,35 +324,11 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         [item, entry],
         [parentTracking, parent]
       ] as const) {
-        const old = current.get(next.entryId);
-        if ((!old && next.version !== 0) || (old && old.tracking.version !== next.version))
-          return error('Tracking changed. Reload and retry.', 409);
-        if (next.deleted && next.review !== (old?.tracking.review ?? ''))
-          return error('Review requires Library membership.', 400);
-        const progressError = validateProgress(next.progress, target);
-        if (progressError) return error(progressError, 400);
+        const validationError = validateTracking(next, target, current.get(next.entryId));
+        if (validationError) return validationError;
       }
-      for (const next of [item, parentTracking]) {
-        const values = trackingValues(next);
-        const old = current.get(next.entryId);
-        if (old?.tracking.deleted && !next.deleted && next.status === 'queued')
-          values.queueOrder = await queueEnd(tx, userId);
-        if (old)
-          await tx
-            .update(tracking)
-            .set({ ...values, version: next.version + 1, lastMutationId: key.data })
-            .where(and(eq(tracking.userId, userId), eq(tracking.entryId, next.entryId)));
-        else
-          await tx.insert(tracking).values({
-            ...values,
-            userId,
-            entryId: next.entryId,
-            version: 1,
-            lastMutationId: key.data
-          });
-        if (!old || old.tracking.notes !== next.notes)
-          await writeTrackingNotes(tx, userId, next.entryId, next.notes, !old);
-      }
+      for (const next of [item, parentTracking])
+        await saveTracking(tx, userId, key.data, next, current.get(next.entryId));
       const entryIds = [item.entryId, parentTracking.entryId];
       await saveReceipt(tx, userId, key.data, operation.kind, payload, entryIds);
       return Response.json(await currentRows(tx, userId, entryIds));
@@ -383,13 +386,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         return error('Season action must mark episodes watched.', 400);
       const entry = entries.get(item.entryId);
       if (!entry) return error('Episode does not belong to this season.', 400);
-      const old = current.get(item.entryId);
-      if ((!old && item.version !== 0) || (old && old.tracking.version !== item.version))
-        return error('Tracking changed. Reload and retry.', 409);
-      if (item.deleted && item.review !== (old?.tracking.review ?? ''))
-        return error('Review requires Library membership.', 400);
-      const progressError = validateProgress(item.progress, entry);
-      if (progressError) return error(progressError, 400);
+      const validationError = validateTracking(item, entry, current.get(item.entryId));
+      if (validationError) return validationError;
     }
     if (operation.seriesTracking) {
       const item = operation.seriesTracking;
@@ -401,36 +399,18 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         .where(and(eq(catalog.id, parentSeriesId), eq(catalog.blocked, false)))
         .for('share');
       if (!seriesRow || seriesRow.format !== 'series') return error('Series not found.', 404);
-      const old = current.get(parentSeriesId);
-      if ((!old && item.version !== 0) || (old && old.tracking.version !== item.version))
-        return error('Tracking changed. Reload and retry.', 409);
-      const progressError = validateProgress(item.progress, seriesRow as CatalogEntry);
-      if (progressError) return error(progressError, 400);
+      const validationError = validateTracking(
+        item,
+        seriesRow as CatalogEntry,
+        current.get(parentSeriesId)
+      );
+      if (validationError) return validationError;
     }
     for (const item of [
       ...operation.items,
       ...(operation.seriesTracking ? [operation.seriesTracking] : [])
-    ]) {
-      const values = trackingValues(item);
-      const old = current.get(item.entryId);
-      if (old?.tracking.deleted && !item.deleted && item.status === 'queued')
-        values.queueOrder = await queueEnd(tx, userId);
-      if (old)
-        await tx
-          .update(tracking)
-          .set({ ...values, version: item.version + 1, lastMutationId: key.data })
-          .where(and(eq(tracking.userId, userId), eq(tracking.entryId, item.entryId)));
-      else
-        await tx.insert(tracking).values({
-          ...values,
-          userId,
-          entryId: item.entryId,
-          version: 1,
-          lastMutationId: key.data
-        });
-      if (!old || old.tracking.notes !== item.notes)
-        await writeTrackingNotes(tx, userId, item.entryId, item.notes, !old);
-    }
+    ])
+      await saveTracking(tx, userId, key.data, item, current.get(item.entryId));
     if (operation.seriesTracking) ids.push(parentSeriesId);
     await saveReceipt(tx, userId, key.data, operation.kind, payload, ids);
     return Response.json(await currentRows(tx, userId, ids));

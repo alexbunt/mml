@@ -2552,6 +2552,47 @@
   </div>
 {/snippet}
 
+{#snippet tableCells(row: ResultRow, rowId: string, rowIndex: number)}
+  {@const item = row.expanded ? row.items[0] : trackedRoot(row)}
+  {#each tableFields as field (field.id)}
+    {@const isEditing = editingCell?.rowId === rowId && editingCell.fieldId === field.id}
+    {@const isReadOnly =
+      field.id !== 'title' && !inlineField(field.id) && field.category !== 'custom'}
+    <td
+      role="cell"
+      class={{ editing: isEditing, 'cell-readonly': isReadOnly }}
+      tabindex="-1"
+      data-inline-cell
+      data-row-id={rowId}
+      data-field-id={field.id}
+      onkeydown={(event) => navigateCell(event, rowId, field.id)}
+    >
+      {#if field.id === 'title'}
+        {@render tableTitle(row)}
+      {:else if field.category === 'custom'}
+        {@render customFieldControl(field, item?.entry ?? row.root, rowId, rowIndex)}
+      {:else if inlineField(field.id)}
+        {@const target = item ?? draftFor(row.root)}
+        {@const kind = inlineField(field.id)!}
+        {@const value =
+          kind === 'notes'
+            ? 'Edit notes'
+            : field.id === 'status'
+              ? item
+                ? itemStatus(item)
+                : 'Untracked'
+              : fieldValue(field, row, item)}
+        {@render inlineFieldControl(kind, field, rowId, target, item, value, rowIndex)}
+      {:else}
+        {@const value = fieldValue(field, row, item)}
+        <span class={['cell-value', value === '—' && 'text-muted-foreground']} title={value}>
+          {value}
+        </span>
+      {/if}
+    </td>
+  {/each}
+{/snippet}
+
 {#snippet groupedTable(matchingRows: ResultRow[], header: boolean)}
   <!-- svelte-ignore a11y_no_redundant_roles -->
   <table
@@ -2574,62 +2615,10 @@
     <tbody role="rowgroup">
       {#each matchingRows as row (row.expanded ? row.items[0].entry.id : row.root.id)}
         {@const rowId = row.expanded ? row.items[0].entry.id : row.root.id}
-        {@const item = row.expanded ? row.items[0] : trackedRoot(row)}
+        {@const rowIndex = visibleRows.findIndex((entry) => entry.id === rowId)}
         <!-- svelte-ignore a11y_no_redundant_roles -->
         <tr class="group-table-row" role="row" data-result-id={rowId} use:restoreMountedResult>
-          {#each tableFields as field (field.id)}
-            {@const isEditing = editingCell?.rowId === rowId && editingCell.fieldId === field.id}
-            {@const isReadOnly =
-              field.id !== 'title' && !inlineField(field.id) && field.category !== 'custom'}
-            <td
-              role="cell"
-              class={{ editing: isEditing, 'cell-readonly': isReadOnly }}
-              tabindex="-1"
-              data-inline-cell
-              data-row-id={rowId}
-              data-field-id={field.id}
-              onkeydown={(event) => navigateCell(event, rowId, field.id)}
-            >
-              {#if field.id === 'title'}
-                {@render tableTitle(row)}
-              {:else if field.category === 'custom'}
-                {@render customFieldControl(
-                  field,
-                  item?.entry ?? row.root,
-                  rowId,
-                  visibleRows.findIndex((entry) => entry.id === rowId)
-                )}
-              {:else if inlineField(field.id)}
-                {@const target = item ?? draftFor(row.root)}
-                {@const kind = inlineField(field.id)!}
-                {@const value =
-                  kind === 'notes'
-                    ? 'Edit notes'
-                    : field.id === 'status'
-                      ? item
-                        ? itemStatus(item)
-                        : 'Untracked'
-                      : fieldValue(field, row, item)}
-                {@render inlineFieldControl(
-                  kind,
-                  field,
-                  rowId,
-                  target,
-                  item,
-                  value,
-                  visibleRows.findIndex((entry) => entry.id === rowId)
-                )}
-              {:else}
-                {@const value = fieldValue(field, row, item)}
-                <span
-                  class={['cell-value', value === '—' && 'text-muted-foreground']}
-                  title={value}
-                >
-                  {value}
-                </span>
-              {/if}
-            </td>
-          {/each}
+          {@render tableCells(row, rowId, rowIndex)}
         </tr>
       {/each}
     </tbody>
@@ -2821,9 +2810,6 @@
           {#each $virtualizer.getVirtualItems() as virtualRow (virtualRow.key)}
             {@const row = rows[virtualRow.index]}
             {#if row}
-              {@const item = row.original.expanded
-                ? row.original.items[0]
-                : trackedRoot(row.original)}
               <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
               <tr
                 class="virtual-row table-row"
@@ -2835,60 +2821,7 @@
                 use:restoreMountedResult
                 style:transform="translateY({virtualRow.start}px)"
               >
-                {#each tableFields as field (field.id)}
-                  {@const isEditing =
-                    editingCell?.rowId === row.id && editingCell.fieldId === field.id}
-                  {@const isReadOnly =
-                    field.id !== 'title' && !inlineField(field.id) && field.category !== 'custom'}
-                  <td
-                    role="cell"
-                    class={{ editing: isEditing, 'cell-readonly': isReadOnly }}
-                    tabindex="-1"
-                    data-inline-cell
-                    data-row-id={row.id}
-                    data-field-id={field.id}
-                    onkeydown={(event) => navigateCell(event, row.id, field.id)}
-                  >
-                    {#if field.id === 'title'}
-                      {@render tableTitle(row.original)}
-                    {:else if field.category === 'custom'}
-                      {@render customFieldControl(
-                        field,
-                        item?.entry ?? row.original.root,
-                        row.id,
-                        virtualRow.index
-                      )}
-                    {:else if inlineField(field.id)}
-                      {@const target = item ?? draftFor(row.original.root)}
-                      {@const kind = inlineField(field.id)!}
-                      {@const value =
-                        kind === 'notes'
-                          ? 'Edit notes'
-                          : field.id === 'status'
-                            ? item
-                              ? itemStatus(item)
-                              : 'Untracked'
-                            : fieldValue(field, row.original, item)}
-                      {@render inlineFieldControl(
-                        kind,
-                        field,
-                        row.id,
-                        target,
-                        item,
-                        value,
-                        virtualRow.index
-                      )}
-                    {:else}
-                      {@const value = fieldValue(field, row.original, item)}
-                      <span
-                        class={['cell-value', value === '—' && 'text-muted-foreground']}
-                        title={value}
-                      >
-                        {value}
-                      </span>
-                    {/if}
-                  </td>
-                {/each}
+                {@render tableCells(row.original, row.id, virtualRow.index)}
               </tr>
             {/if}
           {/each}

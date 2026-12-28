@@ -2374,6 +2374,15 @@ test.skipIf(!integration)(
       return { ok: true, data: schema.parse(responses[path]) };
     }) as unknown as typeof tmdbSafe;
     const payload = { seriesId: imported.entry.id, tmdbSeriesId: base };
+    const unconfigured = (async () => ({
+      ok: false,
+      kind: 'unconfigured',
+      message: 'TMDB is not configured'
+    })) as unknown as typeof tmdbSafe;
+    expect(await refreshTmdbSeries(payload, { database: db, job }, unconfigured)).toEqual({
+      kind: 'unconfigured',
+      message: 'TMDB is not configured'
+    });
     expect(await refreshTmdbSeries(payload, { database: db, job }, fetcher)).toMatchObject({
       kind: 'retryable'
     });
@@ -2653,6 +2662,15 @@ test.skipIf(!integration)(
       })
       .returning();
     const payload = { movieId, tmdbMovieId: tmdbId };
+    const unconfigured = (async () => ({
+      ok: false,
+      kind: 'unconfigured',
+      message: 'TMDB is not configured'
+    })) as unknown as typeof tmdbSafe;
+    expect(await refreshTmdbMovie(payload, { database: db, job }, unconfigured)).toEqual({
+      kind: 'unconfigured',
+      message: 'TMDB is not configured'
+    });
     const failure = (async () => ({
       ok: false,
       kind: 'rate_limited',

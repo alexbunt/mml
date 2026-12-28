@@ -347,6 +347,32 @@ describe('mergeQuickFilterPredicates', () => {
     expect(mergeQuickFilterPredicates(group, [yearGt])).toBe(group);
   });
 
+  test('treats an undefined optional property as omitted', () => {
+    const withUndefined: ExplorerFilterPredicate & { optional?: undefined } = {
+      ...yearGt,
+      optional: undefined
+    };
+    const withoutProperty: ExplorerFilterGroup = {
+      kind: 'group',
+      op: 'all',
+      children: [yearGt]
+    };
+    const withProperty: ExplorerFilterGroup = {
+      kind: 'group',
+      op: 'all',
+      children: [withUndefined]
+    };
+
+    expect(mergeQuickFilterPredicates(withoutProperty, [withUndefined])).toBe(withoutProperty);
+    expect(mergeQuickFilterPredicates(withProperty, [yearGt])).toBe(withProperty);
+    expect(
+      mergeQuickFilterPredicates({ kind: 'group', op: 'all', children: [] }, [
+        yearGt,
+        withUndefined
+      ]).children
+    ).toEqual([yearGt]);
+  });
+
   test('appends unique predicates to an all group and supports range pairs', () => {
     const group: ExplorerFilterGroup = { kind: 'group', op: 'all', children: [tracked] };
     const merged = mergeQuickFilterPredicates(group, [yearGt, yearLt, yearGt, tracked]);

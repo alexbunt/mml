@@ -8,6 +8,7 @@
   import { Textarea } from './components/ui/textarea/index.js';
   import TagInput from './TagInput.svelte';
   import { collectTags } from './tag-colors';
+  import { normalizeTrackingDraft } from './tracking-draft';
   import {
     changeStatus,
     priorities,
@@ -198,13 +199,10 @@
         const draftItem = { entry, tracking: next };
         if (field === 'status') {
           changeStatus(draftItem, nextValue as TrackingStatus, today());
-          if (next.status === 'queued' && initialBase.status !== 'queued')
-            next.queueOrder = Date.now();
         } else {
           Object.assign(next, { [field]: structuredClone(nextValue) });
         }
-        const isPart = entry.format === 'season' || entry.format === 'episode';
-        next.deleted = isPart ? (next.status === 'queued' ? false : initialBase.deleted) : false;
+        normalizeTrackingDraft(entry, next, initialBase);
         await library.saveEntryTracking(entry, next, {
           base: initialBase,
           tracked: initiallyTracked

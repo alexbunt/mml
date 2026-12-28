@@ -498,13 +498,3 @@ export function reorderLibraryQueue<T extends QueueEntry>(
   const index = queue.findIndex((item) => item.entry.id === entryId);
   return index === -1 ? [] : reorderQueue(queue, index, step);
 }
-
-export function comparePending(
-  a: Pick<Tracking, 'deleted' | 'updatedAt'>,
-  b: Pick<Tracking, 'deleted' | 'updatedAt'>
-) {
-  return (
-    Number(b.deleted) - Number(a.deleted) ||
-    (a.updatedAt > b.updatedAt ? 1 : a.updatedAt < b.updatedAt ? -1 : 0)
-  );
-}

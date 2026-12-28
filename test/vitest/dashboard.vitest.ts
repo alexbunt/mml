@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '../../src/lib/auth-client';
 import { partId, type CatalogEntry } from '../../src/lib/catalog';
 import { trackEntry, type LibraryEntry, type Tracking } from '../../src/lib/tracking';
+import { makeLibraryEntry } from './fixtures';
 
 const signOutMock = vi.fn<() => Promise<{ error?: { message?: string } | null }>>();
 
@@ -24,29 +25,6 @@ import {
   type ExplorerInstance
 } from '../../src/lib/explorer';
 import Page from '../../src/routes/+page.svelte';
-
-function makeLibraryEntry(
-  entryOverrides: Partial<Extract<CatalogEntry, { format: 'movie' }>> = {},
-  trackingOverrides: Partial<Tracking> = {}
-): LibraryEntry {
-  const entry: CatalogEntry = {
-    id: crypto.randomUUID(),
-    format: 'movie',
-    title: 'Untitled',
-    year: 2020,
-    poster: null,
-    overview: '',
-    metadata: { runtime: 100 },
-    classifications: [],
-    references: [],
-    ...entryOverrides
-  };
-  const base = trackEntry(entry, 1024);
-  return {
-    entry,
-    tracking: { ...base.tracking, version: 1, ...trackingOverrides }
-  };
-}
 
 function makeSession(userId: string, overrides: Partial<Session> = {}): Session {
   return {

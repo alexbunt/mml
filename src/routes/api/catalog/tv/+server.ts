@@ -2,7 +2,10 @@ import type { RequestHandler } from '@sveltejs/kit';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { partId, type CatalogEntry } from '#lib/catalog.ts';
-import { newTracking, type LibraryEntry } from '#lib/tracking.ts';
+import {
+  createCatalogMembership,
+  replayCatalogMembership
+} from '#lib/server/catalog-membership.ts';
 import {
   catalogEntryColumns,
   findCatalogClaims,
@@ -11,12 +14,10 @@ import {
   lockCatalogClaims,
   reconcileTmdbEpisode,
   reconcileTmdbSeason,
-  reconcileTmdbSeries,
-  trackingColumns,
-  trackingValues
+  reconcileTmdbSeries
 } from '#lib/server/catalog.ts';
 import { db } from '#lib/server/db.ts';
-import { catalog, catalogMutations, tracking } from '#lib/server/movie-schema.ts';
+import { catalog, catalogMutations } from '#lib/server/movie-schema.ts';
 import { tmdb, tvSeasonDetail, tvSeriesDetail } from '#lib/server/tmdb.ts';
 import { seasonEpisodesLoaded } from '#lib/tv.ts';
 
@@ -165,25 +166,11 @@ export const POST: RequestHandler = async ({ request, locals }) => {
                 )
               )) as EpisodeEntry[])
           : [];
-        if (!previous.track) return { entry, seasons, episodes, library: null };
-        await tx.execute(
-          sql`select pg_advisory_xact_lock(hashtextextended(${`tracking:${userId}`}, 0))`
-        );
-        const [row] = await tx
-          .select(trackingColumns)
-          .from(tracking)
-          .where(
-            and(
-              eq(tracking.userId, userId),
-              eq(tracking.entryId, entry.id),
-              eq(tracking.deleted, false)
-            )
-          );
         return {
           entry,
           seasons,
           episodes,
-          library: row ? ({ entry, tracking: row } satisfies LibraryEntry) : null
+          library: await replayCatalogMembership(tx, userId, entry, previous.track)
         };
       }
 
@@ -348,48 +335,11 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       await tx
         .insert(catalogMutations)
         .values({ userId, id: mutationId, entryId: entry.id, collect: input.data.track });
-      if (!input.data.track) return { entry, seasons, episodes, library: null };
-
-      await tx.execute(
-        sql`select pg_advisory_xact_lock(hashtextextended(${`tracking:${userId}`}, 0))`
-      );
-      const initial = trackingValues(newTracking(entry, Date.now()));
-      const [tracked] = await tx
-        .insert(tracking)
-        .values({ ...initial, userId, entryId: entry.id, version: 1 })
-        .onConflictDoUpdate({
-          target: [tracking.userId, tracking.entryId],
-          set: {
-            deleted: false,
-            queueOrder: sql`case when ${tracking.status} = 'queued' then (
-            select coalesce(max(q.queue_order), 0) + 1
-            from tracking q
-            where q.user_id = ${userId} and q.deleted = false and q.status = 'queued'
-          ) else ${tracking.queueOrder} end`,
-            version: sql`${tracking.version} + 1`,
-            lastMutationId: null
-          },
-          setWhere: eq(tracking.deleted, true)
-        })
-        .returning(trackingColumns);
-      if (tracked) {
-        return {
-          entry,
-          seasons,
-          episodes,
-          library: { entry, tracking: tracked } satisfies LibraryEntry
-        };
-      }
-
-      const [existing] = await tx
-        .select(trackingColumns)
-        .from(tracking)
-        .where(and(eq(tracking.userId, userId), eq(tracking.entryId, entry.id)));
       return {
         entry,
         seasons,
         episodes,
-        library: { entry, tracking: existing } satisfies LibraryEntry
+        library: await createCatalogMembership(tx, userId, entry, input.data.track)
       };
     });
 

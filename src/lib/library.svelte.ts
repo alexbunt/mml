@@ -21,7 +21,6 @@ import {
   markEpisodeUnwatched,
   markEpisodeWatched,
   newTracking,
-  reorderQueue,
   sortQueue,
   today,
   trackingSchema,
@@ -807,13 +806,10 @@ export class Library {
         .map(({ entry, tracking }) => ({ id: entry.id, queueOrder: tracking.queueOrder }))
     );
     const index = queue.findIndex((item) => item.id === id);
-    if (index < 0) return;
-    const updates = reorderQueue(queue, index, step);
-    if (!updates.length) return;
-    const changed = new Map(updates.map((item) => [item.id, item.queueOrder]));
-    const order = sortQueue(
-      queue.map((item) => ({ ...item, queueOrder: changed.get(item.id) ?? item.queueOrder }))
-    ).map((item) => item.id);
+    const target = index + step;
+    if (index < 0 || target < 0 || target >= queue.length) return;
+    const order = queue.map((item) => item.id);
+    [order[index], order[target]] = [order[target], order[index]];
     await this.write<LibraryEntry[], void>(
       'tracking',
       'POST',

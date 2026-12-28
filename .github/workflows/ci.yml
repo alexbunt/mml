@@ -106,7 +106,7 @@ jobs:
           retention-days: 14
 
   integration:
-    name: API integration tests (PostgreSQL 17)
+    name: API integration tests (PostgreSQL 19)
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -128,6 +128,8 @@ jobs:
       ORIGIN: http://localhost:5173
       PORT: '5173'
       MML_INTEGRATION: 'true'
+      TMDB_TOKEN: playwright-fixture-token
+      PLAYWRIGHT_TMDB_CONTROL_PORT: '6173'
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -152,7 +154,7 @@ jobs:
         run: |
           BETTER_AUTH_SECRET="$(openssl rand -hex 32)"
           export BETTER_AUTH_SECRET
-          bun ./build &
+          bun --preload ./e2e/tmdb-fixture.ts ./build &
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT
           for _ in $(seq 1 30); do

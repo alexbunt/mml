@@ -226,6 +226,36 @@ describe('Editor.svelte', () => {
     expect(saveEntryTracking).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    { runtime: 120, minutes: 30, expected: 120 },
+    { runtime: 120, minutes: 150, expected: 120 },
+    { runtime: null, minutes: 30, expected: 30 }
+  ])(
+    'saves completed movie progress with runtime $runtime and existing progress $minutes',
+    async ({ runtime, minutes, expected }) => {
+      const initial = makeLibraryEntry(
+        { metadata: { runtime } },
+        { status: 'completed', progress: { format: 'movie', minutes } }
+      );
+      const { library, saveEntryTracking } = makeLibrary();
+      render(Editor, { library, initial, close: vi.fn() });
+
+      await fireEvent.input(screen.getByLabelText('Private notes'), {
+        target: { value: 'Updated notes' }
+      });
+      await screen.findByText('Changes saved');
+
+      expect(saveEntryTracking).toHaveBeenCalledOnce();
+      const [entry, tracking] = saveEntryTracking.mock.calls[0];
+      expect(entry.metadata).toMatchObject({ runtime });
+      expect(tracking).toMatchObject({
+        status: 'completed',
+        notes: 'Updated notes',
+        progress: { format: 'movie', minutes: expected }
+      });
+    }
+  );
+
   it('reversibly switches statuses without clobbering manual progress edits', async () => {
     const initial = makeLibraryEntry(
       { metadata: { runtime: 120 } },

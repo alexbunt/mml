@@ -42,6 +42,7 @@
   import CustomFieldEditor, { type CustomFieldsState } from './CustomFieldEditor.svelte';
   import TagInput from './TagInput.svelte';
   import { collectTags } from './tag-colors';
+  import { normalizeTrackingDraft } from './tracking-draft';
   import {
     changeStatus,
     libraryEntrySchema,
@@ -708,23 +709,15 @@
     saving = (async () => {
       try {
         message = '';
+        normalizeTrackingDraft(current.entry, tracking, baseline);
         if (
           hasMinuteProgress(current) &&
           (tracking.progress.format === 'movie' || tracking.progress.format === 'episode')
         ) {
           const runtime = current.entry.metadata.runtime;
-          if (runtime && tracking.status === 'completed') tracking.progress.minutes = runtime;
           if (runtime && tracking.progress.minutes > runtime)
             throw new Error('Progress exceeds runtime.');
         }
-        if (tracking.status === 'queued' && baseline.status !== 'queued')
-          tracking.queueOrder = Date.now();
-        const isPartEntry = current.entry.format === 'season' || current.entry.format === 'episode';
-        tracking.deleted = isPartEntry
-          ? tracking.status === 'queued'
-            ? false
-            : baseline.deleted
-          : false;
         const parsed = libraryEntrySchema.safeParse({ entry: current.entry, tracking });
         if (!parsed.success) throw new Error(parsed.error.issues[0].message);
         validating = false;
