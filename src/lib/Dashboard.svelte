@@ -516,16 +516,11 @@
               <h3 class="truncate">{item.entry.title}</h3>
               <p class="truncate">{minutes}{runtime ? ' / ' + runtime : ''} min</p>
               {#if runtime}
-                <div
-                  class="watching-progress"
-                  role="progressbar"
-                  aria-label="Playback progress"
-                  aria-valuenow={minutes}
-                  aria-valuemin={0}
-                  aria-valuemax={runtime}
-                >
+                <div class="watching-progress">
+                  <progress value={minutes} max={runtime} class="sr-only"></progress>
                   <span
                     class="watching-progress-fill"
+                    aria-hidden="true"
                     style:transform={`scaleX(${Math.min(1, Math.max(0, minutes / runtime))})`}
                   ></span>
                 </div>
@@ -550,16 +545,11 @@
                   <p class="watching-next truncate" title={nextText}>{nextText}</p>
                 {/key}
                 {#if rollup.total}
-                  <div
-                    class="watching-progress"
-                    role="progressbar"
-                    aria-label="Series progress"
-                    aria-valuenow={rollup.watched}
-                    aria-valuemin={0}
-                    aria-valuemax={rollup.total}
-                  >
+                  <div class="watching-progress">
+                    <progress value={rollup.watched} max={rollup.total} class="sr-only"></progress>
                     <span
                       class="watching-progress-fill"
+                      aria-hidden="true"
                       style:transform={`scaleX(${Math.min(1, Math.max(0, rollup.watched / rollup.total))})`}
                     ></span>
                   </div>
