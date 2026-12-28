@@ -7,15 +7,15 @@
 
   const ENTER_DURATION = 280;
   const BURN_DURATION = 340;
-  const BURN_SPARKS = [
-    { frac: 1, top: 0.45, delay: 0, dx: 5, dy: -9, size: 2.5, color: '#f9e2af' },
-    { frac: 0.94, top: 0.72, delay: 18, dx: -3, dy: -11, size: 2, color: '#fab387' },
-    { frac: 0.8, top: 0.25, delay: 48, dx: 4, dy: -10, size: 1.5, color: '#ff5533' },
-    { frac: 0.66, top: 0.6, delay: 82, dx: -4, dy: -12, size: 2, color: '#f9e2af' },
-    { frac: 0.5, top: 0.3, delay: 118, dx: 3, dy: -10, size: 2.5, color: '#fab387' },
-    { frac: 0.36, top: 0.75, delay: 152, dx: -3, dy: -11, size: 1.5, color: '#ff6b4a' },
-    { frac: 0.22, top: 0.4, delay: 185, dx: 4, dy: -9, size: 2, color: '#f9e2af' },
-    { frac: 0.1, top: 0.65, delay: 212, dx: -4, dy: -10, size: 1.5, color: '#f38ba8' }
+  const BURN_ASH = [
+    { frac: 1, top: 0.48, delay: 0, dx: 4, dy: -8, size: 2, color: '#fab387', ember: true },
+    { frac: 0.92, top: 0.72, delay: 20, dx: -3, dy: -9, size: 2, color: '#585b70', ember: false },
+    { frac: 0.78, top: 0.28, delay: 52, dx: 3, dy: -7, size: 1.5, color: '#6c7086', ember: false },
+    { frac: 0.64, top: 0.62, delay: 86, dx: -4, dy: -10, size: 2, color: '#45475a', ember: false },
+    { frac: 0.5, top: 0.34, delay: 120, dx: 3, dy: -8, size: 1.5, color: '#eba0ac', ember: true },
+    { frac: 0.36, top: 0.74, delay: 155, dx: -3, dy: -9, size: 2, color: '#585b70', ember: false },
+    { frac: 0.22, top: 0.42, delay: 188, dx: 3, dy: -8, size: 1.5, color: '#6c7086', ember: false },
+    { frac: 0.1, top: 0.65, delay: 215, dx: -3, dy: -7, size: 1.5, color: '#45475a', ember: false }
   ] as const;
 
   function prefersReducedMotion(): boolean {
@@ -109,17 +109,17 @@
     front.className = 'tag-burn-front';
     fx.appendChild(front);
 
-    for (const spark of BURN_SPARKS) {
+    for (const speck of BURN_ASH) {
       const dot = document.createElement('span');
-      dot.className = 'tag-burn-spark';
-      dot.style.left = `${Math.max(2, originX * spark.frac)}px`;
-      dot.style.top = `${spark.frac === 1 ? originY : Math.max(2, height * spark.top)}px`;
-      dot.style.width = `${spark.size}px`;
-      dot.style.height = `${spark.size}px`;
-      dot.style.backgroundColor = spark.color;
-      dot.style.setProperty('--spark-dx', `${spark.dx}px`);
-      dot.style.setProperty('--spark-dy', `${spark.dy}px`);
-      dot.style.animationDelay = `${spark.delay}ms`;
+      dot.className = speck.ember ? 'tag-burn-spark tag-burn-ember' : 'tag-burn-spark';
+      dot.style.left = `${Math.max(2, originX * speck.frac)}px`;
+      dot.style.top = `${speck.frac === 1 ? originY : Math.max(2, height * speck.top)}px`;
+      dot.style.width = `${speck.size}px`;
+      dot.style.height = `${speck.size}px`;
+      dot.style.backgroundColor = speck.color;
+      dot.style.setProperty('--spark-dx', `${speck.dx}px`);
+      dot.style.setProperty('--spark-dy', `${speck.dy}px`);
+      dot.style.animationDelay = `${speck.delay}ms`;
       fx.appendChild(dot);
     }
 
@@ -327,19 +327,18 @@
     position: absolute;
     left: var(--burn-x, calc(100% - 10px));
     top: var(--burn-y, 50%);
-    width: 14px;
-    height: 14px;
+    width: 7px;
+    height: 7px;
     border-radius: 9999px;
     background: radial-gradient(
       circle,
-      #fff7d6 0%,
-      #f9e2af 25%,
-      #fab387 52%,
-      #ff5533 78%,
+      #f9e2af 0%,
+      #fab387 38%,
+      color-mix(in srgb, #e05a47 75%, transparent) 68%,
       transparent 100%
     );
-    transform: translate(-50%, -50%) scale(0.2);
-    animation: tag-burn-flare 120ms ease-out forwards;
+    transform: translate(-50%, -50%) scale(0.25);
+    animation: tag-burn-flare 110ms ease-out forwards;
   }
 
   .tag-slot :global(.tag-burn-front) {
@@ -347,61 +346,65 @@
     left: var(--burn-x, calc(100% - 10px));
     top: 1px;
     bottom: 1px;
-    width: 7px;
+    width: 6px;
     transform: translateX(-50%);
     background: linear-gradient(
       to left,
       transparent 0%,
-      color-mix(in srgb, #11111b 92%, transparent) 24%,
-      #d93829 48%,
-      #ff6b3d 68%,
-      #f9e2af 86%,
+      color-mix(in srgb, #181825 90%, transparent) 20%,
+      color-mix(in srgb, #313244 85%, transparent) 46%,
+      color-mix(in srgb, #e05a47 82%, transparent) 72%,
+      color-mix(in srgb, #fab387 88%, transparent) 86%,
       transparent 100%
     );
-    filter: drop-shadow(0 0 3px #ff5533) drop-shadow(0 0 1.5px #f9e2af);
+    filter: drop-shadow(0 0 1.5px color-mix(in srgb, #e05a47 70%, transparent));
     border-radius: 60% 40% 45% 55% / 50% 50% 50% 50%;
     animation: tag-burn-sweep 265ms cubic-bezier(0.35, 0, 0.7, 0.95) forwards;
   }
 
   .tag-slot :global(.tag-burn-spark) {
     position: absolute;
-    border-radius: 9999px;
-    box-shadow: 0 0 3px currentColor;
+    border-radius: 35% 65% 55% 45%;
     opacity: 0;
-    animation: tag-spark-rise 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    animation: tag-spark-rise 230ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  .tag-slot :global(.tag-burn-ember) {
+    border-radius: 9999px;
+    box-shadow: 0 0 2px color-mix(in srgb, #e05a47 80%, transparent);
   }
 
   @keyframes tag-burn-consume {
     0% {
       clip-path: inset(0 0% 0 0);
-      filter: brightness(1);
+      filter: saturate(1) brightness(1);
     }
     14% {
       clip-path: inset(0 var(--burn-start-right, 12%) 0 0);
-      filter: brightness(1.12) saturate(1.15);
+      filter: saturate(0.55) brightness(0.86);
     }
     82% {
       clip-path: inset(0 92% 0 0);
-      filter: brightness(1.18) saturate(1.2);
+      filter: saturate(0.3) brightness(0.72);
     }
     100% {
       clip-path: inset(0 100% 0 0);
-      filter: brightness(1.05);
+      filter: saturate(0.2) brightness(0.65);
     }
   }
 
   @keyframes tag-burn-flare {
     0% {
-      opacity: 0.95;
-      transform: translate(-50%, -50%) scale(0.25);
+      opacity: 0.85;
+      transform: translate(-50%, -50%) scale(0.3);
     }
     45% {
-      opacity: 1;
-      transform: translate(-50%, -50%) scale(1.15);
+      opacity: 0.9;
+      transform: translate(-50%, -50%) scale(1);
     }
     100% {
       opacity: 0;
-      transform: translate(-50%, -50%) scale(0.35);
+      transform: translate(-50%, -50%) scale(0.3);
     }
   }
 
@@ -412,12 +415,12 @@
       transform: translateX(-50%) scaleY(0.5);
     }
     12% {
-      opacity: 1;
+      opacity: 0.95;
       transform: translateX(-50%) scaleY(1);
     }
     85% {
-      opacity: 0.95;
-      transform: translateX(-50%) scaleY(0.95);
+      opacity: 0.85;
+      transform: translateX(-50%) scaleY(0.94);
     }
     100% {
       left: -2px;
@@ -429,15 +432,16 @@
   @keyframes tag-spark-rise {
     0% {
       opacity: 0;
-      transform: translate(0, 0) scale(0.6);
+      transform: translate(0, 0) scale(0.7) rotate(0deg);
     }
-    20% {
-      opacity: 1;
-      transform: translate(calc(var(--spark-dx) * 0.25), calc(var(--spark-dy) * 0.25)) scale(1.05);
+    22% {
+      opacity: 0.85;
+      transform: translate(calc(var(--spark-dx) * 0.25), calc(var(--spark-dy) * 0.25)) scale(1)
+        rotate(25deg);
     }
     100% {
       opacity: 0;
-      transform: translate(var(--spark-dx), var(--spark-dy)) scale(0.2);
+      transform: translate(var(--spark-dx), var(--spark-dy)) scale(0.25) rotate(80deg);
     }
   }
 </style>
