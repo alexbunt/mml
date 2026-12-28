@@ -214,13 +214,11 @@
           base: initialBase,
           tracked: initiallyTracked
         });
-        if (!active) return false;
         onSaved?.({
           ...structuredClone(initialBase),
           deleted: initialRecord ? initialRecord.tracking.deleted : true
         });
       }
-      if (!active) return false;
       close(direction);
       return true;
     } catch (cause) {

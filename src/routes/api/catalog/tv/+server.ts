@@ -2,6 +2,7 @@ import type { RequestHandler } from '@sveltejs/kit';
 import { and, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { partId, type CatalogEntry } from '#lib/catalog.ts';
+import { deepEqual } from '#lib/deep-equal.ts';
 import { jsonError, parseIdempotentBody } from '#lib/server/api.ts';
 import {
   createCatalogMembership,
@@ -244,8 +245,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
           existing.year === planned.year &&
           existing.poster === planned.poster &&
           existing.overview === planned.overview &&
-          JSON.stringify(existing.metadata) === JSON.stringify(planned.metadata) &&
-          JSON.stringify(existing.references) === JSON.stringify(planned.references);
+          deepEqual(existing.metadata, planned.metadata) &&
+          deepEqual(existing.references, planned.references);
         let complete =
           root?.format === 'series' &&
           !!root.metadata.refreshedAt &&

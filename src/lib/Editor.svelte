@@ -1017,22 +1017,28 @@
         close={() => (notesEntry = undefined)}
         onBusy={(value) => (pending = value ? 'notes' : undefined)}
       />
-    {:else if !item}
-      <CatalogSearchAdd
-        {library}
-        bind:searchInputRef={searchInputEl}
-        onOpenEntry={(candidate) => {
-          loadCatalogEntry(candidate);
-          if (hasTmdbMediaReference(candidate)) {
-            void library.refreshMedia(candidate).catch(() => {});
-          }
-        }}
-        onEditNotes={(candidate) => (notesEntry = candidate)}
-        onEditCustomFields={(candidate) => (customEntry = candidate)}
-        onClose={close}
-        onBusy={(value) => (pending = value ? 'search-add' : undefined)}
-      />
-    {:else if confirmDelete}
+    {/if}
+    {#if !item}
+      <div
+        class={customEntry || notesEntry ? 'hidden' : 'contents'}
+        hidden={Boolean(customEntry || notesEntry)}
+      >
+        <CatalogSearchAdd
+          {library}
+          bind:searchInputRef={searchInputEl}
+          onOpenEntry={(candidate) => {
+            loadCatalogEntry(candidate);
+            if (hasTmdbMediaReference(candidate)) {
+              void library.refreshMedia(candidate).catch(() => {});
+            }
+          }}
+          onEditNotes={(candidate) => (notesEntry = candidate)}
+          onEditCustomFields={(candidate) => (customEntry = candidate)}
+          onClose={close}
+          onBusy={(value) => (pending = value ? 'search-add' : undefined)}
+        />
+      </div>
+    {:else if !customEntry && !notesEntry && confirmDelete}
       <p class="text-sm text-muted-foreground">
         Remove {item.entry.title} from your library? Its tracking and viewing history will be retained.
       </p>
@@ -1061,7 +1067,7 @@
           {/if}
         </Button>
       </div>
-    {:else}
+    {:else if !customEntry && !notesEntry}
       <form class="grid gap-5" onsubmit={(e) => e.preventDefault()}>
         <fieldset disabled={!!saveError} class="grid min-w-0 gap-5">
           {#if stashedSeries}

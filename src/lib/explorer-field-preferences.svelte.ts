@@ -24,30 +24,41 @@ function apply(overrides: Record<string, boolean>, action: Action): Record<strin
   return action.kind === 'reset' ? {} : { ...overrides, [action.fieldId]: action.enabled };
 }
 
-let sharedDb: Promise<IDBDatabase> | null = null;
+const sharedDbs = new WeakMap<IDBFactory, Promise<IDBDatabase>>();
 
 function database(): Promise<IDBDatabase> {
-  if (sharedDb) return sharedDb;
-  sharedDb = new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('mml-explorer-field-preferences', 1);
-    request.onupgradeneeded = () => request.result.createObjectStore('accounts');
-    request.onsuccess = () => {
-      const db = request.result;
-      db.onversionchange = () => {
-        db.close();
-        sharedDb = null;
+  if (typeof indexedDB === 'undefined') {
+    return Promise.reject(new Error('IndexedDB is unavailable.'));
+  }
+  const factory = indexedDB;
+  const existing = sharedDbs.get(factory);
+  if (existing) return existing;
+  const opening = new Promise<IDBDatabase>((resolve, reject) => {
+    try {
+      const request = factory.open('mml-explorer-field-preferences', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('accounts');
+      request.onsuccess = () => {
+        const db = request.result;
+        db.onversionchange = () => {
+          db.close();
+          if (sharedDbs.get(factory) === opening) sharedDbs.delete(factory);
+        };
+        db.onclose = () => {
+          if (sharedDbs.get(factory) === opening) sharedDbs.delete(factory);
+        };
+        resolve(db);
       };
-      db.onclose = () => {
-        sharedDb = null;
+      request.onerror = () => {
+        if (sharedDbs.get(factory) === opening) sharedDbs.delete(factory);
+        reject(request.error);
       };
-      resolve(db);
-    };
-    request.onerror = () => {
-      sharedDb = null;
-      reject(request.error);
-    };
+    } catch (error) {
+      if (sharedDbs.get(factory) === opening) sharedDbs.delete(factory);
+      reject(error);
+    }
   });
-  return sharedDb;
+  sharedDbs.set(factory, opening);
+  return opening;
 }
 
 async function read(owner: string): Promise<RecordState> {

@@ -502,7 +502,10 @@
     <p class="text-sm text-muted-foreground">No seasons yet.</p>
   {/if}
 
-  <details class="mt-2 border-t border-border pt-3" open={!isTmdb && seasons.length === 0}>
+  <details
+    class="manual-parts mt-2 border-t border-border pt-3"
+    open={!isTmdb && seasons.length === 0}
+  >
     <summary class="cursor-pointer text-sm text-muted-foreground select-none hover:text-foreground">
       Add season or episode manually
     </summary>
