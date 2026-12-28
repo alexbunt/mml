@@ -440,8 +440,8 @@
         focusCellControl(target);
         return;
       }
-      if (current.rowIndex !== undefined && rows.length) {
-        const fallback = rows[Math.min(current.rowIndex, rows.length - 1)];
+      if (current.rowIndex !== undefined && visibleRows.length) {
+        const fallback = visibleRows[Math.min(current.rowIndex, visibleRows.length - 1)];
         const target = cells.find(
           (cell) => cell.dataset.rowId === fallback.id && cell.dataset.fieldId === current.fieldId
         );
@@ -455,12 +455,12 @@
     const vertical = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
     if (!offset && !vertical) return;
     event.preventDefault();
-    const rowIndex = rows.findIndex((row) => row.id === rowId);
+    const rowIndex = visibleRows.findIndex((row) => row.id === rowId);
     const fieldIndex = tableFields.findIndex((field) => field.id === fieldId);
-    const nextRow = rows[rowIndex + vertical];
+    const nextRow = visibleRows[rowIndex + vertical];
     const nextField = tableFields[fieldIndex + offset];
     if (!nextRow || !nextField) return;
-    $virtualizer.scrollToIndex(rowIndex + vertical);
+    $virtualizer.scrollToIndex(virtualIndexForRow(nextRow.id));
     void tick().then(() => {
       const target = Array.from(viewport.querySelectorAll<HTMLElement>('[data-inline-cell]')).find(
         (cell) => cell.dataset.rowId === nextRow.id && cell.dataset.fieldId === nextField.id
@@ -729,6 +729,81 @@
       });
     });
   });
+  type GroupNode = (typeof result.resultGroups)[number];
+  type GroupVirtualItem = (
+    | { kind: 'heading'; group: GroupNode; depth: number; key: string }
+    | { kind: 'header'; key: string }
+    | { kind: 'rows'; rows: ResultRow[]; key: string }
+  ) & { path: GroupNode[] };
+  const groupedItems = $derived.by(() => {
+    if (!activeGroups.length) return [];
+    const byEntry = new Map<string, ResultRow[]>();
+    const rowOrder = new Map(resultRows.map((row, index) => [row, index]));
+    for (const row of resultRows) {
+      for (const item of row.items) {
+        const found = byEntry.get(item.entry.id);
+        if (found) found.push(row);
+        else byEntry.set(item.entry.id, [row]);
+      }
+    }
+    const items: GroupVirtualItem[] = [];
+    function visit(nodes: typeof result.resultGroups, path: GroupNode[]) {
+      for (const group of nodes) {
+        const groupPath = [...path, group];
+        const depth = path.length;
+        items.push({ kind: 'heading', group, depth, key: `heading:${group.key}`, path: groupPath });
+        if (collapsedGroups[group.key]) continue;
+        if (group.children.length) {
+          visit(group.children, groupPath);
+          continue;
+        }
+        const ids = new Set(group.matches.map((match) => match.entry.id));
+        const matching = new Set<ResultRow>();
+        for (const id of ids) for (const row of byEntry.get(id) ?? []) matching.add(row);
+        const groupRows = Array.from(matching).sort(
+          (a, b) => rowOrder.get(a)! - rowOrder.get(b)!
+        ).map((row) => ({
+          ...row,
+          items: row.items.filter((item) => ids.has(item.entry.id))
+        }));
+        if (!isGrid) items.push({ kind: 'header', key: `header:${group.key}`, path: groupPath });
+        const size = isGrid ? columnCount : 1;
+        for (let i = 0; i < groupRows.length; i += size) {
+          const chunk = groupRows.slice(i, i + size);
+          const first = chunk[0];
+          items.push({
+            kind: 'rows',
+            rows: chunk,
+            key: `rows:${group.key}:${first.expanded ? first.items[0].entry.id : first.root.id}`,
+            path: groupPath
+          });
+        }
+      }
+    }
+    visit(result.resultGroups, []);
+    return items;
+  });
+  const visibleRows = $derived(
+    activeGroups.length
+      ? groupedItems.flatMap((item) =>
+          item.kind === 'rows'
+            ? item.rows.map((row) => ({
+                id: row.expanded ? row.items[0].entry.id : row.root.id,
+                original: row
+              }))
+            : []
+        )
+      : rows
+  );
+  function virtualIndexForRow(id: string) {
+    return activeGroups.length
+      ? groupedItems.findIndex(
+          (item) =>
+            item.kind === 'rows' &&
+            item.rows.some((row) => (row.expanded ? row.items[0].entry.id : row.root.id) === id)
+        )
+      : Math.floor(rows.findIndex((row) => row.id === id) / columnCount);
+  }
   const columnCount = $derived(
     isShelf
       ? cardSettings.shelfRows
@@ -746,34 +821,69 @@
     count: 0,
     getScrollElement: () => viewport,
     estimateSize: () => 320,
-    overscan: 3
+    overscan: 10,
+    anchorTo: 'end'
+  });
+  const groupedItemsByKey = $derived(new Map(groupedItems.map((item) => [item.key, item])));
+  type GroupVirtualNode = {
+    group: GroupNode;
+    children: GroupVirtualNode[];
+    entries: { item: GroupVirtualItem; virtualRow: ReturnType<typeof $virtualizer.getVirtualItems>[number] }[];
+  };
+  const virtualGroups = $derived.by(() => {
+    const roots: GroupVirtualNode[] = [];
+    const nodes = new Map<string, GroupVirtualNode>();
+    for (const virtualRow of $virtualizer.getVirtualItems()) {
+      const item = groupedItemsByKey.get(String(virtualRow.key));
+      if (!item) continue;
+      let children = roots;
+      let node: GroupVirtualNode | undefined;
+      for (const group of item.path) {
+        node = nodes.get(group.key);
+        if (!node) {
+          node = { group, children: [], entries: [] };
+          nodes.set(group.key, node);
+          children.push(node);
+        }
+        children = node.children;
+      }
+      node?.entries.push({ item, virtualRow });
+    }
+    return roots;
   });
   let focusedResult = $state<string>();
-  let measurementVersion = 0;
+  let focusedGroup = $state<string>();
   $effect(() => {
     const currentRows = rows;
     const columns = columnCount;
-    const focusedIndex = currentRows.findIndex((row) => row.id === focusedResult);
-    const count = Math.ceil(currentRows.length / columns);
+    const grouped = activeGroups.length > 0;
+    const items = groupedItems;
+    const focusedIndex = focusedResult
+      ? virtualIndexForRow(focusedResult)
+      : grouped && focusedGroup
+        ? items.findIndex((item) => item.kind === 'heading' && item.group.key === focusedGroup)
+        : -1;
+    const count = grouped ? items.length : Math.ceil(currentRows.length / columns);
     const cards = isGrid;
     const shelf = isShelf;
     const list = isList;
     const { width, spacing, artwork } = cardSettings;
-    void viewportWidth;
-    const version = ++measurementVersion;
     untrack(() => {
       $virtualizer.setOptions({
         count,
         horizontal: shelf,
-        estimateSize: () =>
-          shelf
+        getItemKey: (index) => (grouped ? items[index].key : index),
+        estimateSize: (index) =>
+          grouped && items[index].kind !== 'rows'
+            ? shelf ? width + spacing : 48
+            : shelf
             ? width + spacing
             : cards && !list
               ? (artwork ? width * 1.5 : 0) + 80 + spacing
               : 64 + (cards ? spacing : 0),
         rangeExtractor: (range) => {
           const indexes = defaultRangeExtractor(range);
-          const pinned = Math.floor(focusedIndex / columns);
+          const pinned = focusedIndex;
           if (focusedIndex >= 0 && !indexes.includes(pinned)) {
             indexes.push(pinned);
             indexes.sort((a, b) => a - b);
@@ -781,6 +891,20 @@
           return indexes;
         }
       });
+    });
+  });
+  let measurementVersion = 0;
+  $effect(() => {
+    void columnCount;
+    void isGrid;
+    const shelf = isShelf;
+    void isList;
+    void cardSettings.width;
+    void cardSettings.spacing;
+    void cardSettings.artwork;
+    void viewportWidth;
+    const version = ++measurementVersion;
+    untrack(() => {
       $virtualizer.measure();
       void tick().then(() => {
         if (version !== measurementVersion) return;
@@ -861,9 +985,9 @@
           if (target) {
             restoreFocus(target);
           } else {
-            const index = rows.findIndex((row) => row.id === pending.id);
+            const index = virtualIndexForRow(pending.id);
             if (index < 0) pendingFocus = undefined;
-            else $virtualizer.scrollToIndex(Math.floor(index / columns));
+            else $virtualizer.scrollToIndex(index);
           }
         });
       });
@@ -873,6 +997,31 @@
     previousColumns = cards ? columns : 0;
     previousCardLayout = layout;
   });
+  function fitResults(node: HTMLElement) {
+    let frame = 0;
+    const update = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const top = node.getBoundingClientRect().top;
+        if (top >= 0 && top < window.innerHeight) {
+          node.style.maxHeight = `${Math.max(120, Math.min(window.innerHeight * 0.7, window.innerHeight - top - 8))}px`;
+        }
+      });
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(document.body);
+    window.addEventListener('resize', update);
+    window.addEventListener('scroll', update, { passive: true });
+    update();
+    return {
+      destroy() {
+        cancelAnimationFrame(frame);
+        observer.disconnect();
+        window.removeEventListener('resize', update);
+        window.removeEventListener('scroll', update);
+      }
+    };
+  }
   function measureRow(node: HTMLElement) {
     $virtualizer.measureElement(node);
     return { destroy: () => $virtualizer.measureElement(null) };
@@ -2370,13 +2519,8 @@
   {/if}
 {/snippet}
 
-{#snippet groupedResults(nodes: typeof result.resultGroups, depth = 0)}
-  {#each nodes as group (group.key)}
-    <section
-      class="group-section"
-      style:--group-depth={depth}
-      aria-label="{group.label}, {group.count} entries"
-    >
+{#snippet groupedHeading(group: GroupNode, depth: number)}
+    <div class="group-section" style:--group-depth={depth}>
       <div class="group-heading">
         <div class="group-heading-bar">
           <button
@@ -2438,27 +2582,10 @@
           </details>
         </div>
       </div>
-      {#if !collapsedGroups[group.key]}
-        {#if group.children.length}
-          {@render groupedResults(group.children, depth + 1)}
-        {:else}
-          {@const ids = new Set(group.matches.map((match) => match.entry.id))}
-          {@const matchingRows = resultRows.flatMap((row) => {
-            const items = row.items.filter((item) => ids.has(item.entry.id));
-            return items.length ? [{ ...row, items }] : [];
-          })}
-          {#if isGrid}
-            <div
-              class="group-cards"
-              style:--columns={isShelf ? cardSettings.shelfRows : columnCount}
-            >
-              {#each matchingRows as row (row.expanded ? row.items[0].entry.id : row.root.id)}
-                <div data-result-id={row.expanded ? row.items[0].entry.id : row.root.id}>
-                  {@render cardResult(row)}
-                </div>
-              {/each}
-            </div>
-          {:else}
+    </div>
+{/snippet}
+
+{#snippet groupedTable(matchingRows: ResultRow[], header: boolean)}
             <!-- svelte-ignore a11y_no_redundant_roles -->
             <table
               role="table"
@@ -2466,6 +2593,7 @@
               style:--table-min-width="{tableMinWidth}px"
             >
               <!-- svelte-ignore a11y_no_redundant_roles -->
+              {#if header}
               <thead role="rowgroup">
                 <!-- svelte-ignore a11y_no_redundant_roles -->
                 <tr role="row">
@@ -2474,13 +2602,14 @@
                     </th>{/each}
                 </tr>
               </thead>
+              {/if}
               <!-- svelte-ignore a11y_no_redundant_roles -->
               <tbody role="rowgroup">
                 {#each matchingRows as row (row.expanded ? row.items[0].entry.id : row.root.id)}
                   {@const rowId = row.expanded ? row.items[0].entry.id : row.root.id}
                   {@const item = row.expanded ? row.items[0] : trackedRoot(row)}
                   <!-- svelte-ignore a11y_no_redundant_roles -->
-                  <tr class="group-table-row" role="row" data-result-id={rowId}>
+                  <tr class="group-table-row" role="row" data-result-id={rowId} use:restoreMountedResult>
                     {#each tableFields as field (field.id)}
                       {@const isEditing =
                         editingCell?.rowId === rowId && editingCell.fieldId === field.id}
@@ -2500,7 +2629,7 @@
                         {#if field.id === 'title'}
                           {@render tableTitle(row)}
                         {:else if field.category === 'custom'}
-                          {@render customFieldControl(field, item?.entry ?? row.root, rowId)}
+                          {@render customFieldControl(field, item?.entry ?? row.root, rowId, visibleRows.findIndex((entry) => entry.id === rowId))}
                         {:else if inlineField(field.id)}
                           {@const target = item ?? draftFor(row.root)}
                           {@const kind = inlineField(field.id)!}
@@ -2512,7 +2641,7 @@
                                   ? itemStatus(item)
                                   : 'Untracked'
                                 : fieldValue(field, row, item)}
-                          {@render inlineFieldControl(kind, field, rowId, target, item, value)}
+                          {@render inlineFieldControl(kind, field, rowId, target, item, value, visibleRows.findIndex((entry) => entry.id === rowId))}
                         {:else}
                           {@const value = fieldValue(field, row, item)}
                           <span
@@ -2528,9 +2657,37 @@
                 {/each}
               </tbody>
             </table>
+{/snippet}
+
+{#snippet virtualGroupedResults(nodes: GroupVirtualNode[])}
+  {#each nodes as node (node.group.key)}
+    <section aria-label="{node.group.label}, {node.group.count} entries" data-group-key={node.group.key}>
+      {#each node.entries as entry (entry.item.key)}
+        {@const item = entry.item}
+        {@const virtualRow = entry.virtualRow}
+        <div
+          class={['virtual-row', { 'shelf-column': isShelf, 'card-grid': isGrid && item.kind === 'rows' }]}
+          data-index={virtualRow.index}
+          use:measureRow
+          style:transform={isShelf ? `translateX(${virtualRow.start}px)` : `translateY(${virtualRow.start}px)`}
+          style:--columns={isShelf ? 1 : columnCount}
+        >
+          {#if item.kind === 'heading'}
+            {@render groupedHeading(item.group, item.depth)}
+          {:else if item.kind === 'header'}
+            {@render groupedTable([], true)}
+          {:else if isGrid}
+            {#each item.rows as row (row.expanded ? row.items[0].entry.id : row.root.id)}
+              <div data-result-id={row.expanded ? row.items[0].entry.id : row.root.id} use:restoreMountedResult>
+                {@render cardResult(row)}
+              </div>
+            {/each}
+          {:else}
+            {@render groupedTable(item.rows, false)}
           {/if}
-        {/if}
-      {/if}
+        </div>
+      {/each}
+      {@render virtualGroupedResults(node.children)}
     </section>
   {/each}
 {/snippet}
@@ -2540,6 +2697,8 @@
     if (pendingFocus && event.target !== pendingFocus.active) pendingFocus = undefined;
     focusedResult = (event.target as HTMLElement).closest<HTMLElement>('[data-result-id]')?.dataset
       .resultId;
+    focusedGroup = (event.target as HTMLElement).closest<HTMLElement>('[data-group-key]')?.dataset
+      .groupKey;
   }}
   onpointerdown={() => (pendingFocus = undefined)}
 />
@@ -2567,6 +2726,7 @@
     tabindex="0"
     bind:this={viewport}
     bind:clientWidth={viewportWidth}
+    use:fitResults
     onkeydown={(event) => {
       if (
         event.target !== viewport ||
@@ -2579,13 +2739,12 @@
         return;
       if (event.key === 'Home' || event.key === 'End') {
         event.preventDefault();
-        const index = event.key === 'Home' ? 0 : rows.length - 1;
-        const row = rows[index];
+        const index = event.key === 'Home' ? 0 : visibleRows.length - 1;
+        const row = visibleRows[index];
         pendingFocus = row
           ? { id: row.id, controlIndex: 0, active: viewport, endpoint: true }
           : undefined;
-        if (event.key === 'Home') $virtualizer.scrollToOffset(0);
-        else $virtualizer.scrollToEnd();
+        if (row) $virtualizer.scrollToIndex(virtualIndexForRow(row.id));
         if (row) {
           void tick().then(() => {
             const target = Array.from(
@@ -2616,7 +2775,17 @@
         </Button>
       </div>
     {:else if activeGroups.length && !result.groupingError}
-      {@render groupedResults(result.resultGroups)}
+      <section
+        class={['virtual-space', 'grouped-space', { shelf: isShelf }]}
+        style:height={isShelf ? undefined : `${$virtualizer.getTotalSize()}px`}
+        style:width={isShelf ? `${$virtualizer.getTotalSize()}px` : undefined}
+        style:min-height={isShelf
+          ? `${cardSettings.shelfRows * ((cardSettings.artwork ? cardSettings.width * 1.5 : 0) + 80 + cardSettings.spacing)}px`
+          : undefined}
+        aria-label="Grouped results"
+      >
+        {@render virtualGroupedResults(virtualGroups)}
+      </section>
     {:else if isGrid}
       <section
         class={['virtual-space', 'cards', { shelf: isShelf }]}
@@ -2748,14 +2917,10 @@
   .group-section {
     min-width: 0;
     margin-bottom: 1.25rem;
+    padding-left: calc(var(--group-depth, 0) * 1.75rem);
   }
   .group-section:last-child {
     margin-bottom: 0;
-  }
-  .group-section .group-section {
-    margin-left: 1rem;
-    padding-left: 0.75rem;
-    border-left: 1px solid var(--border);
   }
   .group-heading {
     margin-bottom: 0.625rem;
@@ -2848,25 +3013,17 @@
     min-width: var(--table-min-width);
     margin-bottom: 0;
   }
-  .results.table-grouped > .group-section:last-child {
-    margin-bottom: -1px;
-  }
-  .results.table-grouped .group-section .group-section {
-    margin-left: 0;
-    padding-left: 0;
-    border-left: 0;
-  }
   .results.cards-view .group-toggle {
     margin-left: -4px;
+  }
+  .results.table-grouped .group-section {
+    padding-left: 0;
   }
   .results.table-grouped .group-heading {
     margin-bottom: 0;
     padding: 6px 12px 6px calc(8px + var(--group-depth, 0) * 18px);
     background: var(--ui-muted);
     border-bottom: 1px solid var(--border);
-  }
-  .results.table-grouped .group-section .group-section > .group-heading {
-    background: color-mix(in srgb, var(--ui-muted) 55%, var(--card));
   }
   .results.table-grouped .group-heading:has(.group-menu[open]) {
     position: relative;
@@ -2875,11 +3032,6 @@
   .results.table-grouped .group-heading-bar {
     position: sticky;
     left: 8px;
-  }
-  .group-cards {
-    display: grid;
-    grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
-    gap: var(--card-spacing);
   }
   .group-table-row {
     display: grid;
@@ -2984,6 +3136,9 @@
     position: relative;
     width: 100%;
   }
+  .virtual-row:has(.group-menu[open]) {
+    z-index: 10;
+  }
   .virtual-row {
     position: absolute;
     top: 0;
@@ -3010,6 +3165,10 @@
     min-height: 1px;
     padding-right: 4px;
     box-sizing: content-box;
+  }
+  .grouped-space.shelf .shelf-column {
+    position: absolute;
+    margin-right: 0;
   }
   .shelf-column {
     position: relative;

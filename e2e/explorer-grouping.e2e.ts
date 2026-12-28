@@ -101,3 +101,121 @@ test('nested groups collapse and reopen in cards and table without changing entr
   ).toBeVisible();
   await expect(copyResults.getByRole('button', { name: 'Collapse A, 1 entries' })).toHaveCount(2);
 });
+
+test('grouped shelf results remain usable while scrolling and collapsing', async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 900, height: 600 });
+  await signUp(page, uniqueUser('grouped-shelf'));
+  await seedMovies(
+    page,
+    ['Alpha', 'Zulu'].flatMap((group) =>
+      Array.from({ length: 40 }, (_, index) => ({
+        title: `${group} shelf ${String(index).padStart(2, '0')}`,
+        ...(group === 'Zulu' && index === 39 ? { status: 'queued' as const } : {})
+      }))
+    )
+  );
+
+  const library = page.getByRole('region', { name: 'Library', exact: true });
+  await library.getByRole('button', { name: 'Filters', exact: true }).click();
+  await library.getByLabel('Sort field').selectOption('title');
+  await library.getByRole('button', { name: 'Add grouping', exact: true }).click();
+  await library.getByLabel('Group field').first().selectOption({ label: 'Title' });
+  await library.getByLabel('Group bucket').first().selectOption({ label: 'Initial' });
+  await library.getByRole('button', { name: 'Filters', exact: true }).click();
+  await setLayout(library, 'Cards');
+  const display = library.getByRole('region', { name: 'Display settings' });
+  await display
+    .getByRole('group', { name: 'Card layout' })
+    .getByRole('button', { name: 'Shelf', exact: true })
+    .click();
+  await library.getByRole('button', { name: 'Display', exact: true }).click();
+
+  const results = library.getByRole('region', { name: 'Results', exact: true });
+  const first = results.getByRole('heading', { name: 'Alpha shelf 00', exact: true });
+  const last = results.getByRole('heading', { name: 'Zulu shelf 39', exact: true });
+  await expect(first).toBeInViewport();
+  await expect(last).toHaveCount(0);
+  await results.evaluate((element) => {
+    element.scrollLeft = element.scrollWidth;
+  });
+  await expect(last).toBeInViewport();
+  const editor = await openEntry(page, results, 'Cards', 'Zulu shelf 39');
+  await expect(editor.getByLabel('Status')).toHaveValue('queued');
+  await closeEditor(editor);
+
+  await results.evaluate((element) => {
+    element.scrollLeft = 0;
+  });
+  await expect(first).toBeInViewport();
+  await results.getByRole('button', { name: 'Collapse A, 40 entries' }).click();
+  await expect(results.getByRole('button', { name: 'Expand A, 40 entries' })).toBeVisible();
+  await expect(first).toHaveCount(0);
+  await expect(results.getByRole('heading', { name: 'Zulu shelf 00', exact: true })).toBeInViewport();
+  await results.getByRole('button', { name: 'Expand A, 40 entries' }).click();
+  await expect(first).toBeInViewport();
+  await results.evaluate((element) => {
+    element.scrollLeft = element.scrollWidth;
+  });
+  await expect(last).toBeInViewport();
+});
+
+for (const layout of ['Cards', 'Table'] as const) {
+  test(`large grouped ${layout.toLowerCase()} results remain usable while scrolling and collapsing`, async ({
+    page
+  }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 900, height: 600 });
+    await signUp(page, uniqueUser(`grouped-scroll-${layout.toLowerCase()}`));
+    await seedMovies(
+      page,
+      ['Alpha', 'Zulu'].flatMap((group) =>
+        Array.from({ length: 60 }, (_, index) => ({
+          title: `${group} movie ${String(index).padStart(2, '0')}`
+        }))
+      )
+    );
+
+    const library = page.getByRole('region', { name: 'Library', exact: true });
+    await library.getByRole('button', { name: 'Filters', exact: true }).click();
+    await library.getByLabel('Sort field').selectOption('title');
+    await library.getByRole('button', { name: 'Add grouping', exact: true }).click();
+    await library.getByLabel('Group field').first().selectOption({ label: 'Title' });
+    await library.getByLabel('Group bucket').first().selectOption({ label: 'Initial' });
+    await library.getByRole('button', { name: 'Filters', exact: true }).click();
+    await setLayout(library, layout);
+
+    const results = library.getByRole('region', { name: 'Results', exact: true });
+    const first = results.getByText('Alpha movie 00', { exact: true }).first();
+    const last = results.getByText('Zulu movie 59', { exact: true }).first();
+    await expect(first).toBeInViewport();
+    await expect(last).toHaveCount(0);
+
+    await results.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await expect(last).toBeInViewport();
+    const editor = await openEntry(page, results, layout, 'Zulu movie 59');
+    await expect(editor).toBeVisible();
+    await closeEditor(editor);
+
+    await results.evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    await expect(first).toBeInViewport();
+    await results.getByRole('button', { name: 'Collapse A, 60 entries' }).click();
+    await expect(results.getByRole('button', { name: 'Expand A, 60 entries' })).toBeVisible();
+    await expect(first).toHaveCount(0);
+    await expect(results.getByText('Zulu movie 00', { exact: true }).first()).toBeInViewport();
+    await results.getByRole('button', { name: 'Expand A, 60 entries' }).click();
+    await expect(first).toBeInViewport();
+
+    await results.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await expect(last).toBeInViewport();
+    const reopenedEditor = await openEntry(page, results, layout, 'Zulu movie 59');
+    await expect(reopenedEditor).toBeVisible();
+    await closeEditor(reopenedEditor);
+  });
+}
