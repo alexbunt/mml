@@ -151,7 +151,9 @@ test('grouped shelf results remain usable while scrolling and collapsing', async
   await results.getByRole('button', { name: 'Collapse A, 40 entries' }).click();
   await expect(results.getByRole('button', { name: 'Expand A, 40 entries' })).toBeVisible();
   await expect(first).toHaveCount(0);
-  await expect(results.getByRole('heading', { name: 'Zulu shelf 00', exact: true })).toBeInViewport();
+  await expect(
+    results.getByRole('heading', { name: 'Zulu shelf 00', exact: true })
+  ).toBeInViewport();
   await results.getByRole('button', { name: 'Expand A, 40 entries' }).click();
   await expect(first).toBeInViewport();
   await results.evaluate((element) => {

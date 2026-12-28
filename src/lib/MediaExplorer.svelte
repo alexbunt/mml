@@ -760,12 +760,12 @@
         const ids = new Set(group.matches.map((match) => match.entry.id));
         const matching = new Set<ResultRow>();
         for (const id of ids) for (const row of byEntry.get(id) ?? []) matching.add(row);
-        const groupRows = Array.from(matching).sort(
-          (a, b) => rowOrder.get(a)! - rowOrder.get(b)!
-        ).map((row) => ({
-          ...row,
-          items: row.items.filter((item) => ids.has(item.entry.id))
-        }));
+        const groupRows = Array.from(matching)
+          .sort((a, b) => rowOrder.get(a)! - rowOrder.get(b)!)
+          .map((row) => ({
+            ...row,
+            items: row.items.filter((item) => ids.has(item.entry.id))
+          }));
         if (!isGrid) items.push({ kind: 'header', key: `header:${group.key}`, path: groupPath });
         const size = isGrid ? columnCount : 1;
         for (let i = 0; i < groupRows.length; i += size) {
@@ -828,7 +828,10 @@
   type GroupVirtualNode = {
     group: GroupNode;
     children: GroupVirtualNode[];
-    entries: { item: GroupVirtualItem; virtualRow: ReturnType<typeof $virtualizer.getVirtualItems>[number] }[];
+    entries: {
+      item: GroupVirtualItem;
+      virtualRow: ReturnType<typeof $virtualizer.getVirtualItems>[number];
+    }[];
   };
   const virtualGroups = $derived.by(() => {
     const roots: GroupVirtualNode[] = [];
@@ -875,12 +878,14 @@
         getItemKey: (index) => (grouped ? items[index].key : index),
         estimateSize: (index) =>
           grouped && items[index].kind !== 'rows'
-            ? shelf ? width + spacing : 48
+            ? shelf
+              ? width + spacing
+              : 48
             : shelf
-            ? width + spacing
-            : cards && !list
-              ? (artwork ? width * 1.5 : 0) + 80 + spacing
-              : 64 + (cards ? spacing : 0),
+              ? width + spacing
+              : cards && !list
+                ? (artwork ? width * 1.5 : 0) + 80 + spacing
+                : 64 + (cards ? spacing : 0),
         rangeExtractor: (range) => {
           const indexes = defaultRangeExtractor(range);
           const pinned = focusedIndex;
@@ -2520,156 +2525,174 @@
 {/snippet}
 
 {#snippet groupedHeading(group: GroupNode, depth: number)}
-    <div class="group-section" style:--group-depth={depth}>
-      <div class="group-heading">
-        <div class="group-heading-bar">
-          <button
-            type="button"
-            class="group-toggle"
-            aria-expanded={!collapsedGroups[group.key]}
-            aria-label="{collapsedGroups[group.key]
-              ? 'Expand'
-              : 'Collapse'} {group.label}, {group.count} entries"
-            onclick={() => (collapsedGroups[group.key] = !collapsedGroups[group.key])}
-          >
-            {#if collapsedGroups[group.key]}
-              <ChevronRight class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-            {:else}
-              <ChevronDown class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-            {/if}
-            <span>{group.label}</span>
-            <span class="group-count">{group.count}</span>
-          </button>
-          <details class="group-menu">
-            <summary aria-label="Group options for {group.label}" title="Group options">
-              <Ellipsis class="size-4" aria-hidden="true" />
-            </summary>
-            <div>
-              <button
-                type="button"
-                onclick={(event) => {
-                  event.currentTarget.closest('details')?.removeAttribute('open');
-                  updateGroups(
-                    activeGroups.map((rule, i) =>
-                      i === depth
-                        ? { ...rule, direction: rule.direction === 'asc' ? 'desc' : 'asc' }
-                        : rule
-                    )
-                  );
-                }}
-              >
-                Reverse direction
-              </button>
-              <button
-                type="button"
-                onclick={(event) => {
-                  event.currentTarget.closest('details')?.removeAttribute('open');
-                  activePanel = 'filters';
-                }}
-              >
-                Edit groups
-              </button>
-              <button
-                type="button"
-                onclick={(event) => {
-                  event.currentTarget.closest('details')?.removeAttribute('open');
-                  updateGroups(activeGroups.filter((_, i) => i !== depth));
-                }}
-              >
-                Remove group
-              </button>
-            </div>
-          </details>
-        </div>
+  <div class="group-section" style:--group-depth={depth}>
+    <div class="group-heading">
+      <div class="group-heading-bar">
+        <button
+          type="button"
+          class="group-toggle"
+          aria-expanded={!collapsedGroups[group.key]}
+          aria-label="{collapsedGroups[group.key]
+            ? 'Expand'
+            : 'Collapse'} {group.label}, {group.count} entries"
+          onclick={() => (collapsedGroups[group.key] = !collapsedGroups[group.key])}
+        >
+          {#if collapsedGroups[group.key]}
+            <ChevronRight class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          {:else}
+            <ChevronDown class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          {/if}
+          <span>{group.label}</span>
+          <span class="group-count">{group.count}</span>
+        </button>
+        <details class="group-menu">
+          <summary aria-label="Group options for {group.label}" title="Group options">
+            <Ellipsis class="size-4" aria-hidden="true" />
+          </summary>
+          <div>
+            <button
+              type="button"
+              onclick={(event) => {
+                event.currentTarget.closest('details')?.removeAttribute('open');
+                updateGroups(
+                  activeGroups.map((rule, i) =>
+                    i === depth
+                      ? { ...rule, direction: rule.direction === 'asc' ? 'desc' : 'asc' }
+                      : rule
+                  )
+                );
+              }}
+            >
+              Reverse direction
+            </button>
+            <button
+              type="button"
+              onclick={(event) => {
+                event.currentTarget.closest('details')?.removeAttribute('open');
+                activePanel = 'filters';
+              }}
+            >
+              Edit groups
+            </button>
+            <button
+              type="button"
+              onclick={(event) => {
+                event.currentTarget.closest('details')?.removeAttribute('open');
+                updateGroups(activeGroups.filter((_, i) => i !== depth));
+              }}
+            >
+              Remove group
+            </button>
+          </div>
+        </details>
       </div>
     </div>
+  </div>
 {/snippet}
 
 {#snippet groupedTable(matchingRows: ResultRow[], header: boolean)}
-            <!-- svelte-ignore a11y_no_redundant_roles -->
-            <table
-              role="table"
-              style:--table-columns={tableGridTemplate}
-              style:--table-min-width="{tableMinWidth}px"
+  <!-- svelte-ignore a11y_no_redundant_roles -->
+  <table
+    role="table"
+    style:--table-columns={tableGridTemplate}
+    style:--table-min-width="{tableMinWidth}px"
+  >
+    <!-- svelte-ignore a11y_no_redundant_roles -->
+    {#if header}
+      <thead role="rowgroup">
+        <!-- svelte-ignore a11y_no_redundant_roles -->
+        <tr role="row">
+          {#each tableFields as field (field.id)}<th role="columnheader" scope="col">
+              {field.label}
+            </th>{/each}
+        </tr>
+      </thead>
+    {/if}
+    <!-- svelte-ignore a11y_no_redundant_roles -->
+    <tbody role="rowgroup">
+      {#each matchingRows as row (row.expanded ? row.items[0].entry.id : row.root.id)}
+        {@const rowId = row.expanded ? row.items[0].entry.id : row.root.id}
+        {@const item = row.expanded ? row.items[0] : trackedRoot(row)}
+        <!-- svelte-ignore a11y_no_redundant_roles -->
+        <tr class="group-table-row" role="row" data-result-id={rowId} use:restoreMountedResult>
+          {#each tableFields as field (field.id)}
+            {@const isEditing = editingCell?.rowId === rowId && editingCell.fieldId === field.id}
+            {@const isReadOnly =
+              field.id !== 'title' && !inlineField(field.id) && field.category !== 'custom'}
+            <td
+              role="cell"
+              class={{ editing: isEditing, 'cell-readonly': isReadOnly }}
+              tabindex="-1"
+              data-inline-cell
+              data-row-id={rowId}
+              data-field-id={field.id}
+              onkeydown={(event) => navigateCell(event, rowId, field.id)}
             >
-              <!-- svelte-ignore a11y_no_redundant_roles -->
-              {#if header}
-              <thead role="rowgroup">
-                <!-- svelte-ignore a11y_no_redundant_roles -->
-                <tr role="row">
-                  {#each tableFields as field (field.id)}<th role="columnheader" scope="col">
-                      {field.label}
-                    </th>{/each}
-                </tr>
-              </thead>
+              {#if field.id === 'title'}
+                {@render tableTitle(row)}
+              {:else if field.category === 'custom'}
+                {@render customFieldControl(
+                  field,
+                  item?.entry ?? row.root,
+                  rowId,
+                  visibleRows.findIndex((entry) => entry.id === rowId)
+                )}
+              {:else if inlineField(field.id)}
+                {@const target = item ?? draftFor(row.root)}
+                {@const kind = inlineField(field.id)!}
+                {@const value =
+                  kind === 'notes'
+                    ? 'Edit notes'
+                    : field.id === 'status'
+                      ? item
+                        ? itemStatus(item)
+                        : 'Untracked'
+                      : fieldValue(field, row, item)}
+                {@render inlineFieldControl(
+                  kind,
+                  field,
+                  rowId,
+                  target,
+                  item,
+                  value,
+                  visibleRows.findIndex((entry) => entry.id === rowId)
+                )}
+              {:else}
+                {@const value = fieldValue(field, row, item)}
+                <span
+                  class={['cell-value', value === '—' && 'text-muted-foreground']}
+                  title={value}
+                >
+                  {value}
+                </span>
               {/if}
-              <!-- svelte-ignore a11y_no_redundant_roles -->
-              <tbody role="rowgroup">
-                {#each matchingRows as row (row.expanded ? row.items[0].entry.id : row.root.id)}
-                  {@const rowId = row.expanded ? row.items[0].entry.id : row.root.id}
-                  {@const item = row.expanded ? row.items[0] : trackedRoot(row)}
-                  <!-- svelte-ignore a11y_no_redundant_roles -->
-                  <tr class="group-table-row" role="row" data-result-id={rowId} use:restoreMountedResult>
-                    {#each tableFields as field (field.id)}
-                      {@const isEditing =
-                        editingCell?.rowId === rowId && editingCell.fieldId === field.id}
-                      {@const isReadOnly =
-                        field.id !== 'title' &&
-                        !inlineField(field.id) &&
-                        field.category !== 'custom'}
-                      <td
-                        role="cell"
-                        class={{ editing: isEditing, 'cell-readonly': isReadOnly }}
-                        tabindex="-1"
-                        data-inline-cell
-                        data-row-id={rowId}
-                        data-field-id={field.id}
-                        onkeydown={(event) => navigateCell(event, rowId, field.id)}
-                      >
-                        {#if field.id === 'title'}
-                          {@render tableTitle(row)}
-                        {:else if field.category === 'custom'}
-                          {@render customFieldControl(field, item?.entry ?? row.root, rowId, visibleRows.findIndex((entry) => entry.id === rowId))}
-                        {:else if inlineField(field.id)}
-                          {@const target = item ?? draftFor(row.root)}
-                          {@const kind = inlineField(field.id)!}
-                          {@const value =
-                            kind === 'notes'
-                              ? 'Edit notes'
-                              : field.id === 'status'
-                                ? item
-                                  ? itemStatus(item)
-                                  : 'Untracked'
-                                : fieldValue(field, row, item)}
-                          {@render inlineFieldControl(kind, field, rowId, target, item, value, visibleRows.findIndex((entry) => entry.id === rowId))}
-                        {:else}
-                          {@const value = fieldValue(field, row, item)}
-                          <span
-                            class={['cell-value', value === '—' && 'text-muted-foreground']}
-                            title={value}
-                          >
-                            {value}
-                          </span>
-                        {/if}
-                      </td>
-                    {/each}
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
+            </td>
+          {/each}
+        </tr>
+      {/each}
+    </tbody>
+  </table>
 {/snippet}
 
 {#snippet virtualGroupedResults(nodes: GroupVirtualNode[])}
   {#each nodes as node (node.group.key)}
-    <section aria-label="{node.group.label}, {node.group.count} entries" data-group-key={node.group.key}>
+    <section
+      aria-label="{node.group.label}, {node.group.count} entries"
+      data-group-key={node.group.key}
+    >
       {#each node.entries as entry (entry.item.key)}
         {@const item = entry.item}
         {@const virtualRow = entry.virtualRow}
         <div
-          class={['virtual-row', { 'shelf-column': isShelf, 'card-grid': isGrid && item.kind === 'rows' }]}
+          class={[
+            'virtual-row',
+            { 'shelf-column': isShelf, 'card-grid': isGrid && item.kind === 'rows' }
+          ]}
           data-index={virtualRow.index}
           use:measureRow
-          style:transform={isShelf ? `translateX(${virtualRow.start}px)` : `translateY(${virtualRow.start}px)`}
+          style:transform={isShelf
+            ? `translateX(${virtualRow.start}px)`
+            : `translateY(${virtualRow.start}px)`}
           style:--columns={isShelf ? 1 : columnCount}
         >
           {#if item.kind === 'heading'}
@@ -2678,7 +2701,10 @@
             {@render groupedTable([], true)}
           {:else if isGrid}
             {#each item.rows as row (row.expanded ? row.items[0].entry.id : row.root.id)}
-              <div data-result-id={row.expanded ? row.items[0].entry.id : row.root.id} use:restoreMountedResult>
+              <div
+                data-result-id={row.expanded ? row.items[0].entry.id : row.root.id}
+                use:restoreMountedResult
+              >
                 {@render cardResult(row)}
               </div>
             {/each}
