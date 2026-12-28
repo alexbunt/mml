@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RequestEvent } from '@sveltejs/kit';
 import type { CatalogEntry } from '../../src/lib/catalog';
-import { movieSchema } from '../../src/lib/movie';
-import { changeStatus, groupLibrary, newMovie, trackEntry } from '../../src/lib/tracking';
+import { changeLegacyMovieStatus, movieSchema, newMovie } from '../../src/lib/movie';
+import { groupLibrary, trackEntry } from '../../src/lib/tracking';
 
 const envState: { TMDB_TOKEN?: string } = { TMDB_TOKEN: undefined };
 
@@ -41,7 +41,7 @@ function expectHttpError(err: unknown, status: number, messagePart?: string) {
 describe('changeStatus edge cases', () => {
   it('completing directly from backlog records { started: null, finished } and fills progress', () => {
     const movie = makeMovie({ status: 'backlog', progress: 0, runtime: 117, history: [] });
-    changeStatus(movie, 'completed', '2026-04-10');
+    changeLegacyMovieStatus(movie, 'completed', '2026-04-10');
 
     expect(movie.status).toBe('completed');
     expect(movie.progress).toBe(117);
@@ -55,7 +55,7 @@ describe('changeStatus edge cases', () => {
       progress: 42,
       history: [{ started: '2026-04-09', finished: null }]
     });
-    changeStatus(movie, 'completed', '2026-04-10');
+    changeLegacyMovieStatus(movie, 'completed', '2026-04-10');
 
     expect(movie.status).toBe('completed');
     expect(movie.progress).toBe(42);
@@ -64,7 +64,7 @@ describe('changeStatus edge cases', () => {
 
   it('completing directly from backlog when runtime is null preserves progress and adds undated start', () => {
     const movie = makeMovie({ status: 'backlog', runtime: null, progress: 15, history: [] });
-    changeStatus(movie, 'completed', '2026-04-10');
+    changeLegacyMovieStatus(movie, 'completed', '2026-04-10');
 
     expect(movie.status).toBe('completed');
     expect(movie.progress).toBe(15);
@@ -79,12 +79,12 @@ describe('changeStatus edge cases', () => {
     });
     const snapshot = structuredClone(movie);
 
-    changeStatus(movie, 'completed', '2026-05-01');
+    changeLegacyMovieStatus(movie, 'completed', '2026-05-01');
     expect(movie).toEqual(snapshot);
 
     const watching = makeMovie({ status: 'watching', progress: 30, history: [] });
     const watchingSnapshot = structuredClone(watching);
-    changeStatus(watching, 'watching', '2026-05-01');
+    changeLegacyMovieStatus(watching, 'watching', '2026-05-01');
     expect(watching).toEqual(watchingSnapshot);
   });
 });

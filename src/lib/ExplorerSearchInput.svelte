@@ -46,6 +46,7 @@
   let forceOpen = $state(false);
   let selectedIndex = $state(0);
   let commitError = $state('');
+  const visibleCommitError = $derived(value ? commitError : '');
 
   const parsed = $derived(parseQuickFilter(value, fields));
   const highlightActive = $derived(
@@ -95,20 +96,20 @@
   }
 
   $effect(() => {
-    if (!value) commitError = '';
-    void tick().then(() => {
-      syncScroll();
-    });
+    void value;
+    void tick().then(syncScroll);
   });
 
   function tokenClass(token: QuickFilterToken): string {
     switch (token.kind) {
       case 'flag':
-        return 'rounded-[3px] bg-[#b4befe]/12 text-[#b4befe]';
+        return 'rounded-[3px] bg-primary/12 text-primary';
       case 'operator':
-        return 'text-[#f9e2af]';
+        return 'text-[var(--rating)]';
       case 'value':
-        return token.quoted ? 'rounded-[3px] bg-[#a6e3a1]/10 text-[#a6e3a1]' : 'text-[#a6e3a1]';
+        return token.quoted
+          ? 'rounded-[3px] bg-[var(--success)]/10 text-[var(--success)]'
+          : 'text-[var(--success)]';
       case 'invalid':
         return 'text-destructive underline decoration-destructive/80 decoration-wavy underline-offset-2';
       case 'text':
@@ -310,8 +311,8 @@
       aria-expanded={menuOpen}
       aria-controls={menuOpen ? listboxId : undefined}
       aria-activedescendant={activeOptionId}
-      aria-invalid={commitError ? 'true' : undefined}
-      aria-describedby={commitError ? errorId : undefined}
+      aria-invalid={visibleCommitError ? 'true' : undefined}
+      aria-describedby={visibleCommitError ? errorId : undefined}
       autocomplete="off"
       spellcheck={false}
       {placeholder}
@@ -384,9 +385,10 @@
                     <span
                       class={[
                         'truncate',
-                        item.kind === 'field' && 'max-w-[60%] font-mono text-[13px] text-[#b4befe]',
-                        item.kind === 'operator' && 'shrink-0 font-mono text-[13px] text-[#f9e2af]',
-                        item.kind === 'value' && 'text-[13px] font-medium text-[#a6e3a1]'
+                        item.kind === 'field' && 'max-w-[60%] font-mono text-[13px] text-primary',
+                        item.kind === 'operator' &&
+                          'shrink-0 font-mono text-[13px] text-[var(--rating)]',
+                        item.kind === 'value' && 'text-[13px] font-medium text-[var(--success)]'
                       ]}
                     >
                       {item.label}
@@ -411,8 +413,8 @@
       </div>
     {/if}
   </div>
-  {#if commitError}
-    <p id={errorId} role="alert" class="mt-1.5 text-xs text-destructive">{commitError}</p>
+  {#if visibleCommitError}
+    <p id={errorId} role="alert" class="mt-1.5 text-xs text-destructive">{visibleCommitError}</p>
   {/if}
 </div>
 

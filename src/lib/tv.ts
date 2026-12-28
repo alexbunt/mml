@@ -1,11 +1,71 @@
 import type { CatalogEntry } from './catalog';
-import { today, type LibraryEntry, type TrackingStatus } from './tracking';
+import {
+  statusLabels,
+  today,
+  type LibraryEntry,
+  type Tracking,
+  type TrackingStatus
+} from './tracking';
 
 export type MovieEntry = Extract<CatalogEntry, { format: 'movie' }>;
 export type SeriesEntry = Extract<CatalogEntry, { format: 'series' }>;
 export type MediaEntry = MovieEntry | SeriesEntry;
 export type SeasonEntry = Extract<CatalogEntry, { format: 'season' }>;
 export type EpisodeEntry = Extract<CatalogEntry, { format: 'episode' }>;
+
+export type CatalogIndex = {
+  byId: Map<string, CatalogEntry>;
+  seasonsBySeries: Map<string, SeasonEntry[]>;
+  episodesBySeason: Map<string, EpisodeEntry[]>;
+  seriesWithNonTvParts: Set<string>;
+};
+
+export function buildCatalogIndex(catalog: readonly CatalogEntry[]): CatalogIndex {
+  const byId = new Map<string, CatalogEntry>();
+  const seasonsBySeries = new Map<string, SeasonEntry[]>();
+  const episodesBySeason = new Map<string, EpisodeEntry[]>();
+  const seriesWithNonTvParts = new Set<string>();
+
+  for (const entry of catalog) {
+    byId.set(entry.id, entry);
+    if (entry.format === 'season') {
+      const list = seasonsBySeries.get(entry.metadata.parentId) ?? [];
+      list.push(entry);
+      seasonsBySeries.set(entry.metadata.parentId, list);
+    } else if (entry.format === 'episode') {
+      const list = episodesBySeason.get(entry.metadata.parentId) ?? [];
+      list.push(entry);
+      episodesBySeason.set(entry.metadata.parentId, list);
+    } else if (
+      entry.format === 'volume' ||
+      entry.format === 'chapter' ||
+      entry.format === 'issue'
+    ) {
+      seriesWithNonTvParts.add(entry.metadata.parentId);
+    }
+  }
+  return { byId, seasonsBySeries, episodesBySeason, seriesWithNonTvParts };
+}
+
+function tmdbExternalId(
+  entry: Pick<CatalogEntry, 'format' | 'references'>,
+  format: 'movie' | 'series',
+  mediaType: 'movie' | 'tv'
+): number | null {
+  if (entry.format !== format) return null;
+  const ref = entry.references.find((r) => r.provider === 'tmdb' && r.mediaType === mediaType);
+  if (!ref) return null;
+  const id = Number(ref.externalId);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+export function tmdbMovieId(entry: Pick<CatalogEntry, 'format' | 'references'>): number | null {
+  return tmdbExternalId(entry, 'movie', 'movie');
+}
+
+export function tmdbSeriesId(entry: Pick<CatalogEntry, 'format' | 'references'>): number | null {
+  return tmdbExternalId(entry, 'series', 'tv');
+}
 
 export function hasTmdbMediaReference(entry: MediaEntry): boolean {
   return (entry.format === 'movie' ? tmdbMovieId(entry) : tmdbSeriesId(entry)) !== null;
@@ -21,14 +81,6 @@ export function isMediaRefreshStale(entry: MediaEntry, now = Date.now()): boolea
       ? 1
       : 7;
   return !Number.isFinite(refreshed) || now - refreshed >= days * 24 * 60 * 60 * 1000;
-}
-
-export function tmdbMovieId(entry: Pick<CatalogEntry, 'format' | 'references'>): number | null {
-  if (entry.format !== 'movie') return null;
-  const ref = entry.references.find((r) => r.provider === 'tmdb' && r.mediaType === 'movie');
-  if (!ref) return null;
-  const id = Number(ref.externalId);
-  return Number.isInteger(id) && id > 0 ? id : null;
 }
 
 export function isReleased(airDate: string | null | undefined, currentDay = today()): boolean {
@@ -51,30 +103,48 @@ export function releasedSeasonEpisodes<T extends Pick<EpisodeEntry, 'metadata'>>
   );
 }
 
-export function seriesRollup(
-  series: SeriesEntry,
-  catalog: readonly CatalogEntry[],
-  items: readonly LibraryEntry[],
-  currentDay = today()
-): {
+export type SeriesRollup = {
   watched: number;
   total: number;
   next: EpisodeEntry | null;
   status: TrackingStatus | 'caught-up' | null;
   allWatched: boolean;
   complete: boolean;
-} {
-  const seasons = catalog.filter(
-    (entry): entry is SeasonEntry =>
-      entry.format === 'season' &&
-      entry.metadata.parentId === series.id &&
-      entry.metadata.number > 0
-  );
-  const episodesBySeason = new Map(seasons.map((season) => [season.id, [] as EpisodeEntry[]]));
-  for (const entry of catalog) {
-    if (entry.format === 'episode') episodesBySeason.get(entry.metadata.parentId)?.push(entry);
+};
+
+export type SeriesRollupIndexes = {
+  seasonsBySeries: ReadonlyMap<string, readonly SeasonEntry[]>;
+  episodesBySeason: ReadonlyMap<string, readonly EpisodeEntry[]>;
+  consumption: ReadonlyMap<string, Tracking>;
+};
+
+export function seriesRollup(
+  series: SeriesEntry,
+  catalog: readonly CatalogEntry[],
+  items: readonly LibraryEntry[],
+  currentDay = today(),
+  indexes?: SeriesRollupIndexes
+): SeriesRollup {
+  const seasons = indexes
+    ? (indexes.seasonsBySeries.get(series.id) ?? []).filter((season) => season.metadata.number > 0)
+    : catalog.filter(
+        (entry): entry is SeasonEntry =>
+          entry.format === 'season' &&
+          entry.metadata.parentId === series.id &&
+          entry.metadata.number > 0
+      );
+  let episodesBySeason: ReadonlyMap<string, readonly EpisodeEntry[]>;
+  if (indexes) {
+    episodesBySeason = indexes.episodesBySeason;
+  } else {
+    const map = new Map(seasons.map((season) => [season.id, [] as EpisodeEntry[]]));
+    for (const entry of catalog) {
+      if (entry.format === 'episode') map.get(entry.metadata.parentId)?.push(entry);
+    }
+    episodesBySeason = map;
   }
-  const consumption = new Map(items.map((item) => [item.entry.id, item.tracking]));
+  const consumption =
+    indexes?.consumption ?? new Map(items.map((item) => [item.entry.id, item.tracking]));
   const parentRow = consumption.get(series.id);
   const parentStatus = parentRow && !parentRow.deleted ? parentRow.status : null;
   let watched = 0;
@@ -90,7 +160,7 @@ export function seriesRollup(
   for (const season of seasons) {
     const seasonReleased = isReleased(season.metadata.airDate, currentDay);
     if (!seasonReleased) hasUpcoming = true;
-    const episodes = episodesBySeason.get(season.id)!;
+    const episodes = episodesBySeason.get(season.id) ?? [];
     const loaded = season.metadata.loadedEpisodeNumbers;
     const seasonComplete =
       (loaded !== undefined
@@ -165,14 +235,6 @@ export function seriesRollup(
   };
 }
 
-export function tmdbSeriesId(entry: Pick<CatalogEntry, 'format' | 'references'>): number | null {
-  if (entry.format !== 'series') return null;
-  const ref = entry.references.find((r) => r.provider === 'tmdb' && r.mediaType === 'tv');
-  if (!ref) return null;
-  const id = Number(ref.externalId);
-  return Number.isInteger(id) && id > 0 ? id : null;
-}
-
 export function isTmdbSeason(entry: Pick<CatalogEntry, 'format' | 'references'>): boolean {
   return (
     entry.format === 'season' &&
@@ -195,4 +257,96 @@ export function seasonEpisodesLoaded(
     }
   }
   return !missing.size;
+}
+
+export function partLabel(entry: CatalogEntry, byId: ReadonlyMap<string, CatalogEntry>): string {
+  switch (entry.format) {
+    case 'season':
+      return entry.metadata.number === 0 ? 'Specials' : `Season ${entry.metadata.number}`;
+    case 'episode': {
+      const season = byId.get(entry.metadata.parentId);
+      const seasonNo = season?.format === 'season' ? season.metadata.number : 0;
+      const episodeNo = String(entry.metadata.number).padStart(2, '0');
+      return seasonNo === 0
+        ? `Special ${entry.metadata.number}`
+        : `S${String(seasonNo).padStart(2, '0')}E${episodeNo}`;
+    }
+    case 'volume':
+      return `Vol. ${entry.metadata.number}`;
+    case 'chapter':
+      return `Ch. ${entry.metadata.number}`;
+    case 'issue':
+      return `#${entry.metadata.number}`;
+    default:
+      return '';
+  }
+}
+
+export function partContext(entry: CatalogEntry, byId: ReadonlyMap<string, CatalogEntry>): string {
+  if (entry.format === 'season') {
+    const series = byId.get(entry.metadata.parentId);
+    const label = partLabel(entry, byId);
+    return series ? `${series.title} · ${label}` : label;
+  }
+  if (entry.format === 'episode') {
+    const season = byId.get(entry.metadata.parentId);
+    const series = season?.format === 'season' ? byId.get(season.metadata.parentId) : undefined;
+    const label = partLabel(entry, byId);
+    return series ? `${series.title} · ${label}` : label;
+  }
+  if (entry.format === 'volume' || entry.format === 'chapter' || entry.format === 'issue') {
+    const parent = byId.get(entry.metadata.parentId);
+    const label = partLabel(entry, byId);
+    return parent ? `${parent.title} · ${label}` : label;
+  }
+  return '';
+}
+
+export function isEditableEntry(
+  entry: CatalogEntry,
+  seriesWithNonTvParts: ReadonlySet<string>
+): boolean {
+  return (
+    entry.format === 'movie' ||
+    entry.format === 'season' ||
+    entry.format === 'episode' ||
+    (entry.format === 'series' && !seriesWithNonTvParts.has(entry.id))
+  );
+}
+
+export function displayStatus(
+  entry: CatalogEntry,
+  status: TrackingStatus | 'caught-up' | null | undefined
+): string {
+  if (!status) return '';
+  if (status === 'caught-up') return 'Caught up';
+  if (entry.format === 'series' || entry.format === 'season' || entry.format === 'episode') {
+    return status === 'in-progress'
+      ? 'Watching'
+      : status === 'completed'
+        ? 'Watched'
+        : statusLabels(entry.format)[status];
+  }
+  return statusLabels(entry.format)[status];
+}
+
+export function identifiableNext(
+  series: SeriesEntry,
+  next: EpisodeEntry | null,
+  index: Pick<CatalogIndex, 'seasonsBySeries' | 'episodesBySeason'>
+): EpisodeEntry | null {
+  if (!next) return null;
+  const seasons = index.seasonsBySeries.get(series.id) ?? [];
+  for (const season of seasons) {
+    if (season.metadata.number <= 0) continue;
+    const episodes = index.episodesBySeason.get(season.id) ?? [];
+    if (
+      isTmdbSeason(season) &&
+      !seasonEpisodesLoaded(season, episodes) &&
+      episodes.every((episode) => episode.id !== next.id)
+    ) {
+      return null;
+    }
+  }
+  return next;
 }

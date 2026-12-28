@@ -1,8 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { catalogFormats } from './catalog';
   import type { Library } from './library.svelte';
   import type { CustomFieldDefinition } from './custom-fields';
-  import { currencyAffix } from './iso-currency';
+  import {
+    mutateCustomFields,
+    readCustomFields,
+    type CustomFieldDefinitionWithCount
+  } from './custom-fields-client';
+  import { getCurrencyOptions } from './iso-currency';
   import { Button } from './components/ui/button/index.js';
   import * as Dialog from './components/ui/dialog/index.js';
   import { Input } from './components/ui/input/index.js';
@@ -11,7 +17,7 @@
 
   let { library, close }: { library: Pick<Library, 'request' | 'refresh'>; close: () => void } =
     $props();
-  type Definition = CustomFieldDefinition & { affectedEntries: number };
+  type Definition = CustomFieldDefinitionWithCount;
   type Kind = CustomFieldDefinition['type'];
   const kinds: [Kind, string][] = [
     ['short-text', 'Short text'],
@@ -23,7 +29,8 @@
     ['single-choice', 'Single choice'],
     ['multiple-choice', 'Multiple choice']
   ];
-  const formats = ['movie', 'series', 'season', 'episode', 'volume', 'chapter', 'issue'];
+  const formats = catalogFormats;
+  const currencyOptions = getCurrencyOptions();
   let definitions = $state<Definition[]>([]);
   let draft = $state<CustomFieldDefinition | null>(null);
   let creating = $state(false);
@@ -37,29 +44,65 @@
   let reviewed = $state(false);
   let active = true;
 
-  async function read() {
-    const response = await library.request('custom-fields');
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.message || 'Could not load custom fields.');
-    return result.definitions as Definition[];
+  function kindLabel(type: Kind): string {
+    return kinds.find(([kind]) => kind === type)?.[1] ?? type;
   }
+
+  function formatDefinitionSummary(definition: CustomFieldDefinition): string {
+    const parts = [definition.label, kindLabel(definition.type)];
+    if (definition.type === 'currency') parts.push(definition.currency);
+    if (definition.type === 'single-choice' || definition.type === 'multiple-choice') {
+      parts.push(
+        definition.options.length
+          ? `Options: ${definition.options.map((option) => option.label).join(', ')}`
+          : 'No options'
+      );
+    }
+    parts.push(
+      definition.mediaTypes === null
+        ? 'All media types'
+        : definition.mediaTypes.length
+          ? definition.mediaTypes.join(', ')
+          : 'No media types'
+    );
+    return parts.join(' · ');
+  }
+
+  function optionAriaLabel(option: { label: string }, index: number): string {
+    const label = option.label.trim();
+    return label ? `option ${label}` : `option ${index + 1}`;
+  }
+
+  async function read() {
+    const res = await readCustomFields<{ definitions?: Definition[] }>(library);
+    if (res.kind !== 'ok') {
+      throw new Error(res.message || 'Could not load custom fields.');
+    }
+    return Array.isArray(res.data?.definitions) ? res.data.definitions : [];
+  }
+
   async function load() {
     loading = true;
     try {
-      definitions = await read();
+      const next = await read();
+      if (!active) return;
+      definitions = next;
       error = '';
     } catch (cause) {
+      if (!active) return;
       error = cause instanceof Error ? cause.message : 'Could not load custom fields.';
     } finally {
-      loading = false;
+      if (active) loading = false;
     }
   }
+
   onMount(() => {
     void load();
     return () => {
       active = false;
     };
   });
+
   function newField() {
     creating = true;
     conflict = false;
@@ -75,6 +118,7 @@
       version: 0
     };
   }
+
   function editField(definition: Definition) {
     const { affectedEntries, ...field } = $state.snapshot(definition);
     void affectedEntries;
@@ -86,6 +130,7 @@
     confirmed = null;
     reviewed = false;
   }
+
   function draftHasOption(id: string) {
     return (
       !!draft &&
@@ -93,6 +138,7 @@
       draft.options.some((option) => option.id === id)
     );
   }
+
   function changeType(type: Kind) {
     if (!draft) return;
     const common = {
@@ -106,29 +152,42 @@
       draft = { ...common, type, options: [] };
     else draft = { ...common, type };
   }
+
   async function mutate(body: string) {
     busy = true;
     error = '';
     status = 'Saving…';
-    let rejected = false;
+    let mutated = false;
     try {
-      const response = await library.request('custom-fields', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body
-      });
-      const result = await response.json();
-      if (!response.ok) {
-        rejected = response.status < 500;
-        if (rejected) retryBody = '';
-        if (response.status === 409) {
-          conflict = true;
-          retryBody = '';
-        } else if (response.status >= 500) retryBody = body;
-        throw new Error(result.message || 'Could not save custom fields.');
+      const res = await mutateCustomFields(library, body);
+      if (!active) return;
+      if (res.kind === 'conflict') {
+        conflict = true;
+        retryBody = '';
+        const message = res.message || 'Could not save custom fields.';
+        error = message.includes('draft is preserved')
+          ? message
+          : `${message} Changes were made elsewhere; your draft is preserved.`;
+        status = '';
+        return;
       }
+      if (res.kind === 'not_found' || res.kind === 'client_error') {
+        retryBody = '';
+        error = res.message || 'Could not save custom fields.';
+        status = '';
+        return;
+      }
+      if (res.kind === 'retryable') {
+        retryBody = body;
+        error = res.message || 'Could not save custom fields.';
+        status = '';
+        return;
+      }
+      mutated = true;
       retryBody = '';
-      definitions = await read();
+      const nextDefinitions = await read();
+      if (!active) return;
+      definitions = nextDefinitions;
       const operation = JSON.parse(body) as { kind: string; fieldId?: string };
       if (operation.kind === 'create-definition' || operation.kind === 'update-definition') {
         draft = null;
@@ -142,13 +201,15 @@
       status = 'Saved';
       await library.refresh(false);
     } catch (cause) {
-      if (!rejected && !conflict && !retryBody) retryBody = body;
+      if (!active) return;
+      if (!mutated && !conflict && !retryBody) retryBody = body;
       error = cause instanceof Error ? cause.message : 'Could not save custom fields.';
       status = '';
     } finally {
       if (active) busy = false;
     }
   }
+
   function save() {
     if (!draft || !draft.label.trim()) {
       error = 'Enter a field name.';
@@ -175,9 +236,10 @@
       )
     );
   }
+
   function remove(definition: Definition) {
     if (
-      !confirm(
+      !window.confirm(
         `Delete ${definition.label}? This removes values from ${definition.affectedEntries} entries and may break saved Explorer references.`
       )
     )
@@ -192,6 +254,7 @@
       })
     );
   }
+
   function move(index: number, step: number) {
     const fields = definitions.map(({ id, version }) => ({ id, version }));
     const target = index + step;
@@ -201,10 +264,13 @@
       JSON.stringify({ operationId: crypto.randomUUID(), kind: 'reorder-definitions', fields })
     );
   }
+
   async function resolve() {
     busy = true;
     try {
-      definitions = await read();
+      const nextDefinitions = await read();
+      if (!active) return;
+      definitions = nextDefinitions;
       if (draft && !creating) {
         const current = definitions.find((item) => item.id === draft?.id);
         if (!current) throw new Error('This field was deleted. Your draft is preserved.');
@@ -216,9 +282,10 @@
       error = '';
       status = 'Draft retained. Review it before saving.';
     } catch (cause) {
+      if (!active) return;
       error = cause instanceof Error ? cause.message : 'Could not reload fields.';
     } finally {
-      busy = false;
+      if (active) busy = false;
     }
   }
 </script>
@@ -229,7 +296,15 @@
     if (!open && !busy) close();
   }}
 >
-  <Dialog.Content class="max-h-[90dvh] overflow-y-auto sm:max-w-[650px]">
+  <Dialog.Content
+    class="max-h-[90dvh] overflow-y-auto sm:max-w-[650px]"
+    onEscapeKeydown={(e) => {
+      if (busy) e.preventDefault();
+    }}
+    onInteractOutside={(e) => {
+      if (busy) e.preventDefault();
+    }}
+  >
     <Dialog.Header>
       <Dialog.Title class="font-display text-xl font-extrabold tracking-tight">
         Custom fields
@@ -244,7 +319,7 @@
             <span class="grow font-medium">
               {definition.label}
               <span class="text-xs text-muted-foreground">
-                ({kinds.find(([kind]) => kind === definition.type)?.[1]})
+                ({kindLabel(definition.type)})
               </span>
             </span>
             <Button
@@ -322,11 +397,8 @@
               <Label class="grid gap-1.5 text-sm font-medium text-foreground">
                 Currency
                 <NativeSelect bind:value={draft.currency} disabled={!creating}>
-                  {#each Intl.supportedValuesOf('currency') as currency (currency)}
-                    {@const symbol = currencyAffix(currency).symbol}
-                    <option value={currency}>
-                      {symbol !== currency ? `${currency} (${symbol})` : currency}
-                    </option>
+                  {#each currencyOptions as currency (currency.code)}
+                    <option value={currency.code}>{currency.label}</option>
                   {/each}
                 </NativeSelect>
               </Label>
@@ -376,7 +448,7 @@
                       type="button"
                       size="sm"
                       variant="secondary"
-                      aria-label={`Move option ${option.label} up`}
+                      aria-label={`Move ${optionAriaLabel(option, index)} up`}
                       disabled={index === 0}
                       onclick={() => {
                         if (
@@ -395,7 +467,7 @@
                       type="button"
                       size="sm"
                       variant="secondary"
-                      aria-label={`Move option ${option.label} down`}
+                      aria-label={`Move ${optionAriaLabel(option, index)} down`}
                       disabled={index === draft.options.length - 1}
                       onclick={() => {
                         if (
@@ -414,13 +486,13 @@
                       type="button"
                       size="sm"
                       variant="destructive"
-                      aria-label={`Delete option ${option.label}`}
+                      aria-label={`Delete ${optionAriaLabel(option, index)}`}
                       onclick={() => {
                         if (
                           draft &&
                           (draft.type === 'single-choice' || draft.type === 'multiple-choice') &&
-                          confirm(
-                            `Delete ${option.label}? Saved selections of this option will be removed.`
+                          window.confirm(
+                            `Delete ${option.label.trim() || `option ${index + 1}`}? Saved selections of this option will be removed.`
                           )
                         )
                           draft.options = draft.options.filter((item) => item.id !== option.id);
@@ -449,7 +521,7 @@
             {/if}
           </fieldset>
           {#if confirmed}
-            <p class="text-sm">Current saved definition: {JSON.stringify(confirmed)}</p>
+            <p class="text-sm">Current saved definition: {formatDefinitionSummary(confirmed)}</p>
             {#if (draft.type === 'single-choice' || draft.type === 'multiple-choice') && (confirmed.type === 'single-choice' || confirmed.type === 'multiple-choice')}
               {#each confirmed.options.filter((option) => !draftHasOption(option.id)) as option (option.id)}
                 <p class="text-sm">
@@ -487,9 +559,7 @@
         </form>
       {/if}
     {/if}
-    {#if error}<p role="alert" class="text-sm text-destructive">
-        {error}{conflict ? ' Changes were made elsewhere; your draft is preserved.' : ''}
-      </p>{/if}
+    {#if error}<p role="alert" class="text-sm text-destructive">{error}</p>{/if}
     {#if !loading && error && !definitions.length && !draft}
       <div>
         <Button type="button" variant="secondary" onclick={() => void load()}>Retry read</Button>

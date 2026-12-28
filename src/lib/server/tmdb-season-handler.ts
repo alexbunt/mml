@@ -9,7 +9,7 @@ import { catalog } from './movie-schema';
 import {
   TMDB_INTERACTIVE_TIMEOUT_MS,
   tmdbSafe,
-  tvSeasonDetail,
+  tmdbSeasonSchemaFor,
   type TmdbFetchResult,
   type TmdbSeasonEpisodesDetail
 } from './tmdb';
@@ -51,16 +51,7 @@ export type SeasonFetcher = (
 ) => Promise<TmdbFetchResult<TmdbSeasonEpisodesDetail>>;
 
 export function tvSeasonSchemaFor(season: SeasonEntry, seasonNumber: number) {
-  return tvSeasonDetail.refine(
-    (result) =>
-      result.seasonNumber === seasonNumber &&
-      season.references.some(
-        (ref) =>
-          ref.provider === 'tmdb' &&
-          ref.mediaType === 'tv-season' &&
-          ref.externalId === String(result.seasonId)
-      )
-  );
+  return tmdbSeasonSchemaFor(season, seasonNumber);
 }
 
 const defaultFetchSeason: SeasonFetcher = (tmdbSeriesId, seasonNumber, season, lane, promote) =>

@@ -132,6 +132,57 @@
   }
 </script>
 
+{#snippet filterChipItem(
+  kind: 'selection' | 'filter',
+  label: string,
+  title: string,
+  danger: boolean,
+  removeLabel: string,
+  removeTitle: string,
+  onremove: () => void,
+  withSelectionIcon = false
+)}
+  <div
+    role="listitem"
+    data-status-chip={kind}
+    class={[
+      'inline-flex max-w-full min-w-0 items-center overflow-hidden border transition-colors',
+      isTable ? 'h-5.5 rounded-[5px] text-[11.5px]' : 'h-6 rounded-full text-xs',
+      danger
+        ? 'border-destructive/40 bg-destructive/10 text-destructive'
+        : 'border-border bg-card text-foreground hover:border-input'
+    ]}
+  >
+    <button
+      type="button"
+      class={[
+        'inline-flex h-full min-w-0 items-center font-medium transition-colors hover:bg-secondary/60',
+        withSelectionIcon && 'gap-1',
+        isTable ? 'px-1.75' : 'pr-1.5 pl-2.5'
+      ]}
+      title="{title} — click to open Filters"
+      onclick={onOpenFilters}
+    >
+      {#if withSelectionIcon}
+        <ListChecks class="size-3 shrink-0 opacity-75" aria-hidden="true" />
+      {/if}
+      <span class="max-w-[220px] truncate">{label}</span>
+    </button>
+    <button
+      type="button"
+      class={[
+        'inline-flex h-full shrink-0 items-center justify-center opacity-70 transition-colors hover:bg-destructive/15 hover:text-destructive hover:opacity-100',
+        isTable ? 'border-l border-border/60 px-1' : 'pr-2 pl-1'
+      ]}
+      aria-label={removeLabel}
+      title={removeTitle}
+      onclick={onremove}
+    >
+      <X class="size-2.75" aria-hidden="true" />
+    </button>
+  </div>
+{/snippet}
+
 <div
   class={[
     'explorer-status-bar flex flex-wrap items-center gap-x-2 gap-y-1.5',
@@ -164,80 +215,28 @@
         >
           <SlidersHorizontal class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
           {#if selectionChip}
-            <div
-              role="listitem"
-              data-status-chip="selection"
-              class={[
-                'inline-flex max-w-full min-w-0 items-center overflow-hidden border transition-colors',
-                isTable ? 'h-5.5 rounded-[5px] text-[11.5px]' : 'h-6 rounded-full text-xs',
-                selectionChip.hasUnavailable
-                  ? 'border-destructive/40 bg-destructive/10 text-destructive'
-                  : 'border-border bg-card text-foreground hover:border-input'
-              ]}
-            >
-              <button
-                type="button"
-                class={[
-                  'inline-flex h-full min-w-0 items-center gap-1 font-medium transition-colors hover:bg-secondary/60',
-                  isTable ? 'px-1.75' : 'pr-1.5 pl-2.5'
-                ]}
-                title="{selectionChip.title} — click to open Filters"
-                onclick={onOpenFilters}
-              >
-                <ListChecks class="size-3 shrink-0 opacity-75" aria-hidden="true" />
-                <span class="max-w-[220px] truncate">{selectionChip.label}</span>
-              </button>
-              <button
-                type="button"
-                class={[
-                  'inline-flex h-full shrink-0 items-center justify-center opacity-70 transition-colors hover:bg-destructive/15 hover:text-destructive hover:opacity-100',
-                  isTable ? 'border-l border-border/60 px-1' : 'pr-2 pl-1'
-                ]}
-                aria-label="Clear catalog selection"
-                title="Clear catalog selection"
-                onclick={onClearSelection}
-              >
-                <X class="size-2.75" aria-hidden="true" />
-              </button>
-            </div>
+            {@render filterChipItem(
+              'selection',
+              selectionChip.label,
+              selectionChip.title,
+              selectionChip.hasUnavailable,
+              'Clear catalog selection',
+              'Clear catalog selection',
+              onClearSelection,
+              true
+            )}
           {/if}
 
           {#each filterChips as chip (chip.key)}
-            <div
-              role="listitem"
-              data-status-chip="filter"
-              class={[
-                'inline-flex max-w-full min-w-0 items-center overflow-hidden border transition-colors',
-                isTable ? 'h-5.5 rounded-[5px] text-[11.5px]' : 'h-6 rounded-full text-xs',
-                chip.invalid
-                  ? 'border-destructive/40 bg-destructive/10 text-destructive'
-                  : 'border-border bg-card text-foreground hover:border-input'
-              ]}
-            >
-              <button
-                type="button"
-                class={[
-                  'inline-flex h-full min-w-0 items-center font-medium transition-colors hover:bg-secondary/60',
-                  isTable ? 'px-1.75' : 'pr-1.5 pl-2.5'
-                ]}
-                title="{chip.title} — click to open Filters"
-                onclick={onOpenFilters}
-              >
-                <span class="max-w-[220px] truncate">{chip.label}</span>
-              </button>
-              <button
-                type="button"
-                class={[
-                  'inline-flex h-full shrink-0 items-center justify-center opacity-70 transition-colors hover:bg-destructive/15 hover:text-destructive hover:opacity-100',
-                  isTable ? 'border-l border-border/60 px-1' : 'pr-2 pl-1'
-                ]}
-                aria-label="Remove filter {chip.label}"
-                title="Remove filter"
-                onclick={() => onRemoveFilter(chip.index)}
-              >
-                <X class="size-2.75" aria-hidden="true" />
-              </button>
-            </div>
+            {@render filterChipItem(
+              'filter',
+              chip.label,
+              chip.title,
+              chip.invalid,
+              `Remove filter ${chip.label}`,
+              'Remove filter',
+              () => onRemoveFilter(chip.index)
+            )}
           {/each}
         </div>
       {/if}

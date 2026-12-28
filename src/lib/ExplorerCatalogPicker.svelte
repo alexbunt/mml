@@ -7,6 +7,8 @@
   import { Label } from './components/ui/label/index.js';
   import { resolveExplorerSelection, type ExplorerContext } from './explorer';
 
+  const PAGE_SIZE = 200;
+
   let {
     context,
     selectedIds,
@@ -22,12 +24,13 @@
   const id = $props.id();
   let open = $state(false);
   let search = $state('');
+  let visibleLimit = $state(PAGE_SIZE);
 
   const selection = $derived.by(() => {
     const ids = selectedIds;
     return ids === null ? null : resolveExplorerSelection(ids, context.catalog, context.aliases);
   });
-  const catalogById = $derived(new Map(context.catalog.map((entry) => [entry.id, entry])));
+  const catalogById = $derived(context.catalogIndex.byId);
   const unavailableIds = $derived(
     (selectedIds ?? []).filter((entryId) => {
       let current = entryId;
@@ -50,14 +53,23 @@
 
   const entries = $derived.by(() => {
     const term = search.trim().toLowerCase();
-    return context.catalog
-      .filter((entry) =>
-        [entry.title, entry.year?.toString(), entryContext(entry)].some((value) =>
+    const list: Array<{ entry: CatalogEntry; contextLabel: string; controlId: string }> = [];
+    for (const entry of context.catalog) {
+      const contextLabel = entryContext(entry);
+      if (
+        !term ||
+        [entry.title, entry.year?.toString(), contextLabel].some((value) =>
           value?.toLowerCase().includes(term)
         )
-      )
-      .sort((a, b) => Number(isPart(a)) - Number(isPart(b)));
+      ) {
+        list.push({ entry, contextLabel, controlId: `${id}-entry-${entry.id}` });
+      }
+    }
+    list.sort((a, b) => Number(isPart(a.entry)) - Number(isPart(b.entry)));
+    return list;
   });
+
+  const visibleEntries = $derived(entries.slice(0, visibleLimit));
 </script>
 
 <div class="flex min-w-0 flex-wrap items-center gap-2">
@@ -65,7 +77,10 @@
     variant="secondary"
     size="sm"
     class="h-[30px] text-[12.5px] font-semibold"
-    onclick={() => (open = true)}
+    onclick={() => {
+      visibleLimit = PAGE_SIZE;
+      open = true;
+    }}
   >
     Select Catalog entries
   </Button>
@@ -106,7 +121,13 @@
 
       <div class="grid gap-1.5">
         <Label for="{id}-search">Search Catalog</Label>
-        <Input id="{id}-search" type="search" aria-label="Search Catalog" bind:value={search} />
+        <Input
+          id="{id}-search"
+          type="search"
+          aria-label="Search Catalog"
+          bind:value={search}
+          oninput={() => (visibleLimit = PAGE_SIZE)}
+        />
       </div>
 
       <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -135,13 +156,12 @@
       <div
         class="grid max-h-[50vh] overflow-y-auto rounded-lg border border-border/70 bg-card/40 p-1"
       >
-        {#each entries as entry (entry.id)}
-          {@const entryId = `${id}-entry-${entry.id}`}
+        {#each visibleEntries as { entry, contextLabel, controlId } (entry.id)}
           <div
             class="flex items-center gap-3 rounded-md px-2 py-2 transition-colors hover:bg-muted/50"
           >
             <Checkbox
-              id={entryId}
+              id={controlId}
               checked={selection?.ids.has(entry.id) ?? false}
               onCheckedChange={(checked) => {
                 const ids = new Set(selection?.ids);
@@ -151,15 +171,22 @@
               }}
             />
             <Label
-              for={entryId}
+              for={controlId}
               class="min-w-0 flex-1 cursor-pointer text-sm leading-snug font-normal text-foreground"
             >
-              {entry.title}{entry.year ? ` · ${entry.year}` : ''}{entryContext(entry)
-                ? ` · ${entryContext(entry)}`
+              {entry.title}{entry.year ? ` · ${entry.year}` : ''}{contextLabel
+                ? ` · ${contextLabel}`
                 : ''} · {entry.format}
             </Label>
           </div>
         {/each}
+        {#if entries.length > visibleEntries.length}
+          <div class="p-2 text-center">
+            <Button variant="secondary" size="xs" onclick={() => (visibleLimit += PAGE_SIZE)}>
+              Show more ({entries.length - visibleEntries.length} remaining)
+            </Button>
+          </div>
+        {/if}
       </div>
     </Dialog.Content>
   {/if}

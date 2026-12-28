@@ -3,6 +3,7 @@ import {
   check,
   customType,
   foreignKey,
+  index,
   integer,
   jsonb,
   pgTable,
@@ -84,6 +85,8 @@ export const customFieldValues = pgTable(
   },
   (table) => [
     primaryKey({ columns: [table.userId, table.entryId, table.fieldId] }),
+    index('custom_field_values_entry_id_idx').on(table.entryId),
+    index('custom_field_values_user_field_idx').on(table.userId, table.fieldId),
     foreignKey({
       columns: [table.userId, table.fieldId],
       foreignColumns: [customFieldDefinitions.userId, customFieldDefinitions.id]
@@ -119,6 +122,10 @@ export const customFieldMutationParts = pgTable(
   },
   (table) => [
     primaryKey({ columns: [table.userId, table.mutationId, table.position] }),
+    index('custom_field_mutation_parts_entry_id_idx')
+      .on(table.entryId)
+      .where(sql`${table.entryId} is not null`),
+    index('custom_field_mutation_parts_user_field_idx').on(table.userId, table.fieldId),
     foreignKey({
       columns: [table.userId, table.mutationId],
       foreignColumns: [customFieldMutations.userId, customFieldMutations.id]

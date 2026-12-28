@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { ArrowUp, LoaderCircle, Pause, Play, RefreshCw, RotateCcw, Trash2 } from '@lucide/svelte';
   import { z } from 'zod';
   import type { Library } from './library.svelte';
@@ -87,6 +87,10 @@
   let generation = 0;
 
   let busy = $derived(loading || pendingAction !== null);
+
+  function isTogglingProvider(provider: string): boolean {
+    return pendingAction === `provider:${provider}`;
+  }
 
   function priorityLabel(priority: number): string {
     if (priority >= 100) return 'Interactive';
@@ -176,7 +180,7 @@
       // Track filters so changing them reloads automatically.
       void statusFilter;
       void providerFilter;
-      void loadQueue();
+      untrack(() => void loadQueue());
     }
   });
 
@@ -249,7 +253,7 @@
         </div>
 
         <section class="mb-6" aria-label="Upstream providers">
-          <div class="between mb-3">
+          <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h2>Upstream providers</h2>
             <Button
               variant="secondary"
@@ -263,30 +267,29 @@
           </div>
           <div class="grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] gap-3">
             {#each snapshot.providers as prov (prov.provider)}
-              {@const toggling = pendingAction === `provider:${prov.provider}`}
               <Card.Root size="sm" class="py-4">
                 <Card.Content class="gap-2">
-                  <div class="between">
-                    <div class="line">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-2">
                       <strong class="uppercase">{prov.provider}</strong>
                       {#if prov.paused}
                         <Badge
                           variant="outline"
-                          class="border-amber-400/30 bg-amber-400/10 text-[#f9e2af]"
+                          class="border-amber-400/30 bg-amber-400/10 text-[var(--rating,#f9e2af)]"
                         >
                           Paused
                         </Badge>
                       {:else if prov.cooldownUntil}
                         <Badge
                           variant="outline"
-                          class="border-amber-400/30 bg-amber-400/10 text-[#f9e2af]"
+                          class="border-amber-400/30 bg-amber-400/10 text-[var(--rating,#f9e2af)]"
                         >
                           Cooldown until {formatTime(prov.cooldownUntil)}
                         </Badge>
                       {:else}
                         <Badge
                           variant="outline"
-                          class="border-emerald-400/30 bg-emerald-400/10 text-[#a6e3a1]"
+                          class="border-emerald-400/30 bg-emerald-400/10 text-[var(--success,#a6e3a1)]"
                         >
                           Active
                         </Badge>
@@ -296,14 +299,19 @@
                       variant="secondary"
                       size="sm"
                       disabled={busy}
-                      aria-busy={toggling}
+                      aria-busy={isTogglingProvider(prov.provider)}
+                      aria-label={isTogglingProvider(prov.provider)
+                        ? prov.paused
+                          ? 'Resuming provider'
+                          : 'Pausing provider'
+                        : undefined}
                       onclick={() =>
                         void runAction(`provider:${prov.provider}`, {
                           action: prov.paused ? 'resume_provider' : 'pause_provider',
                           provider: prov.provider
                         })}
                     >
-                      {#if toggling}
+                      {#if isTogglingProvider(prov.provider)}
                         <LoaderCircle class="motion-safe:animate-spin" size={14} />
                       {:else if prov.paused}
                         <Play size={14} />Resume
@@ -404,7 +412,7 @@
                         {#if job.status === 'running'}
                           <Badge
                             variant="outline"
-                            class="border-emerald-400/30 bg-emerald-400/10 text-[#a6e3a1]"
+                            class="border-emerald-400/30 bg-emerald-400/10 text-[var(--success,#a6e3a1)]"
                           >
                             {job.status}
                           </Badge>
@@ -423,7 +431,7 @@
                         <p class="mt-1 text-sm text-destructive">{job.lastError}</p>
                       {/if}
                     </div>
-                    <div class="line shrink-0">
+                    <div class="flex shrink-0 items-center gap-1">
                       {#if job.status === 'queued' && job.priority < 100}
                         <Button
                           variant="ghost"
@@ -483,7 +491,7 @@
           {/if}
         </section>
       {:else if loading}
-        <p class="line text-muted-foreground" role="status">
+        <p class="flex items-center gap-2 text-muted-foreground" role="status">
           <LoaderCircle class="motion-safe:animate-spin" size={18} />Loading fetch queue…
         </p>
       {/if}

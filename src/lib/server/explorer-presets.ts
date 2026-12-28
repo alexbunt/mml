@@ -11,32 +11,35 @@ import {
   type ExplorerPresetState,
   type ExplorerWorking
 } from '../explorer';
-import { db } from './db';
+import type { DbTransaction } from './db';
 import { explorerPresetPreferences, explorerPresets } from './movie-schema';
 
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type PresetPreferencesRow = typeof explorerPresetPreferences.$inferSelect;
 
 // Callers hold the Explorer owner advisory lock for the entire transaction.
 export async function ensureExplorerPresets(
-  tx: Tx,
+  tx: DbTransaction,
   userId: string,
   kind: ExplorerPresetKind
-): Promise<void> {
-  const [preferences] = await tx
+): Promise<PresetPreferencesRow> {
+  const [existing] = await tx
     .select()
     .from(explorerPresetPreferences)
     .where(
       and(eq(explorerPresetPreferences.userId, userId), eq(explorerPresetPreferences.kind, kind))
     );
-  if (preferences) return;
+  if (existing) return existing;
 
   const defaultId = crypto.randomUUID();
-  await tx.insert(explorerPresetPreferences).values({
-    userId,
-    kind,
-    originalDefaultId: defaultId,
-    defaultId
-  });
+  const [inserted] = await tx
+    .insert(explorerPresetPreferences)
+    .values({
+      userId,
+      kind,
+      originalDefaultId: defaultId,
+      defaultId
+    })
+    .returning();
   if (kind === 'filter') {
     await tx.insert(explorerPresets).values([
       {
@@ -84,19 +87,15 @@ export async function ensureExplorerPresets(
       }
     ]);
   }
+  return inserted;
 }
 
 export async function readExplorerPresetState<K extends ExplorerPresetKind>(
-  tx: Tx,
+  tx: DbTransaction,
   userId: string,
   kind: K
 ): Promise<ExplorerPresetState<K>> {
-  const [preferences] = await tx
-    .select()
-    .from(explorerPresetPreferences)
-    .where(
-      and(eq(explorerPresetPreferences.userId, userId), eq(explorerPresetPreferences.kind, kind))
-    );
+  const preferences = await ensureExplorerPresets(tx, userId, kind);
   const presets = await tx
     .select({
       id: explorerPresets.id,
@@ -119,14 +118,8 @@ export async function readExplorerPresetState<K extends ExplorerPresetKind>(
   ) as ExplorerPresetState<K>;
 }
 
-async function selectDefaultPreset(tx: Tx, userId: string, kind: ExplorerPresetKind) {
-  await ensureExplorerPresets(tx, userId, kind);
-  const [preferences] = await tx
-    .select()
-    .from(explorerPresetPreferences)
-    .where(
-      and(eq(explorerPresetPreferences.userId, userId), eq(explorerPresetPreferences.kind, kind))
-    );
+async function selectDefaultPreset(tx: DbTransaction, userId: string, kind: ExplorerPresetKind) {
+  const preferences = await ensureExplorerPresets(tx, userId, kind);
   const [preset] = await tx
     .select({ id: explorerPresets.id, config: explorerPresets.config })
     .from(explorerPresets)
@@ -143,13 +136,11 @@ async function selectDefaultPreset(tx: Tx, userId: string, kind: ExplorerPresetK
 }
 
 export async function defaultExplorerConfigForOwner(
-  tx: Tx,
+  tx: DbTransaction,
   userId: string
 ): Promise<ExplorerWorking> {
-  const [filterPreset, displayPreset] = await Promise.all([
-    selectDefaultPreset(tx, userId, 'filter'),
-    selectDefaultPreset(tx, userId, 'display')
-  ]);
+  const filterPreset = await selectDefaultPreset(tx, userId, 'filter');
+  const displayPreset = await selectDefaultPreset(tx, userId, 'display');
   return {
     version: EXPLORER_CONFIG_VERSION,
     query: filterPreset

@@ -22,6 +22,7 @@
   let notes = $state('');
   let version = $state(0);
   let loading = $state(true);
+  let loadingConfirmed = $state(false);
   let saving = $state(false);
   let loaded = $state(false);
   let error = $state('');
@@ -31,24 +32,22 @@
   let confirmedVersion = $state(0);
   let confirmedLoaded = $state(false);
   let retryDraft = $state(false);
+  let copied = $state(false);
   let readGeneration = 0;
   let active = true;
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
 
-  async function load(preserveDraft = false) {
+  let hasRetryableDraft = $derived(Boolean(retryDraft && library.retryableWrite));
+
+  async function load() {
     const generation = ++readGeneration;
     loading = true;
     onBusy(true);
     try {
       const result = await library.readNotes(entry.id);
       if (!active || generation !== readGeneration) return;
-      if (preserveDraft) {
-        confirmed = result.notes;
-        confirmedVersion = result.version;
-        confirmedLoaded = true;
-      } else {
-        notes = result.notes;
-        version = result.version;
-      }
+      notes = result.notes;
+      version = result.version;
       loaded = true;
       error = '';
     } catch (cause) {
@@ -62,13 +61,50 @@
     }
   }
 
+  async function readConfirmedNotes(standalone = false) {
+    const generation = ++readGeneration;
+    loadingConfirmed = true;
+    if (standalone) onBusy(true);
+    try {
+      const result = await library.readNotes(entry.id);
+      if (!active || generation !== readGeneration) return;
+      confirmed = result.notes;
+      confirmedVersion = result.version;
+      confirmedLoaded = true;
+    } catch (cause) {
+      if (active && generation === readGeneration && (standalone || !error)) {
+        error = cause instanceof Error ? cause.message : 'Could not load confirmed notes.';
+      }
+    } finally {
+      if (active && generation === readGeneration) {
+        loadingConfirmed = false;
+        if (standalone) onBusy(false);
+      }
+    }
+  }
+
   onMount(() => {
     void load();
     return () => {
       active = false;
       ++readGeneration;
+      clearTimeout(copyTimer);
     };
   });
+
+  function copyDraft() {
+    navigator.clipboard
+      ?.writeText(notes)
+      .then(() => {
+        if (!active) return;
+        copied = true;
+        clearTimeout(copyTimer);
+        copyTimer = setTimeout(() => {
+          copied = false;
+        }, 2000);
+      })
+      .catch(() => {});
+  }
 
   async function save(retry = false) {
     saving = true;
@@ -90,8 +126,8 @@
       if (!retry) retryDraft = library.retryableWrite;
       if (cause && typeof cause === 'object' && 'status' in cause && cause.status === 409) {
         conflict = true;
-        await load(true);
         if (!error) error = 'Notes changed elsewhere. Your draft is preserved below.';
+        await readConfirmedNotes(false);
       }
     } finally {
       if (active) {
@@ -120,7 +156,7 @@
           bind:value={notes}
           maxlength={20000}
           rows={4}
-          readonly={saving || conflict || library.retryableWrite}
+          readonly={saving || conflict || hasRetryableDraft}
         />
       </Label>
       {#if conflict}
@@ -128,9 +164,7 @@
         <Textarea aria-label="Confirmed notes" value={confirmed} readonly rows={4} />
         <p class="text-sm text-muted-foreground">Copy your draft before starting a new edit.</p>
         <div class="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" onclick={() => navigator.clipboard.writeText(notes)}>
-            Copy draft
-          </Button>
+          <Button variant="secondary" onclick={copyDraft}>Copy draft</Button>
           <Button
             variant="secondary"
             disabled={!confirmedLoaded}
@@ -143,9 +177,12 @@
           >
             Start new edit
           </Button>
+          {#if copied}
+            <span role="status" class="text-xs text-muted-foreground">Draft copied</span>
+          {/if}
         </div>
       {:else}
-        <Button type="submit" disabled={saving || library.retryableWrite}>Save notes</Button>
+        <Button type="submit" disabled={saving || hasRetryableDraft}>Save notes</Button>
       {/if}
     </form>
   {/if}
@@ -158,11 +195,13 @@
     <div>
       <Button variant="secondary" onclick={() => void load()}>Retry</Button>
     </div>
-  {:else if conflict && !confirmedLoaded && !loading}
+  {:else if conflict && !confirmedLoaded && !loadingConfirmed}
     <div>
-      <Button variant="secondary" onclick={() => void load(true)}>Retry read</Button>
+      <Button variant="secondary" disabled={saving} onclick={() => void readConfirmedNotes(true)}>
+        Retry read
+      </Button>
     </div>
-  {:else if retryDraft && library.retryableWrite}
+  {:else if hasRetryableDraft}
     <div>
       <Button variant="secondary" disabled={saving} onclick={() => void save(true)}>Retry</Button>
     </div>
@@ -173,7 +212,7 @@
   <Button
     variant="link"
     class="h-auto justify-self-start px-0"
-    disabled={saving || loading}
+    disabled={saving || loading || loadingConfirmed}
     onclick={close}
   >
     Back

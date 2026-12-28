@@ -69,6 +69,10 @@
     if (revoked) focusAccount();
   }
 
+  function accountIdentity(index: number): string {
+    return `${labelId}-account-${index}`;
+  }
+
   function clearAccounts() {
     accounts = undefined;
     closeButton?.focus();
@@ -191,7 +195,9 @@
         </Alert.Root>
         {#if !revoked}
           <div>
-            <Button variant="secondary" size="sm" onclick={() => request()}>Reload accounts</Button>
+            <Button variant="secondary" size="sm" disabled={!!pending} onclick={() => request()}>
+              Reload accounts
+            </Button>
           </div>
         {/if}
       </div>
@@ -207,11 +213,10 @@
         </Table.Header>
         <Table.Body>
           {#each accounts as account, i (account.id)}
-            {@const identity = `${labelId}-account-${i}`}
             <Table.Row>
               <Table.Head
                 scope="row"
-                id={identity}
+                id={accountIdentity(i)}
                 class="h-auto py-2.5 font-medium whitespace-normal [overflow-wrap:anywhere]"
               >
                 {account.name}<br />
@@ -226,7 +231,7 @@
                 <Button
                   variant="secondary"
                   size="sm"
-                  aria-describedby={identity}
+                  aria-describedby={accountIdentity(i)}
                   aria-disabled={!!pending}
                   onclick={() => request({ id: account.id, admin: !account.admin })}
                 >

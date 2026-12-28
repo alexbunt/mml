@@ -12,7 +12,7 @@
 
   const idPrefix = $props.id();
 
-  let session = $state<Session>();
+  let session = $state.raw<Session>();
   let register = $state(false);
   let sessionCheck = $state<'initial' | 'retry' | null>('initial');
   let pendingAuth = $state<string>();

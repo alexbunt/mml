@@ -4,7 +4,7 @@ import type {
   ExplorerFieldCategory,
   ExplorerFilterGroup,
   ExplorerFilterPredicate
-} from './explorer';
+} from './explorer-fields';
 
 export type QuickFilterTokenKind =
   'whitespace' | 'text' | 'flag' | 'operator' | 'value' | 'invalid';
@@ -156,6 +156,29 @@ function matchOperatorAt(input: string, index: number): CliOperatorSymbol | null
   return null;
 }
 
+function scanQuoted(input: string, start: number): { end: number; value: string; closed: boolean } {
+  const quote = input[start]!;
+  let i = start + 1;
+  let value = '';
+  let closed = false;
+  while (i < input.length) {
+    const ch = input[i]!;
+    if (ch === '\\' && i + 1 < input.length) {
+      value += input[i + 1]!;
+      i += 2;
+      continue;
+    }
+    if (ch === quote) {
+      i += 1;
+      closed = true;
+      break;
+    }
+    value += ch;
+    i += 1;
+  }
+  return { end: i, value, closed };
+}
+
 function scanValue(
   input: string,
   start: number
@@ -180,40 +203,24 @@ function scanValue(
 
   const first = input[start]!;
   if (first === '"' || first === "'") {
-    let i = start + 1;
-    let unescaped = '';
-    let closed = false;
-    while (i < input.length) {
-      const ch = input[i]!;
-      if (ch === '\\' && i + 1 < input.length) {
-        unescaped += input[i + 1]!;
-        i += 2;
-        continue;
-      }
-      if (ch === first) {
-        i += 1;
-        closed = true;
-        break;
-      }
-      unescaped += ch;
-      i += 1;
-    }
-    if (!closed) {
+    const quoted = scanQuoted(input, start);
+    if (!quoted.closed) {
       return {
         end: input.length,
         raw: input.slice(start),
-        value: unescaped,
+        value: quoted.value,
         quoted: true,
         unclosedQuote: true,
         trailingAfterQuote: false
       };
     }
+    let i = quoted.end;
     if (i < input.length && !/\s/.test(input[i]!)) {
       while (i < input.length && !/\s/.test(input[i]!)) i += 1;
       return {
         end: i,
         raw: input.slice(start, i),
-        value: unescaped,
+        value: quoted.value,
         quoted: true,
         unclosedQuote: false,
         trailingAfterQuote: true
@@ -222,7 +229,7 @@ function scanValue(
     return {
       end: i,
       raw: input.slice(start, i),
-      value: unescaped,
+      value: quoted.value,
       quoted: true,
       unclosedQuote: false,
       trailingAfterQuote: false
@@ -247,19 +254,7 @@ function scanFlagRest(input: string, start: number): number {
   while (i < input.length && !/\s/.test(input[i]!)) {
     const ch = input[i]!;
     if (ch === '"' || ch === "'") {
-      const quote = ch;
-      i += 1;
-      while (i < input.length) {
-        if (input[i] === '\\' && i + 1 < input.length) {
-          i += 2;
-          continue;
-        }
-        if (input[i] === quote) {
-          i += 1;
-          break;
-        }
-        i += 1;
-      }
+      i = scanQuoted(input, i).end;
       continue;
     }
     i += 1;
@@ -590,20 +585,7 @@ function unescapeTypedValuePrefix(raw: string): string {
   if (!raw.length) return '';
   const first = raw[0]!;
   if (first !== '"' && first !== "'") return raw;
-  let result = '';
-  let i = 1;
-  while (i < raw.length) {
-    const ch = raw[i]!;
-    if (ch === '\\' && i + 1 < raw.length) {
-      result += raw[i + 1]!;
-      i += 2;
-      continue;
-    }
-    if (ch === first) break;
-    result += ch;
-    i += 1;
-  }
-  return result;
+  return scanQuoted(raw, 0).value;
 }
 
 function fieldMatchScore(field: ExplorerField, query: string): number {
@@ -764,13 +746,18 @@ function buildValueCompletions(
   scored.sort((a, b) => b.score - a.score || a.order - b.order);
 
   const isCustomChoice = field.category === 'custom' && Boolean(field.options?.length);
+  const customLabelCounts = isCustomChoice ? new Map<string, number>() : null;
+  if (customLabelCounts && field.options) {
+    for (const item of field.options) {
+      const key = item.label.toLowerCase();
+      customLabelCounts.set(key, (customLabelCounts.get(key) ?? 0) + 1);
+    }
+  }
   return {
     stage: 'value',
     items: scored.map(({ option }) => {
       const uniqueCustomLabel =
-        isCustomChoice &&
-        field.options!.filter((item) => item.label.toLowerCase() === option.label.toLowerCase())
-          .length === 1;
+        isCustomChoice && customLabelCounts?.get(option.label.toLowerCase()) === 1;
       const insertValue = uniqueCustomLabel ? option.label : option.value;
       return {
         kind: 'value',

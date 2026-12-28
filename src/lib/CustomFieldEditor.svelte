@@ -1,14 +1,21 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
   import { RotateCcw } from '@lucide/svelte';
+  import type { z } from 'zod';
   import type { CustomFieldValueRecord, Library } from './library.svelte';
   import {
     customFieldApplies,
     customFieldValueSchema,
+    customOptionLabels,
     type CustomFieldDefinition,
     type CustomFieldValue
   } from './custom-fields';
-  import { currencyAffix, formatCurrencyValue } from './iso-currency';
+  import {
+    mutateCustomFields,
+    readCustomFields,
+    type CustomFieldsEntryData
+  } from './custom-fields-client';
+  import { currencyAffix, formatCurrencyValue, type CurrencyAffix } from './iso-currency';
   import * as Alert from './components/ui/alert/index.js';
   import { Button } from './components/ui/button/index.js';
   import { Checkbox } from './components/ui/checkbox/index.js';
@@ -48,6 +55,9 @@
 
   type Row = {
     definition: CustomFieldDefinition;
+    schema: z.ZodType<CustomFieldValue>;
+    optionLabels: Map<string, string> | null;
+    affix: CurrencyAffix | null;
     draft: CustomFieldValue;
     rawText: string;
     savedValue: CustomFieldValue;
@@ -58,6 +68,7 @@
     savingPromise?: Promise<boolean>;
     resave: boolean;
     invalidInput: boolean;
+    invalidDraft: boolean;
     status: string;
     error: string;
     conflict: boolean;
@@ -75,31 +86,89 @@
   let loaded = $state(false);
   let loadError = $state('');
   let loadGeneration = 0;
+  let loadedEntryId = '';
   let active = true;
 
   function valuesEqual(a: CustomFieldValue, b: CustomFieldValue): boolean {
     return JSON.stringify(a) === JSON.stringify(b);
   }
 
-  function makeRow(definition: CustomFieldDefinition, record?: CustomFieldValueRecord): Row {
+  function applyDefinition(row: Row, definition: CustomFieldDefinition) {
+    row.definition = definition;
+    row.schema = customFieldValueSchema(definition);
+    row.optionLabels =
+      definition.type === 'single-choice' || definition.type === 'multiple-choice'
+        ? customOptionLabels(definition.options)
+        : null;
+    row.affix = definition.type === 'currency' ? currencyAffix(definition.currency) : null;
+  }
+
+  function updateRowValidity(row: Row) {
+    row.invalidDraft = !row.schema.safeParse(row.draft).success;
+  }
+
+  function resetRowState(
+    row: Row,
+    definition: CustomFieldDefinition,
+    record?: { value: CustomFieldValue; version: number | null },
+    { keepSaved = false }: { keepSaved?: boolean } = {}
+  ) {
+    if (
+      row.definition !== definition ||
+      row.definition.version !== definition.version ||
+      !row.schema
+    ) {
+      applyDefinition(row, definition);
+    }
     const value = structuredClone(record?.value ?? null);
-    return {
+    row.draft = value;
+    row.rawText = value === null ? '' : String(value);
+    if (!keepSaved) {
+      row.savedValue = structuredClone(value);
+      if (record !== undefined) row.version = record.version;
+    }
+    row.invalidInput = false;
+    row.confirmed = undefined;
+    row.conflict = false;
+    row.unavailable = false;
+    row.error = '';
+    row.pendingBody = null;
+    row.operationId = null;
+    row.status = '';
+    updateRowValidity(row);
+  }
+
+  function makeRow(definition: CustomFieldDefinition, record?: CustomFieldValueRecord): Row {
+    const schema = customFieldValueSchema(definition);
+    const row: Row = {
       definition,
-      draft: value,
-      rawText: value === null ? '' : String(value),
-      savedValue: structuredClone(value),
+      schema,
+      optionLabels:
+        definition.type === 'single-choice' || definition.type === 'multiple-choice'
+          ? customOptionLabels(definition.options)
+          : null,
+      affix: definition.type === 'currency' ? currencyAffix(definition.currency) : null,
+      draft: null,
+      rawText: '',
+      savedValue: null,
       version: record?.version ?? null,
       operationId: null,
       pendingBody: null,
       saving: false,
       resave: false,
       invalidInput: false,
+      invalidDraft: false,
       status: '',
       error: '',
       conflict: false,
       unavailable: false,
       hasUndo: false
     };
+    resetRowState(row, definition, {
+      value: record?.value ?? null,
+      version: record?.version ?? null
+    });
+    return row;
   }
 
   function nextCheckboxValue(current: CustomFieldValue): boolean | null {
@@ -128,9 +197,17 @@
 
   function isRowDirty(row: Row): boolean {
     if (row.invalidInput) return true;
-    const parsed = customFieldValueSchema(row.definition).safeParse(row.draft);
+    const parsed = row.schema.safeParse(row.draft);
     if (!parsed.success) return true;
     return !valuesEqual(parsed.data, row.savedValue);
+  }
+
+  function isRowDisabled(row: Row): boolean {
+    return disabled || !!row.pendingBody || row.unavailable;
+  }
+
+  function hasValidationIssue(row: Row): boolean {
+    return row.invalidInput || row.invalidDraft;
   }
 
   function isFullWidth(row: Row): boolean {
@@ -142,6 +219,32 @@
       row.unavailable ||
       row.confirmed !== undefined
     );
+  }
+
+  function rowInputId(row: Row): string {
+    return `${uid}-${row.definition.id}`;
+  }
+
+  function rowLabelId(row: Row): string {
+    return `${uid}-label-${row.definition.id}`;
+  }
+
+  function rowOptionId(row: Row, optionId: string): string {
+    return `${uid}-${row.definition.id}-opt-${optionId}`;
+  }
+
+  function isOptionChecked(row: Row, optionId: string): boolean {
+    return Array.isArray(row.draft) && row.draft.includes(optionId);
+  }
+
+  function unknownOptions(row: Row): string[] {
+    if (row.definition.type !== 'multiple-choice' || !Array.isArray(row.draft)) return [];
+    const options = row.definition.options;
+    return row.draft.filter((id) => !options.some((option) => option.id === id));
+  }
+
+  function optionLabel(row: Row, option: { id: string; label: string }): string {
+    return row.optionLabels?.get(option.id) ?? option.label;
   }
 
   function clearAllTimers() {
@@ -179,22 +282,23 @@
   }
 
   async function readFromServer(targetEntryId: string) {
-    const response = await library.request(
-      `custom-fields?entryId=${encodeURIComponent(targetEntryId)}`
-    );
-    if (!response) return null;
-    const data = await response.json().catch(() => null);
-    if (!response.ok) throw new Error(data?.message || 'Could not load custom fields.');
-    if (!data || !Array.isArray(data.definitions) || !Array.isArray(data.values)) {
-      return { definitions: [] as CustomFieldDefinition[], values: [] as CustomFieldValueRecord[] };
-    }
-    return data as { definitions: CustomFieldDefinition[]; values: CustomFieldValueRecord[] };
+    const res = await readCustomFields<Partial<CustomFieldsEntryData>>(library, targetEntryId);
+    if (res.kind !== 'ok') return res;
+    if (!res.data) return { kind: 'ok' as const, data: null };
+    return {
+      kind: 'ok' as const,
+      data: {
+        definitions: Array.isArray(res.data.definitions) ? res.data.definitions : [],
+        values: Array.isArray(res.data.values) ? res.data.values : []
+      }
+    };
   }
 
   function reconcile(
     definitions: CustomFieldDefinition[],
     values: CustomFieldValueRecord[],
-    targetFormat: string
+    targetFormat: string,
+    skipRow?: Row
   ) {
     const applicable = definitions.filter((definition) =>
       customFieldApplies(definition, targetFormat)
@@ -209,6 +313,10 @@
         continue;
       }
       existingById.delete(definition.id);
+      if (existing === skipRow) {
+        nextRows.push(existing);
+        continue;
+      }
       const dirty =
         isRowDirty(existing) ||
         existing.saving ||
@@ -216,14 +324,10 @@
         !!existing.pendingBody ||
         existing.confirmed !== undefined;
       if (!dirty) {
-        const value = structuredClone(record?.value ?? null);
-        existing.definition = definition;
-        existing.draft = value;
-        existing.rawText = value === null ? '' : String(value);
-        existing.savedValue = structuredClone(value);
-        existing.version = record?.version ?? null;
-        existing.unavailable = false;
-        existing.error = '';
+        resetRowState(existing, definition, {
+          value: record?.value ?? null,
+          version: record?.version ?? null
+        });
       } else if (
         existing.definition.version !== definition.version ||
         existing.version !== (record?.version ?? null)
@@ -235,6 +339,10 @@
       nextRows.push(existing);
     }
     for (const orphan of existingById.values()) {
+      if (orphan === skipRow) {
+        nextRows.push(orphan);
+        continue;
+      }
       if (isRowDirty(orphan) || orphan.conflict || orphan.pendingBody) {
         orphan.unavailable = true;
         orphan.conflict = false;
@@ -256,8 +364,14 @@
       loading = rows.length === 0;
     }
     try {
-      const data = await readFromServer(targetEntryId);
+      const res = await readFromServer(targetEntryId);
       if (!active || generation !== loadGeneration) return;
+      if (res.kind !== 'ok') {
+        loadError = res.message || 'Could not load custom fields.';
+        loaded = true;
+        return;
+      }
+      const data = res.data;
       if (data) {
         if (preserveExisting) reconcile(data.definitions, data.values, targetFormat);
         else {
@@ -291,7 +405,9 @@
     const targetEntryId = entryId;
     const targetFormat = format;
     untrack(() => {
-      void load(targetEntryId, targetFormat, false);
+      const entryChanged = targetEntryId !== loadedEntryId;
+      loadedEntryId = targetEntryId;
+      void load(targetEntryId, targetFormat, !entryChanged);
     });
   });
 
@@ -345,6 +461,7 @@
     row.rawText = value === null ? '' : String(value);
     row.invalidInput = false;
     row.status = '';
+    updateRowValidity(row);
     if (!row.conflict && !row.unavailable && row.confirmed === undefined) {
       row.error = '';
       row.pendingBody = null;
@@ -367,6 +484,7 @@
     }
     row.invalidInput = false;
     row.draft = raw === '' ? null : Number(raw);
+    updateRowValidity(row);
     if (!row.conflict && !row.unavailable && row.confirmed === undefined) {
       row.error = '';
       row.pendingBody = null;
@@ -379,12 +497,12 @@
     if (!row.hasUndo || row.conflict || row.unavailable) return;
     const previous = structuredClone($state.snapshot(row.undoValue ?? null));
     clearUndo(row);
-    row.draft = previous;
-    row.rawText = previous === null ? '' : String(previous);
-    row.invalidInput = false;
-    row.status = '';
-    row.error = '';
-    row.pendingBody = null;
+    resetRowState(
+      row,
+      row.definition,
+      { value: previous, version: row.version },
+      { keepSaved: true }
+    );
     row.operationId = crypto.randomUUID();
     void saveRow(row, false, false, false);
   }
@@ -414,7 +532,7 @@
         row.error = 'Enter a valid number.';
         return false;
       }
-      const parsed = customFieldValueSchema(row.definition).safeParse(sentDraft);
+      const parsed = row.schema.safeParse(sentDraft);
       if (!parsed.success) {
         row.error = parsed.error.issues[0]?.message ?? 'Invalid value.';
         return false;
@@ -446,33 +564,41 @@
 
     const targetEntryId = entryId;
     const run = (async () => {
-      let rejected = false;
+      let savedOnServer = false;
       try {
-        const response = await library.request('custom-fields', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body
-        });
-        const result = await response.json().catch(() => null);
-        if (!response.ok) {
-          rejected = response.status < 500;
-          if (rejected) row.pendingBody = null;
-          if (response.status === 404) {
-            await resolve(row);
-            return false;
-          }
-          if (response.status === 409) {
-            row.conflict = true;
-            row.pendingBody = null;
-          } else if (response.status >= 500) {
-            row.pendingBody = body;
-          }
-          throw new Error(result?.message || 'Could not save custom field.');
+        const res = await mutateCustomFields<{ value?: CustomFieldValueRecord }>(library, body);
+        if (!active || targetEntryId !== entryId) return res.kind === 'ok';
+        if (res.kind === 'not_found') {
+          row.pendingBody = null;
+          await resolveRow(row, true);
+          return false;
         }
-        if (!active || targetEntryId !== entryId) return true;
+        if (res.kind === 'conflict') {
+          row.conflict = true;
+          row.pendingBody = null;
+          row.status = '';
+          const message = res.message || 'Could not save custom field.';
+          row.error = message.includes('draft is preserved')
+            ? message
+            : `${message} Your draft is preserved.`;
+          return false;
+        }
+        if (res.kind === 'client_error') {
+          row.pendingBody = null;
+          row.status = '';
+          row.error = res.message || 'Could not save custom field.';
+          return false;
+        }
+        if (res.kind === 'retryable') {
+          row.pendingBody = body;
+          row.status = '';
+          row.error = res.message || 'Could not save custom field.';
+          return false;
+        }
+        savedOnServer = true;
         row.pendingBody = null;
         row.operationId = null;
-        const saved = result?.value as CustomFieldValueRecord | undefined;
+        const saved = res.data?.value;
         if (saved) {
           row.version = saved.version;
           row.savedValue = structuredClone(saved.value);
@@ -483,6 +609,7 @@
           if (!editedWhileSaving) {
             row.draft = structuredClone(saved.value);
             row.rawText = saved.value === null ? '' : String(saved.value);
+            updateRowValidity(row);
             row.status = 'Saved';
             if (recordUndo && !valuesEqual(saved.value, previousSaved)) {
               scheduleUndo(row, previousSaved);
@@ -497,7 +624,7 @@
         return true;
       } catch (cause) {
         if (!active) return false;
-        if (!rejected && !row.conflict && !row.pendingBody) row.pendingBody = body;
+        if (!savedOnServer && !row.conflict && !row.pendingBody) row.pendingBody = body;
         row.status = '';
         row.error = cause instanceof Error ? cause.message : 'Could not save custom field.';
         return false;
@@ -520,33 +647,37 @@
     return ok;
   }
 
-  async function resolve(row: Row) {
-    if (row.saving) return;
-    row.saving = true;
+  async function resolveRow(row: Row, fromSave = false) {
+    if (!fromSave) {
+      if (row.saving) return;
+      row.saving = true;
+    }
+    const targetEntryId = entryId;
     try {
-      const data = await readFromServer(entryId);
-      if (!active || !data) return;
+      const res = await readFromServer(targetEntryId);
+      if (!active || targetEntryId !== entryId) return;
+      if (res.kind === 'not_found') {
+        row.unavailable = true;
+        row.conflict = false;
+        row.pendingBody = null;
+        row.error =
+          res.message || 'This field was deleted or no longer applies. Your draft is preserved.';
+        row.status = '';
+        return;
+      }
+      if (res.kind !== 'ok') {
+        row.conflict = true;
+        row.error = res.message || 'Could not reload field.';
+        row.status = '';
+        return;
+      }
+      const data = res.data;
+      if (!data) return;
+      reconcile(data.definitions, data.values, format, row);
       const applicable = data.definitions.filter((definition) =>
         customFieldApplies(definition, format)
       );
       const definition = applicable.find((item) => item.id === row.definition.id);
-      for (const existing of rows) {
-        if (existing === row) continue;
-        const latest = applicable.find((item) => item.id === existing.definition.id);
-        if (!latest) {
-          existing.unavailable = true;
-          existing.error = 'This field was deleted or no longer applies. Your draft is preserved.';
-        } else if (latest.version !== existing.definition.version) {
-          existing.conflict = true;
-          existing.error = 'This field changed elsewhere. Your draft is preserved.';
-        }
-      }
-      for (const item of applicable) {
-        if (!rows.some((existing) => existing.definition.id === item.id)) {
-          const value = data.values.find((record) => record.fieldId === item.id);
-          rows.push(makeRow(item, value));
-        }
-      }
       if (!definition) {
         row.unavailable = true;
         row.conflict = false;
@@ -556,7 +687,7 @@
         return;
       }
       row.unavailable = false;
-      row.definition = definition;
+      applyDefinition(row, definition);
       const current = data.values.find((item) => item.fieldId === definition.id);
       row.version = current?.version ?? null;
       row.savedValue = structuredClone(current?.value ?? null);
@@ -564,26 +695,22 @@
       row.conflict = false;
       row.error = '';
       row.status = 'Draft retained. Review it before saving.';
+      updateRowValidity(row);
     } catch (cause) {
       row.conflict = true;
       row.error = cause instanceof Error ? cause.message : 'Could not reload field.';
       row.status = '';
     } finally {
-      row.saving = false;
+      if (!fromSave) row.saving = false;
     }
   }
 
+  function resolve(row: Row) {
+    return resolveRow(row, false);
+  }
+
   function useSavedValue(row: Row) {
-    const value = structuredClone(row.confirmed ?? null);
-    row.draft = value;
-    row.rawText = value === null ? '' : String(value);
-    row.savedValue = structuredClone(value);
-    row.confirmed = undefined;
-    row.conflict = false;
-    row.error = '';
-    row.pendingBody = null;
-    row.operationId = null;
-    row.status = '';
+    resetRowState(row, row.definition, { value: row.confirmed ?? null, version: row.version });
   }
 
   export function needsFlush(): boolean {
@@ -622,23 +749,16 @@
     return allOk;
   }
 
-  function optionDisplay(
-    options: { id: string; label: string }[],
-    option: { id: string; label: string }
-  ) {
-    return options.filter((item) => item.label === option.label).length > 1
-      ? `${option.label} (${option.id})`
-      : option.label;
-  }
-
-  function formatDisplayValue(definition: CustomFieldDefinition, value: CustomFieldValue): string {
+  function formatDisplayValue(
+    definition: CustomFieldDefinition,
+    value: CustomFieldValue,
+    labels: Map<string, string> | null = null
+  ): string {
     if (value === null) return 'Unset';
     if (typeof value === 'boolean') return value ? 'Yes' : 'No';
     if (definition.type === 'single-choice' || definition.type === 'multiple-choice') {
-      const renderOption = (id: string) => {
-        const match = definition.options.find((item) => item.id === id);
-        return match ? optionDisplay(definition.options, match) : `Unknown (${id})`;
-      };
+      const optionMap = labels ?? customOptionLabels(definition.options);
+      const renderOption = (id: string) => optionMap.get(id) ?? `Unknown (${id})`;
       return Array.isArray(value)
         ? value.map(renderOption).join(', ')
         : renderOption(String(value));
@@ -702,12 +822,6 @@
     {:else if rows.length > 0}
       <div class="grid grid-cols-2 gap-4">
         {#each rows as row (row.definition.id)}
-          {@const inputId = `${uid}-${row.definition.id}`}
-          {@const labelId = `${uid}-label-${row.definition.id}`}
-          {@const fieldDisabled = disabled || !!row.pendingBody || row.unavailable}
-          {@const hasValidationIssue =
-            row.invalidInput ||
-            !customFieldValueSchema(row.definition).safeParse(row.draft).success}
           <div
             class={['grid min-w-0 content-start gap-1.5', { 'col-span-2': isFullWidth(row) }]}
             data-custom-field-id={row.definition.id}
@@ -715,16 +829,16 @@
             <div class="flex min-h-5 items-center justify-between gap-2">
               <div class="flex min-w-0 items-baseline gap-1.5">
                 {#if row.definition.type === 'multiple-choice'}
-                  <span id={labelId} class="truncate text-sm font-medium text-foreground">
+                  <span id={rowLabelId(row)} class="truncate text-sm font-medium text-foreground">
                     {row.definition.label}
                   </span>
                 {:else}
-                  <Label for={inputId} class="truncate text-sm font-medium text-foreground">
+                  <Label for={rowInputId(row)} class="truncate text-sm font-medium text-foreground">
                     {row.definition.label}
                   </Label>
                 {/if}
               </div>
-              {#if row.hasUndo && !fieldDisabled && !row.conflict}
+              {#if row.hasUndo && !isRowDisabled(row) && !row.conflict}
                 <Button
                   type="button"
                   variant="ghost"
@@ -741,18 +855,18 @@
 
             {#if row.definition.type === 'long-text'}
               <Textarea
-                id={inputId}
+                id={rowInputId(row)}
                 maxlength={10000}
                 rows={2}
-                disabled={fieldDisabled}
+                disabled={isRowDisabled(row)}
                 value={typeof row.draft === 'string' ? row.draft : ''}
                 oninput={(event) => editRow(row, event.currentTarget.value)}
               />
             {:else if row.definition.type === 'checkbox'}
               <div class="flex min-h-9 items-center">
                 <Checkbox
-                  id={inputId}
-                  disabled={fieldDisabled}
+                  id={rowInputId(row)}
+                  disabled={isRowDisabled(row)}
                   title={row.draft === null ? 'Unset' : row.draft ? 'Checked' : 'Unchecked'}
                   bind:checked={
                     () => row.draft === true, () => editRow(row, nextCheckboxValue(row.draft), true)
@@ -762,8 +876,8 @@
               </div>
             {:else if row.definition.type === 'single-choice'}
               <NativeSelect
-                id={inputId}
-                disabled={fieldDisabled}
+                id={rowInputId(row)}
+                disabled={isRowDisabled(row)}
                 value={typeof row.draft === 'string' ? row.draft : ''}
                 onchange={(event) => editRow(row, event.currentTarget.value || null, true)}
               >
@@ -773,24 +887,22 @@
                 {/if}
                 {#each row.definition.options as option (option.id)}
                   <option value={option.id}>
-                    {optionDisplay(row.definition.options, option)}
+                    {optionLabel(row, option)}
                   </option>
                 {/each}
               </NativeSelect>
             {:else if row.definition.type === 'multiple-choice'}
               <div
                 role="group"
-                aria-labelledby={labelId}
+                aria-labelledby={rowLabelId(row)}
                 class="flex min-h-9 flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-input bg-transparent px-3 py-2"
               >
                 {#each row.definition.options as option (option.id)}
-                  {@const optionId = `${inputId}-opt-${option.id}`}
-                  {@const checked = Array.isArray(row.draft) && row.draft.includes(option.id)}
                   <div class="inline-flex min-w-0 items-center gap-1.5">
                     <Checkbox
-                      id={optionId}
-                      {checked}
-                      disabled={fieldDisabled}
+                      id={rowOptionId(row, option.id)}
+                      checked={isOptionChecked(row, option.id)}
+                      disabled={isRowDisabled(row)}
                       onCheckedChange={(next) => {
                         const current = Array.isArray(row.draft) ? row.draft : [];
                         const updated = next
@@ -802,24 +914,24 @@
                       }}
                     />
                     <Label
-                      for={optionId}
+                      for={rowOptionId(row, option.id)}
                       class={[
                         'text-sm font-normal text-foreground',
-                        fieldDisabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'
+                        isRowDisabled(row) ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'
                       ]}
                     >
-                      {optionDisplay(row.definition.options, option)}
+                      {optionLabel(row, option)}
                     </Label>
                   </div>
                 {:else}
                   <span class="text-xs text-muted-foreground">No options defined</span>
                 {/each}
-                {#each Array.isArray(row.draft) ? row.draft.filter((id) => row.definition.type === 'multiple-choice' && !row.definition.options.some((option) => option.id === id)) : [] as unknown (unknown)}
+                {#each unknownOptions(row) as unknown (unknown)}
                   <Button
                     type="button"
                     variant="secondary"
                     size="xs"
-                    disabled={fieldDisabled}
+                    disabled={isRowDisabled(row)}
                     onclick={() => {
                       const remaining = (row.draft as string[]).filter((id) => id !== unknown);
                       editRow(row, remaining.length ? remaining : null, true);
@@ -831,89 +943,90 @@
               </div>
             {:else if row.definition.type === 'number'}
               <Input
-                id={inputId}
+                id={rowInputId(row)}
                 type="number"
                 step="any"
-                disabled={fieldDisabled}
+                disabled={isRowDisabled(row)}
                 value={row.rawText}
                 oninput={(event) =>
                   editNumber(row, event.currentTarget.value, event.currentTarget.validity.badInput)}
               />
             {:else if row.definition.type === 'date'}
               <Input
-                id={inputId}
+                id={rowInputId(row)}
                 type="date"
-                disabled={fieldDisabled}
+                disabled={isRowDisabled(row)}
                 value={typeof row.draft === 'string' ? row.draft : ''}
                 onchange={(event) => editRow(row, event.currentTarget.value, true)}
               />
             {:else if row.definition.type === 'currency'}
-              {@const affix = currencyAffix(row.definition.currency)}
               <div
                 class={[
                   'flex h-9 w-full min-w-0 items-center rounded-md border border-input bg-transparent shadow-xs transition-[color,box-shadow] focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30',
-                  { 'opacity-50': fieldDisabled }
+                  { 'opacity-50': isRowDisabled(row) }
                 ]}
               >
-                {#if affix.position === 'prefix'}
+                {#if row.affix?.position === 'prefix'}
                   <span
                     class="shrink-0 select-none pl-2.5 pr-1 text-sm text-muted-foreground"
                     title={row.definition.currency}
                     data-currency-symbol={row.definition.currency}
                     data-currency-position="prefix"
                   >
-                    {affix.symbol}
+                    {row.affix.symbol}
                   </span>
                 {/if}
                 <input
-                  id={inputId}
+                  id={rowInputId(row)}
                   type="text"
                   inputmode="decimal"
-                  disabled={fieldDisabled}
+                  disabled={isRowDisabled(row)}
                   class={[
                     'h-full min-w-0 flex-1 bg-transparent py-1 text-base outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed md:text-sm',
-                    affix.position === 'prefix' ? 'pr-2.5 pl-0' : 'pr-0 pl-2.5'
+                    row.affix?.position === 'prefix' ? 'pr-2.5 pl-0' : 'pr-0 pl-2.5'
                   ]}
                   value={typeof row.draft === 'string' ? row.draft : ''}
                   oninput={(event) => editRow(row, event.currentTarget.value)}
                 />
-                {#if affix.position === 'suffix'}
+                {#if row.affix?.position === 'suffix'}
                   <span
                     class="shrink-0 select-none pr-2.5 pl-1 text-sm text-muted-foreground"
                     title={row.definition.currency}
                     data-currency-symbol={row.definition.currency}
                     data-currency-position="suffix"
                   >
-                    {affix.symbol}
+                    {row.affix.symbol}
                   </span>
                 {/if}
               </div>
             {:else}
               <Input
-                id={inputId}
+                id={rowInputId(row)}
                 type="text"
                 maxlength={row.definition.type === 'short-text' ? 255 : undefined}
-                disabled={fieldDisabled}
+                disabled={isRowDisabled(row)}
                 value={typeof row.draft === 'string' ? row.draft : ''}
                 oninput={(event) => editRow(row, event.currentTarget.value)}
               />
             {/if}
 
             {#if row.error}
-              <p role="alert" class="text-xs text-destructive">
-                {row.error}{row.conflict
-                  ? ' The field or value changed elsewhere; your draft is preserved.'
-                  : ''}
-              </p>
+              <p role="alert" class="text-xs text-destructive">{row.error}</p>
             {/if}
-            {#if row.conflict || row.unavailable || hasValidationIssue}
+            {#if row.conflict || row.unavailable || hasValidationIssue(row)}
               <p class="text-xs text-muted-foreground">
-                Preserved draft: {JSON.stringify(row.draft)}
+                Preserved draft: {row.invalidInput
+                  ? row.rawText
+                  : formatDisplayValue(row.definition, row.draft, row.optionLabels)}
               </p>
             {/if}
             {#if row.confirmed !== undefined}
               <p class="text-xs text-muted-foreground">
-                Current saved value: {formatDisplayValue(row.definition, row.confirmed)}
+                Current saved value: {formatDisplayValue(
+                  row.definition,
+                  row.confirmed,
+                  row.optionLabels
+                )}
               </p>
             {/if}
             {#if row.pendingBody || row.conflict || row.confirmed !== undefined}

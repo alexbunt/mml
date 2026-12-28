@@ -1,15 +1,13 @@
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import {
   cloneExplorerConfig,
   explorerInstanceSchema,
   type ExplorerWorking,
   type ExplorerInstance
 } from '../explorer';
-import { db } from './db';
+import { lockAdvisory, type DbTransaction } from './db';
 import { defaultExplorerConfigForOwner } from './explorer-presets';
 import { explorerLayouts, mediaExplorers } from './movie-schema';
-
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 const explorerColumns = {
   id: mediaExplorers.id,
@@ -20,14 +18,12 @@ const explorerColumns = {
   updatedAt: mediaExplorers.updatedAt
 };
 
-export async function lockExplorersOwner(tx: Tx, userId: string) {
-  await tx.execute(
-    sql`select pg_advisory_xact_lock(hashtextextended(${`explorers:${userId}`}, 0))`
-  );
+export async function lockExplorersOwner(tx: DbTransaction, userId: string) {
+  await lockAdvisory(tx, `explorers:${userId}`);
 }
 
 export async function selectExplorers(
-  tx: Pick<Tx, 'select'>,
+  tx: Pick<DbTransaction, 'select'>,
   userId: string
 ): Promise<ExplorerInstance[]> {
   const rows = await tx
@@ -39,7 +35,7 @@ export async function selectExplorers(
 }
 
 export async function readExplorer(
-  tx: Pick<Tx, 'select'>,
+  tx: Pick<DbTransaction, 'select'>,
   userId: string,
   id: string
 ): Promise<ExplorerInstance | null> {
@@ -50,9 +46,11 @@ export async function readExplorer(
   return row ? explorerInstanceSchema.parse(row) : null;
 }
 
-export async function ensureExplorers(tx: Tx, userId: string): Promise<ExplorerInstance[]> {
+export async function ensureExplorers(
+  tx: DbTransaction,
+  userId: string
+): Promise<ExplorerInstance[]> {
   await lockExplorersOwner(tx, userId);
-  const config = await defaultExplorerConfigForOwner(tx, userId);
   const [layout] = await tx
     .select()
     .from(explorerLayouts)
@@ -61,6 +59,7 @@ export async function ensureExplorers(tx: Tx, userId: string): Promise<ExplorerI
   await tx.insert(explorerLayouts).values({ userId });
   const existing = await selectExplorers(tx, userId);
   if (existing.length > 0) return existing;
+  const config = await defaultExplorerConfigForOwner(tx, userId);
   const initial: ExplorerInstance = {
     id: crypto.randomUUID(),
     name: 'Library',
@@ -74,7 +73,7 @@ export async function ensureExplorers(tx: Tx, userId: string): Promise<ExplorerI
 }
 
 export async function updateExplorerConfig(
-  tx: Tx,
+  tx: DbTransaction,
   userId: string,
   current: ExplorerInstance,
   working: ExplorerWorking

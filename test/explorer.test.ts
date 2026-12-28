@@ -1433,7 +1433,7 @@ test('preset detail formatters summarize filter and display preset configs', () 
     {
       key: 'filter',
       label: 'Filters',
-      value: 'ALL (Tracked is true, ANY (Title contains dune))'
+      value: 'ALL (Tracked is Yes, ANY (Title contains dune))'
     },
     { key: 'sorts', label: 'Sort', value: 'Recent desc (missing last)' },
     { key: 'groups', label: 'Grouping', value: 'None' }

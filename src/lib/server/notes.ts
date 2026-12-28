@@ -1,14 +1,16 @@
 import { and, eq, sql } from 'drizzle-orm';
-import { db } from './db';
+import { lockAdvisory, type DbTransaction } from './db';
 import { privateNotes, tracking } from './movie-schema';
 
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
-
-export async function lockNotesOwner(tx: Tx, userId: string) {
-  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`tracking:${userId}`}, 0))`);
+export async function lockTrackingOwner(tx: DbTransaction, userId: string) {
+  await lockAdvisory(tx, `tracking:${userId}`);
 }
 
-export async function readNotes(tx: Pick<Tx, 'select'>, userId: string, entryId: string) {
+export async function readNotes(
+  tx: Pick<DbTransaction, 'select'>,
+  userId: string,
+  entryId: string
+) {
   const [row] = await tx
     .select({
       entryId: privateNotes.entryId,
@@ -22,7 +24,7 @@ export async function readNotes(tx: Pick<Tx, 'select'>, userId: string, entryId:
 
 // Initial Tracking must not overwrite notes created before membership.
 export async function writeTrackingNotes(
-  tx: Tx,
+  tx: DbTransaction,
   userId: string,
   entryId: string,
   notes: string,
@@ -46,7 +48,7 @@ export async function writeTrackingNotes(
 }
 
 export async function updateNotes(
-  tx: Tx,
+  tx: DbTransaction,
   userId: string,
   entryId: string,
   notes: string,

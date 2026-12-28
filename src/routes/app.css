@@ -36,6 +36,12 @@
   --border: #36364c;
   --input: #45475a;
   --ring: #b4befe;
+  --rating: #f9e2af;
+  --success: #a6e3a1;
+  --accent-purple: #cba6f7;
+  --surface-2: #585b70;
+  --surface-hover: #25263b;
+  --overlay: #11111be8;
 }
 
 @theme inline {
@@ -143,12 +149,12 @@
 
   .welcome > .landscape,
   .signin > :is(.session-status, h2),
-  main.wrap > :is(.between, .watching, .toolbar + .toolbar, section:not(.notice)) {
+  main.wrap > :is(.between, .watching, section) {
     animation: enter 150ms ease-out;
   }
 
   .signin > form:not(:has(input[autocomplete='name'])),
-  .signin > form > label:has(input[autocomplete='name']) {
+  .signin > form > div:has(input[autocomplete='name']) {
     animation: fade-in 150ms ease-out;
   }
 

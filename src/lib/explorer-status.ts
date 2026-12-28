@@ -41,7 +41,7 @@ const groupLabels: Record<ExplorerFilterGroup['op'], string> = {
   none: 'None'
 };
 
-function formatPredicateValue(
+export function formatPredicateValue(
   predicate: ExplorerFilterPredicate,
   field: ExplorerField | undefined
 ): string {
@@ -55,11 +55,24 @@ function formatPredicateValue(
   return `${value}${field?.unit ?? ''}`;
 }
 
-function isNodeInvalid(node: ExplorerFilterNode, fields: readonly ExplorerField[]): boolean {
-  if (node.kind === 'group') return node.children.some((child) => isNodeInvalid(child, fields));
-  const field = fields.find((item) => item.id === node.fieldId);
-  const operator = field?.operators.find((item) => item.id === node.operator);
-  return !field || !operator;
+export function formatSelectionTitles(
+  selectedIds: readonly string[],
+  context: Pick<ExplorerContext, 'catalog' | 'aliases'>,
+  maxTitles?: number
+): { titles: string[]; count: number; unavailable: number } {
+  const selection = resolveExplorerSelection(selectedIds, context.catalog, context.aliases);
+  const count = selection.ids.size;
+  const unavailable = selection.unavailableCount;
+  const matched = context.catalog.filter((entry) => selection.ids.has(entry.id));
+  const shown = maxTitles !== undefined ? matched.slice(0, maxTitles) : matched;
+  const titles = shown.map((entry) =>
+    entry.year ? `${entry.title} (${entry.year})` : entry.title
+  );
+  if (count > titles.length) titles.push(`+${count - titles.length} more`);
+  if (unavailable > 0) {
+    titles.push(`${unavailable} unavailable ${unavailable === 1 ? 'selection' : 'selections'}`);
+  }
+  return { titles, count, unavailable };
 }
 
 function formatPredicate(
@@ -109,20 +122,20 @@ function formatPredicate(
   return { label, title: full, invalid: false };
 }
 
-function formatNode(
+export function formatFilterNode(
   node: ExplorerFilterNode,
   fields: readonly ExplorerField[]
 ): { label: string; title: string; invalid: boolean } {
   if (node.kind === 'predicate') return formatPredicate(node, fields);
 
   const opLabel = groupLabels[node.op];
-  const invalid = isNodeInvalid(node, fields);
   if (!node.children.length) {
     const empty = `${opLabel} (empty)`;
-    return { label: empty, title: empty, invalid };
+    return { label: empty, title: empty, invalid: false };
   }
 
-  const children = node.children.map((child) => formatNode(child, fields));
+  const children = node.children.map((child) => formatFilterNode(child, fields));
+  const invalid = children.some((child) => child.invalid);
   const joiner = node.op === 'any' ? ' OR ' : ', ';
   const title = `${opLabel}: ${children.map((child) => child.title).join(joiner)}`;
   const label =
@@ -139,9 +152,7 @@ export function buildSelectionChip(
   baselineSelectedIds: ExplorerQueryConfig['selectedIds'] = null
 ): SelectionChip | null {
   if (selectedIds === null || deepEqual(selectedIds, baselineSelectedIds)) return null;
-  const selection = resolveExplorerSelection(selectedIds, context.catalog, context.aliases);
-  const count = selection.ids.size;
-  const unavailable = selection.unavailableCount;
+  const { titles, count, unavailable } = formatSelectionTitles(selectedIds, context, 5);
 
   let label: string;
   if (count === 0 && unavailable === 0) {
@@ -155,14 +166,6 @@ export function buildSelectionChip(
     label = `Selection: ${count} ${count === 1 ? 'entry' : 'entries'}`;
   }
 
-  const titles = context.catalog
-    .filter((entry) => selection.ids.has(entry.id))
-    .slice(0, 5)
-    .map((entry) => (entry.year ? `${entry.title} (${entry.year})` : entry.title));
-  if (count > titles.length) titles.push(`+${count - titles.length} more`);
-  if (unavailable > 0) {
-    titles.push(`${unavailable} unavailable ${unavailable === 1 ? 'selection' : 'selections'}`);
-  }
   const title = titles.length
     ? `Catalog selection: ${titles.join(', ')}`
     : 'Catalog selection: none';
@@ -191,7 +194,7 @@ export function buildFilterChips(
       chips.push({
         key: `child-${index}`,
         index,
-        ...formatNode(child, fields)
+        ...formatFilterNode(child, fields)
       });
     }
     return chips;
@@ -199,7 +202,7 @@ export function buildFilterChips(
 
   if (filter.children.length === 0 && filter.op === 'none') return [];
 
-  const formatted = formatNode(filter, fields);
+  const formatted = formatFilterNode(filter, fields);
   return [{ key: 'root', index: null, ...formatted }];
 }
 

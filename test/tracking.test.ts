@@ -1,7 +1,6 @@
 import { test, expect } from 'bun:test';
-import { catalogCandidateSchema, fromMovieEntry, type CatalogEntry } from '../src/lib/catalog';
+import { catalogCandidateSchema, type CatalogEntry } from '../src/lib/catalog';
 import {
-  newMovie,
   changeStatus,
   queuePosition,
   reorderQueue,
@@ -9,7 +8,6 @@ import {
   selectQueue,
   sortQueue,
   trackEntry,
-  fromMovie,
   trackingSchema,
   libraryEntrySchema,
   validateProgress,
@@ -23,7 +21,13 @@ import {
   type Progress,
   type TrackingStatus
 } from '../src/lib/tracking';
-import { movieSchema } from '../src/lib/movie';
+import {
+  changeLegacyMovieStatus,
+  fromMovie,
+  fromMovieEntry,
+  movieSchema,
+  newMovie
+} from '../src/lib/movie';
 import { film } from '../src/lib/server/tmdb';
 import {
   seasonEpisodesLoaded,
@@ -358,13 +362,13 @@ test('incomplete released seasons block uncertain next episodes in canonical ord
 test('resuming preserves progress, rewatching preserves completed history', () => {
   const movie = create();
   movie.progress = 22;
-  changeStatus(movie, 'watching', '2026-01-01');
-  changeStatus(movie, 'on-hold', '2026-01-01');
-  changeStatus(movie, 'watching', '2026-01-02');
+  changeLegacyMovieStatus(movie, 'watching', '2026-01-01');
+  changeLegacyMovieStatus(movie, 'on-hold', '2026-01-01');
+  changeLegacyMovieStatus(movie, 'watching', '2026-01-02');
   expect(movie.progress).toBe(22);
-  changeStatus(movie, 'completed', '2026-01-03');
+  changeLegacyMovieStatus(movie, 'completed', '2026-01-03');
   expect(movie.progress).toBe(117);
-  changeStatus(movie, 'watching', '2026-01-04');
+  changeLegacyMovieStatus(movie, 'watching', '2026-01-04');
   expect(movie.progress).toBe(0);
   expect(movie.history).toEqual([
     { started: '2026-01-01', finished: '2026-01-03' },

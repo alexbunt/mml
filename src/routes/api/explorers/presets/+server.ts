@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto';
 import type { RequestHandler } from '@sveltejs/kit';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { explorerPresetKinds, explorerPresetMutationSchema } from '#lib/explorer.ts';
+import { jsonError, parseIdempotentBody } from '#lib/server/api.ts';
 import { db } from '#lib/server/db.ts';
 import { ensureExplorerPresets, readExplorerPresetState } from '#lib/server/explorer-presets.ts';
 import { lockExplorersOwner } from '#lib/server/explorers.ts';
@@ -12,14 +12,12 @@ import {
   explorerPresets
 } from '#lib/server/movie-schema.ts';
 
-const uuid = z.uuid().toLowerCase();
 const presetKindSchema = z.enum(explorerPresetKinds);
-const error = (message: string, status: number) => Response.json({ message }, { status });
 
 export const GET: RequestHandler = async ({ url, locals }) => {
   const rawKind = url.searchParams.get('kind') ?? 'filter';
   const kind = presetKindSchema.safeParse(rawKind);
-  if (!kind.success) return error('Invalid preset kind.', 400);
+  if (!kind.success) return jsonError('Invalid preset kind.', 400);
   const userId = locals.user!.id;
   return db.transaction(async (tx) => {
     await lockExplorersOwner(tx, userId);
@@ -29,14 +27,10 @@ export const GET: RequestHandler = async ({ url, locals }) => {
 };
 
 export const PUT: RequestHandler = async ({ request, locals }) => {
-  const key = uuid.safeParse(request.headers.get('Idempotency-Key'));
-  if (!key.success) return error('Invalid mutation ID.', 400);
-  const body: unknown = await request.json().catch(() => null);
-  const parsed = explorerPresetMutationSchema.safeParse(body);
-  if (!parsed.success) return error(parsed.error.issues[0].message, 400);
-  const mutation = parsed.data;
+  const parsed = await parseIdempotentBody(request, explorerPresetMutationSchema);
+  if (!parsed.ok) return parsed.response;
+  const { key, data: mutation, payload } = parsed;
   const presetKind = mutation.presetKind;
-  const payload = createHash('sha256').update(JSON.stringify(body)).digest('hex');
   const userId = locals.user!.id;
 
   return db.transaction(async (tx) => {
@@ -45,13 +39,11 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
     const [previous] = await tx
       .select()
       .from(explorerPresetMutations)
-      .where(
-        and(eq(explorerPresetMutations.userId, userId), eq(explorerPresetMutations.id, key.data))
-      );
+      .where(and(eq(explorerPresetMutations.userId, userId), eq(explorerPresetMutations.id, key)));
     const current = await readExplorerPresetState(tx, userId, presetKind);
     if (previous) {
       if (previous.payload !== payload)
-        return error('Mutation ID already used for a different operation.', 409);
+        return jsonError('Mutation ID already used for a different operation.', 409);
       return Response.json(current);
     }
     if (mutation.revision !== current.revision) return Response.json(current, { status: 409 });
@@ -66,7 +58,7 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
       eq(explorerPresets.id, mutation.id)
     );
     const existing = current.presets.find((preset) => preset.id === mutation.id);
-    if (mutation.kind !== 'create' && !existing) return error('Preset not found.', 404);
+    if (mutation.kind !== 'create' && !existing) return jsonError('Preset not found.', 404);
 
     if (mutation.kind === 'create' || mutation.kind === 'rename') {
       const title = mutation.title.trim();
@@ -82,7 +74,7 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
           )
         );
       if (collision && (mutation.kind === 'create' || collision.id !== mutation.id))
-        return error('A preset with that title already exists.', 409);
+        return jsonError('A preset with that title already exists.', 409);
       if (mutation.kind === 'create') {
         const [inserted] = await tx
           .insert(explorerPresets)
@@ -96,7 +88,7 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
           })
           .onConflictDoNothing()
           .returning({ id: explorerPresets.id });
-        if (!inserted) return error('Preset ID already exists.', 409);
+        if (!inserted) return jsonError('Preset ID already exists.', 409);
       } else {
         await tx.update(explorerPresets).set({ title, titleKey }).where(presetWhere);
       }
@@ -124,7 +116,7 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
       .update(explorerPresetPreferences)
       .set({ revision: current.revision + 1 })
       .where(prefWhere);
-    await tx.insert(explorerPresetMutations).values({ userId, id: key.data, payload });
+    await tx.insert(explorerPresetMutations).values({ userId, id: key, payload });
     return Response.json(await readExplorerPresetState(tx, userId, presetKind));
   });
 };

@@ -1,5 +1,6 @@
 import { explorerFields, type ExplorerField } from './explorer';
 import type { ExplorerRequester } from './explorer-store.svelte';
+import { extractErrorMessage } from './idempotent-client';
 
 type Action = { kind: 'set'; fieldId: string; enabled: boolean } | { kind: 'reset' };
 type Operation = { key: string; body: Action };
@@ -23,12 +24,40 @@ function apply(overrides: Record<string, boolean>, action: Action): Record<strin
   return action.kind === 'reset' ? {} : { ...overrides, [action.fieldId]: action.enabled };
 }
 
+let sharedDb: Promise<IDBDatabase> | null = null;
+
 function database(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (sharedDb) return sharedDb;
+  sharedDb = new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open('mml-explorer-field-preferences', 1);
     request.onupgradeneeded = () => request.result.createObjectStore('accounts');
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => {
+        db.close();
+        sharedDb = null;
+      };
+      db.onclose = () => {
+        sharedDb = null;
+      };
+      resolve(db);
+    };
+    request.onerror = () => {
+      sharedDb = null;
+      reject(request.error);
+    };
+  });
+  return sharedDb;
+}
+
+async function read(owner: string): Promise<RecordState> {
+  const db = await database();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction('accounts', 'readonly');
+    const request = transaction.objectStore('accounts').get(owner);
+    request.onsuccess = () => resolve((request.result as RecordState | undefined) ?? emptyState());
+    transaction.onerror = () => reject(transaction.error);
+    transaction.onabort = () => reject(transaction.error);
   });
 }
 
@@ -37,23 +66,27 @@ async function update(
   change: (state: RecordState) => RecordState
 ): Promise<RecordState> {
   const db = await database();
-  try {
-    return await new Promise((resolve, reject) => {
-      const transaction = db.transaction('accounts', 'readwrite');
-      const store = transaction.objectStore('accounts');
-      const request = store.get(owner);
-      let result: RecordState;
-      request.onsuccess = () => {
-        result = change((request.result as RecordState | undefined) ?? emptyState());
-        store.put(result, owner);
-      };
-      transaction.oncomplete = () => resolve(result);
-      transaction.onerror = () => reject(transaction.error);
-      transaction.onabort = () => reject(transaction.error);
-    });
-  } finally {
-    db.close();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction('accounts', 'readwrite');
+    const store = transaction.objectStore('accounts');
+    const request = store.get(owner);
+    let result: RecordState;
+    request.onsuccess = () => {
+      result = change((request.result as RecordState | undefined) ?? emptyState());
+      store.put(result, owner);
+    };
+    transaction.oncomplete = () => resolve(result);
+    transaction.onerror = () => reject(transaction.error);
+    transaction.onabort = () => reject(transaction.error);
+  });
+}
+
+async function withAccountLock(name: string, fn: () => Promise<void>): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.locks?.request) {
+    await navigator.locks.request(name, fn);
+    return;
   }
+  await fn();
 }
 
 export class ExplorerFieldPreferences {
@@ -160,9 +193,9 @@ export class ExplorerFieldPreferences {
     const current = () => this.active && this.generation === generation;
     try {
       await this.save();
-      await navigator.locks.request(`mml-explorer-fields:${this.owner}`, async () => {
+      await withAccountLock(`mml-explorer-fields:${this.owner}`, async () => {
         if (!current()) return;
-        this.persisted = await update(this.owner, (state) => state);
+        this.persisted = await read(this.owner);
         this.publish();
         const response = await this.requester('explorers/fields');
         const overrides = await this.readResponse(response);
@@ -172,7 +205,7 @@ export class ExplorerFieldPreferences {
         this.publish();
         while (current()) {
           await this.save();
-          const state = await update(this.owner, (value) => value);
+          const state = await read(this.owner);
           if (!current()) return;
           this.persisted = state;
           this.publish();
@@ -183,6 +216,17 @@ export class ExplorerFieldPreferences {
             headers: { 'Content-Type': 'application/json', 'Idempotency-Key': operation.key },
             body: JSON.stringify(operation.body)
           });
+          if (!result.ok && result.status >= 400 && result.status < 500) {
+            const errData: unknown = await result.json().catch(() => null);
+            if (!current()) return;
+            this.persisted = await update(this.owner, (value) => ({
+              ...value,
+              operations: value.operations.filter((item) => item.key !== operation.key)
+            }));
+            if (!current()) return;
+            this.publish();
+            throw new Error(extractErrorMessage(errData) || 'Could not sync field preferences.');
+          }
           const next = await this.readResponse(result);
           if (!current()) return;
           this.persisted = await update(this.owner, (value) => ({
@@ -205,8 +249,9 @@ export class ExplorerFieldPreferences {
   }
 
   private async readResponse(response: Response): Promise<Record<string, boolean>> {
-    const data: unknown = await response.json();
-    if (!response.ok) throw new Error('Could not sync field preferences.');
+    const data: unknown = await response.json().catch(() => null);
+    if (!response.ok)
+      throw new Error(extractErrorMessage(data) || 'Could not sync field preferences.');
     if (
       !data ||
       typeof data !== 'object' ||

@@ -1,6 +1,5 @@
 import type { RequestHandler } from '@sveltejs/kit';
 import { and, eq } from 'drizzle-orm';
-import { z } from 'zod';
 import { partId, type CatalogEntry } from '#lib/catalog.ts';
 import {
   seasonEpisodesLoaded,
@@ -9,68 +8,73 @@ import {
   tmdbSeriesId,
   type EpisodeEntry
 } from '#lib/tv.ts';
+import { jsonError, uuidSchema } from '#lib/server/api.ts';
 import { catalogEntryColumns } from '#lib/server/catalog.ts';
+import { accessibleEntry } from '#lib/server/catalog-visibility.ts';
 import { db } from '#lib/server/db.ts';
 import { catalog } from '#lib/server/movie-schema.ts';
 import { loadAndImportTmdbSeason } from '#lib/server/tmdb-season-handler.ts';
 
-const uuidSchema = z.uuid().toLowerCase();
 const seasonNumberParam = /^(0|[1-9]\d*)$/;
 
 export const POST: RequestHandler = async ({ params }) => {
   const idParsed = uuidSchema.safeParse(params.id);
-  if (!idParsed.success) {
-    return Response.json({ message: 'Invalid series ID.' }, { status: 400 });
-  }
-  if (!params.seasonNumber || !seasonNumberParam.test(params.seasonNumber)) {
-    return Response.json({ message: 'Invalid season number.' }, { status: 400 });
-  }
+  if (!idParsed.success) return jsonError('Invalid series ID.', 400);
+  if (!params.seasonNumber || !seasonNumberParam.test(params.seasonNumber))
+    return jsonError('Invalid season number.', 400);
   const seasonNumber = Number(params.seasonNumber);
-  if (!Number.isSafeInteger(seasonNumber) || seasonNumber > 2147483647) {
-    return Response.json({ message: 'Invalid season number.' }, { status: 400 });
-  }
+  if (!Number.isSafeInteger(seasonNumber) || seasonNumber > 2147483647)
+    return jsonError('Invalid season number.', 400);
 
   const seriesId = idParsed.data;
-  const [seriesRow] = await db
-    .select(catalogEntryColumns)
-    .from(catalog)
-    .where(eq(catalog.id, seriesId));
-  const series = seriesRow as CatalogEntry | undefined;
-  if (!series || series.format !== 'series') {
-    return Response.json({ message: 'Series not found.' }, { status: 404 });
-  }
-
-  const externalSeriesId = tmdbSeriesId(series);
-  if (!externalSeriesId) {
-    return Response.json({ message: 'Series is not linked to TMDB.' }, { status: 400 });
-  }
-
-  const seasonId = await partId(series.id, 'season', seasonNumber);
-  const [seasonRow] = await db
-    .select(catalogEntryColumns)
-    .from(catalog)
-    .where(eq(catalog.id, seasonId));
-  const season = seasonRow as CatalogEntry | undefined;
-  if (!season || season.format !== 'season' || season.metadata.parentId !== series.id) {
-    return Response.json({ message: 'Season not found.' }, { status: 404 });
-  }
-  if (!isTmdbSeason(season)) {
-    return Response.json({ message: 'Season is not linked to TMDB.' }, { status: 400 });
-  }
-
-  const existingEpisodes = sortParts(
-    (await db
+  const seasonId = await partId(seriesId, 'season', seasonNumber);
+  const lookup = await db.transaction(async (tx) => {
+    if (!(await accessibleEntry(tx, seriesId))) return { kind: 'missing-series' as const };
+    const [seriesRow] = await tx
       .select(catalogEntryColumns)
       .from(catalog)
-      .where(and(eq(catalog.parentId, seasonId), eq(catalog.format, 'episode')))) as EpisodeEntry[]
-  );
-  if (seasonEpisodesLoaded(season, existingEpisodes)) {
-    return Response.json({ season, episodes: existingEpisodes });
+      .where(eq(catalog.id, seriesId));
+    const series = seriesRow as CatalogEntry | undefined;
+    if (!series || series.format !== 'series') return { kind: 'missing-series' as const };
+
+    const externalSeriesId = tmdbSeriesId(series);
+    if (!externalSeriesId) return { kind: 'unlinked-series' as const };
+
+    if (!(await accessibleEntry(tx, seasonId))) return { kind: 'missing-season' as const };
+    const [seasonRow] = await tx
+      .select(catalogEntryColumns)
+      .from(catalog)
+      .where(eq(catalog.id, seasonId));
+    const season = seasonRow as CatalogEntry | undefined;
+    if (!season || season.format !== 'season' || season.metadata.parentId !== series.id)
+      return { kind: 'missing-season' as const };
+    if (!isTmdbSeason(season)) return { kind: 'unlinked-season' as const };
+
+    const existingEpisodes = sortParts(
+      (await tx
+        .select(catalogEntryColumns)
+        .from(catalog)
+        .where(
+          and(
+            eq(catalog.parentId, seasonId),
+            eq(catalog.format, 'episode'),
+            eq(catalog.blocked, false)
+          )
+        )) as EpisodeEntry[]
+    );
+    return { kind: 'ok' as const, externalSeriesId, season, existingEpisodes };
+  });
+
+  if (lookup.kind === 'missing-series') return jsonError('Series not found.', 404);
+  if (lookup.kind === 'unlinked-series') return jsonError('Series is not linked to TMDB.', 400);
+  if (lookup.kind === 'missing-season') return jsonError('Season not found.', 404);
+  if (lookup.kind === 'unlinked-season') return jsonError('Season is not linked to TMDB.', 400);
+
+  if (seasonEpisodesLoaded(lookup.season, lookup.existingEpisodes)) {
+    return Response.json({ season: lookup.season, episodes: lookup.existingEpisodes });
   }
 
-  const outcome = await loadAndImportTmdbSeason(seasonId, externalSeriesId, seasonNumber);
-  if (!outcome.ok) {
-    return Response.json({ message: outcome.message }, { status: outcome.status });
-  }
+  const outcome = await loadAndImportTmdbSeason(seasonId, lookup.externalSeriesId, seasonNumber);
+  if (!outcome.ok) return jsonError(outcome.message, outcome.status);
   return Response.json({ season: outcome.season, episodes: outcome.episodes });
 };

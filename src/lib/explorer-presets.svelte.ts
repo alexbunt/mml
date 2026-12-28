@@ -6,6 +6,7 @@ import {
   type ExplorerPresetState
 } from './explorer';
 import type { ExplorerRequester } from './explorer-store.svelte';
+import { isUnauthorizedError, sendIdempotentJson } from './idempotent-client';
 
 export type PresetAction<
   K extends ExplorerPresetKind = ExplorerPresetKind,
@@ -37,32 +38,31 @@ export class ExplorerPresets<K extends ExplorerPresetKind = ExplorerPresetKind> 
   private generation = 0;
   private readGeneration = 0;
   private failed: Operation<K> | null = null;
+  private activeRefresh: Promise<ExplorerPresetState<K> | undefined> | null = null;
 
   constructor(
     private requester: ExplorerRequester,
     readonly kind: K
   ) {}
 
+  private get schema() {
+    return this.kind === 'filter' ? filterPresetStateSchema : displayPresetStateSchema;
+  }
+
   private parseState(data: unknown): ExplorerPresetState<K> {
-    return (
-      this.kind === 'filter'
-        ? filterPresetStateSchema.parse(data)
-        : displayPresetStateSchema.parse(data)
-    ) as ExplorerPresetState<K>;
+    return this.schema.parse(data) as ExplorerPresetState<K>;
   }
 
   private safeParseState(data: unknown) {
-    return (
-      this.kind === 'filter'
-        ? filterPresetStateSchema.safeParse(data)
-        : displayPresetStateSchema.safeParse(data)
-    ) as { success: true; data: ExplorerPresetState<K> } | { success: false };
+    return this.schema.safeParse(data) as
+      { success: true; data: ExplorerPresetState<K> } | { success: false };
   }
 
   clear(): void {
     ++this.generation;
     ++this.readGeneration;
     this.failed = null;
+    this.activeRefresh = null;
     this.state = null;
     this.pending = false;
     this.loading = false;
@@ -70,26 +70,34 @@ export class ExplorerPresets<K extends ExplorerPresetKind = ExplorerPresetKind> 
     this.retryable = false;
   }
 
-  async refresh() {
+  refresh(): Promise<ExplorerPresetState<K> | undefined> {
+    if (this.activeRefresh) return this.activeRefresh;
     const generation = this.generation;
     const read = ++this.readGeneration;
     this.loading = true;
-    try {
-      const response = await this.requester(`explorers/presets?kind=${this.kind}`);
-      const data = await response.json().catch(() => null);
-      if (generation !== this.generation || read !== this.readGeneration) return;
-      if (!response.ok) throw new Error(data?.message || 'Could not load presets.');
-      const state = this.parseState(data);
-      if (!this.state || state.revision >= this.state.revision) this.state = state;
-      if (!this.failed && !this.pending) this.error = '';
-      return this.state;
-    } catch (error) {
-      if (generation === this.generation && read === this.readGeneration) {
-        this.error = error instanceof Error ? error.message : 'Could not load presets.';
+    const promise: Promise<ExplorerPresetState<K> | undefined> = (async () => {
+      try {
+        const response = await this.requester(`explorers/presets?kind=${this.kind}`);
+        const data = await response.json().catch(() => null);
+        if (generation !== this.generation || read !== this.readGeneration) return;
+        if (!response.ok) throw new Error(data?.message || 'Could not load presets.');
+        const state = this.parseState(data);
+        if (!this.state || state.revision >= this.state.revision) this.state = state;
+        if (!this.failed && !this.pending) this.error = '';
+        return this.state;
+      } catch (error) {
+        if (generation === this.generation && read === this.readGeneration) {
+          this.error = error instanceof Error ? error.message : 'Could not load presets.';
+        }
+      } finally {
+        if (generation === this.generation && read === this.readGeneration) {
+          this.activeRefresh = null;
+          this.loading = false;
+        }
       }
-    } finally {
-      if (generation === this.generation && read === this.readGeneration) this.loading = false;
-    }
+    })();
+    this.activeRefresh = promise;
+    return promise;
   }
 
   mutate(action: PresetAction<K>, expectedRevision?: number): Promise<boolean> {
@@ -110,41 +118,43 @@ export class ExplorerPresets<K extends ExplorerPresetKind = ExplorerPresetKind> 
   private async send(operation: Operation<K>): Promise<boolean> {
     const generation = this.generation;
     ++this.readGeneration;
+    this.activeRefresh = null;
     this.loading = false;
     this.pending = true;
     this.error = '';
     try {
-      const response = await this.requester('explorers/presets', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': operation.key },
-        body: JSON.stringify(operation.body)
-      });
-      const data = await response.json().catch(() => null);
+      const outcome = await sendIdempotentJson(
+        this.requester,
+        'explorers/presets',
+        'PUT',
+        operation.key,
+        operation.body
+      );
       if (generation !== this.generation) return false;
-      if (response.status === 409) {
-        const parsed = this.safeParseState(data);
+      if (outcome.kind === 'conflict') {
+        const parsed = this.safeParseState(outcome.data);
         if (parsed.success && (!this.state || parsed.data.revision >= this.state.revision))
           this.state = parsed.data;
         this.failed = null;
         this.retryable = false;
         this.error = parsed.success
           ? 'Presets changed elsewhere. Review the latest presets and try again.'
-          : data?.message || 'Presets changed elsewhere.';
+          : outcome.message || 'Presets changed elsewhere.';
         return false;
       }
-      if (!response.ok) {
-        this.failed = response.status >= 500 ? operation : null;
+      if (outcome.kind !== 'ok') {
+        this.failed = outcome.kind === 'retryable' ? operation : null;
         this.retryable = !!this.failed;
-        this.error = data?.message || 'Could not save preset.';
+        this.error = outcome.message || 'Could not save preset.';
         return false;
       }
-      const state = this.parseState(data);
+      const state = this.parseState(outcome.data);
       if (!this.state || state.revision >= this.state.revision) this.state = state;
       this.failed = null;
       this.retryable = false;
       return true;
     } catch (error) {
-      if (generation !== this.generation) return false;
+      if (generation !== this.generation || isUnauthorizedError(error)) return false;
       this.failed = operation;
       this.retryable = true;
       this.error = error instanceof Error ? error.message : 'Could not save preset.';

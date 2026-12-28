@@ -1,6 +1,5 @@
 import { z } from 'zod';
-import { catalogEntrySchema, fromMovieEntry, isPart, type CatalogEntry } from './catalog';
-import { movieInputSchema, type Candidate, type Movie, type Status as LegacyStatus } from './movie';
+import { catalogEntrySchema, isPart, type CatalogEntry } from './catalog';
 
 const day = z.iso.date().nullable();
 
@@ -62,7 +61,7 @@ export type MovieProgress = z.infer<typeof movieProgressSchema>;
 export type Progress = z.infer<typeof progressSchema>;
 export type Tracking = z.infer<typeof trackingSchema>;
 
-function progressBound(entry: CatalogEntry): number | null {
+export function progressBound(entry: CatalogEntry): number | null {
   switch (entry.format) {
     case 'series':
     case 'season':
@@ -77,7 +76,7 @@ function progressBound(entry: CatalogEntry): number | null {
   }
 }
 
-function progressValue(progress: Progress): number {
+export function progressValue(progress: Progress): number {
   if ('minutes' in progress) return progress.minutes;
   if ('pages' in progress) return progress.pages;
   return progress.percentage;
@@ -128,6 +127,7 @@ export const libraryEntrySchema = z
   });
 
 export type LibraryEntry = z.infer<typeof libraryEntrySchema>;
+
 function libraryRoot(
   entry: CatalogEntry,
   catalog: ReadonlyMap<string, CatalogEntry>,
@@ -168,15 +168,6 @@ export function groupLibrary(
   return [...groups.values()];
 }
 
-export const statuses = {
-  backlog: 'Backlog',
-  queued: 'Queued',
-  watching: 'Watching',
-  'on-hold': 'On hold',
-  dropped: 'Dropped',
-  completed: 'Watched'
-};
-
 export const movieStatusLabels: Record<TrackingStatus, string> = {
   backlog: 'Backlog',
   queued: 'Queued',
@@ -203,7 +194,12 @@ export const priorities: Record<Priority, string> = {
   low: 'Low'
 };
 
-function progressAt(format: CatalogEntry['format'], value: number): Progress {
+export function formatRatingStars(rating: number | null | undefined): string {
+  if (rating == null) return '';
+  return `${rating / 2}`;
+}
+
+export function progressAt(format: CatalogEntry['format'], value: number): Progress {
   switch (format) {
     case 'movie':
       return { format, minutes: value };
@@ -227,8 +223,25 @@ export function progressEquals(a: Progress, b: Progress): boolean {
   return a.format === b.format && progressValue(a) === progressValue(b);
 }
 
-export function mapLegacyStatus(status: LegacyStatus): TrackingStatus {
-  return status === 'watching' ? 'in-progress' : status;
+export function normalizeTrackingDraft(
+  entry: CatalogEntry,
+  tracking: Tracking,
+  baseline: Tracking
+) {
+  if (tracking.status === 'completed') {
+    const bound = progressBound(entry);
+    if (bound !== null && entry.format !== 'series' && entry.format !== 'season') {
+      tracking.progress = progressAt(entry.format, bound);
+    }
+  }
+  if (tracking.status === 'queued' && baseline.status !== 'queued') {
+    tracking.queueOrder = Date.now();
+  }
+  tracking.deleted = isPart(entry)
+    ? tracking.status === 'queued'
+      ? false
+      : baseline.deleted
+    : false;
 }
 
 export function newTracking(
@@ -266,73 +279,17 @@ export function trackEntry(
   };
 }
 
-export function fromMovieTracking(movie: Movie): Tracking {
-  const parsed = movieInputSchema.parse(movie);
-  return trackingSchema.parse({
-    entryId: parsed.id,
-    version: parsed.version,
-    deleted: parsed.deleted,
-    status: mapLegacyStatus(parsed.status),
-    priority: parsed.priority,
-    rating: parsed.rating,
-    favourite: parsed.favourite,
-    notes: parsed.notes,
-    review: '',
-    tags: [...parsed.tags],
-    progress: { format: 'movie', minutes: parsed.progress },
-    queueOrder: parsed.queueOrder,
-    history: parsed.history.map((item) => ({ ...item })),
-    updatedAt: parsed.updatedAt
-  });
-}
-
-export function fromMovie(movie: Movie): LibraryEntry {
-  const parsed = movieInputSchema.parse(movie);
-  const entry = fromMovieEntry({
-    id: parsed.id,
-    title: parsed.title,
-    year: parsed.year,
-    tmdbId: parsed.tmdbId,
-    poster: parsed.poster,
-    overview: parsed.overview,
-    runtime: parsed.runtime
-  });
-  return libraryEntrySchema.parse({
-    entry,
-    tracking: fromMovieTracking(parsed)
-  });
-}
-
-export function newMovie(data: Candidate, order: number): Movie {
-  return {
-    ...data,
-    id: crypto.randomUUID(),
-    version: 0,
-    status: 'backlog',
-    deleted: false,
-    priority: 'normal',
-    progress: 0,
-    favourite: false,
-    rating: null,
-    notes: '',
-    tags: [],
-    queueOrder: order,
-    history: [],
-    updatedAt: new Date().toISOString()
-  };
-}
-
-type StatusTransitionTarget = {
+export type StatusTransitionTarget = {
   status: TrackingStatus;
   history: HistoryEntry[];
 };
 
-type TrackableEntry = {
+export type TrackableEntry = {
   entry: CatalogEntry;
   tracking: Pick<Tracking, 'status' | 'history' | 'progress'>;
 };
 
-function applyStatusTransition(
+export function applyStatusTransition(
   target: StatusTransitionTarget,
   status: TrackingStatus,
   today: string,
@@ -352,44 +309,20 @@ function applyStatusTransition(
   target.status = status;
 }
 
-export function changeStatus(movie: Movie, status: LegacyStatus, today: string): void;
-export function changeStatus(item: TrackableEntry, status: TrackingStatus, today: string): void;
-export function changeStatus(
-  target: Movie | TrackableEntry,
-  status: LegacyStatus | TrackingStatus,
-  today: string
-) {
-  if ('tracking' in target) {
-    const { entry, tracking } = target;
-    if (entry.format === 'episode' && tracking.status === 'completed' && status === 'backlog') {
-      tracking.progress = initialProgress(entry.format);
-    }
-    applyStatusTransition(tracking, status as TrackingStatus, today, {
-      reset() {
-        tracking.progress = initialProgress(entry.format);
-      },
-      complete() {
-        const bound = progressBound(entry);
-        if (bound !== null) tracking.progress = progressAt(entry.format, bound);
-      }
-    });
-    return;
+export function changeStatus(item: TrackableEntry, status: TrackingStatus, today: string): void {
+  const { entry, tracking } = item;
+  if (entry.format === 'episode' && tracking.status === 'completed' && status === 'backlog') {
+    tracking.progress = initialProgress(entry.format);
   }
-
-  if (target.status === status) return;
-  const state: StatusTransitionTarget = {
-    status: mapLegacyStatus(target.status),
-    history: target.history
-  };
-  applyStatusTransition(state, mapLegacyStatus(status as LegacyStatus), today, {
+  applyStatusTransition(tracking, status, today, {
     reset() {
-      target.progress = 0;
+      tracking.progress = initialProgress(entry.format);
     },
     complete() {
-      if (target.runtime) target.progress = target.runtime;
+      const bound = progressBound(entry);
+      if (bound !== null) tracking.progress = progressAt(entry.format, bound);
     }
   });
-  target.status = status as LegacyStatus;
 }
 
 export function markEpisodeWatched(item: TrackableEntry, currentDay = today()): void {
@@ -415,7 +348,7 @@ export function today() {
   return new Date(+date - date.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 }
 
-type OrderedQueueItem = { id: string; queueOrder: number };
+export type OrderedQueueItem = { id: string; queueOrder: number };
 export type QueueEntry = {
   entry: { id: string };
   tracking: { deleted: boolean; status: TrackingStatus; queueOrder: number };

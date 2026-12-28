@@ -9,12 +9,14 @@ import {
   type ExplorerDisplayConfig,
   type ExplorerInstance,
   type ExplorerMutation,
+  type ExplorerPresetKind,
   type ExplorerQueryConfig,
   type ExplorerWorking
 } from './explorer';
 import { ExplorerPresets, selectedPreset } from './explorer-presets.svelte';
+import { isUnauthorizedError, sendIdempotentJson, type Requester } from './idempotent-client';
 
-export type ExplorerRequester = (path: string, init?: RequestInit) => Promise<Response>;
+export type ExplorerRequester = Requester;
 export type ExplorerPendingAction = 'working' | null;
 
 type FailedOp = {
@@ -71,6 +73,7 @@ export class ExplorerController {
   private failedOp: FailedOp | null = null;
   private writeGeneration = 0;
   private editSequence = 0;
+
   constructor(
     initial: ExplorerInstance,
     requester: ExplorerRequester,
@@ -167,66 +170,63 @@ export class ExplorerController {
     );
   }
 
-  async resetFilters(): Promise<boolean> {
-    if (this.resetting) return false;
-    const query = this.working.query;
-    const appliedId = this.working.appliedPresetId;
-    this.resetting = true;
-    this.resetError = '';
-    try {
-      const state = await this.filterPresets.refresh();
-      if (
-        !this.active ||
-        !explorerConfigsEqual(query, this.working.query) ||
-        appliedId !== this.working.appliedPresetId
-      )
-        return false;
-      if (!state) {
-        this.resetError = 'Could not load presets. Your filters are unchanged. Try Reset again.';
-        return false;
-      }
-      const preset = selectedPreset(state, appliedId);
-      if (preset) this.applyFilterPreset(preset);
-      else
-        this.updateWorking(
-          { query: defaultExplorerQueryConfig(null), appliedPresetId: undefined },
-          { immediate: true }
-        );
-      return true;
-    } finally {
-      this.resetting = false;
-    }
+  resetFilters(): Promise<boolean> {
+    return this.resetPresetSlice('filter');
   }
 
-  async resetDisplay(): Promise<boolean> {
-    if (this.resettingDisplay) return false;
-    const display = this.working.display;
-    const appliedId = this.working.appliedDisplayPresetId;
-    this.resettingDisplay = true;
-    this.resetDisplayError = '';
+  resetDisplay(): Promise<boolean> {
+    return this.resetPresetSlice('display');
+  }
+
+  private async resetPresetSlice(kind: ExplorerPresetKind): Promise<boolean> {
+    const isFilter = kind === 'filter';
+    if (isFilter ? this.resetting : this.resettingDisplay) return false;
+    const before = isFilter ? this.working.query : this.working.display;
+    const appliedId = isFilter ? this.working.appliedPresetId : this.working.appliedDisplayPresetId;
+    if (isFilter) {
+      this.resetting = true;
+      this.resetError = '';
+    } else {
+      this.resettingDisplay = true;
+      this.resetDisplayError = '';
+    }
     try {
-      const state = await this.displayPresets.refresh();
-      if (
-        !this.active ||
-        !explorerConfigsEqual(display, this.working.display) ||
-        appliedId !== this.working.appliedDisplayPresetId
-      )
+      const state = await (isFilter ? this.filterPresets : this.displayPresets).refresh();
+      const current = isFilter ? this.working.query : this.working.display;
+      const currentAppliedId = isFilter
+        ? this.working.appliedPresetId
+        : this.working.appliedDisplayPresetId;
+      if (!this.active || !explorerConfigsEqual(before, current) || appliedId !== currentAppliedId)
         return false;
       if (!state) {
-        this.resetDisplayError =
-          'Could not load presets. Your display settings are unchanged. Try Reset again.';
+        if (isFilter)
+          this.resetError = 'Could not load presets. Your filters are unchanged. Try Reset again.';
+        else
+          this.resetDisplayError =
+            'Could not load presets. Your display settings are unchanged. Try Reset again.';
         return false;
       }
       const preset = selectedPreset(state, appliedId);
-      if (preset) this.applyDisplayPreset(preset);
-      else
-        this.updateWorking(
-          { display: defaultExplorerDisplayConfig('cards'), appliedDisplayPresetId: undefined },
-          { immediate: true }
-        );
+      if (isFilter) {
+        if (preset) this.applyFilterPreset(preset as { id: string; config: ExplorerQueryConfig });
+        else
+          this.updateWorking(
+            { query: defaultExplorerQueryConfig(null), appliedPresetId: undefined },
+            { immediate: true }
+          );
+      } else {
+        if (preset)
+          this.applyDisplayPreset(preset as { id: string; config: ExplorerDisplayConfig });
+        else
+          this.updateWorking(
+            { display: defaultExplorerDisplayConfig('cards'), appliedDisplayPresetId: undefined },
+            { immediate: true }
+          );
+      }
       return true;
     } finally {
-      this.resettingDisplay = false;
+      if (isFilter) this.resetting = false;
+      else this.resettingDisplay = false;
     }
   }
 
@@ -297,22 +297,18 @@ export class ExplorerController {
     const sentWorking = cloneExplorerConfig(op.working);
     const generation = this.writeGeneration;
     const seqAtSend = this.editSequence;
+    let shouldFlush = false;
 
     this.pendingAction = op.kind;
     this.error = '';
     this.statusMessage = '';
 
     try {
-      const res = await this.requester('explorers', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
-        body: JSON.stringify(body)
-      });
-      const data = await res.json().catch(() => null);
+      const outcome = await sendIdempotentJson(this.requester, 'explorers', 'PUT', key, body);
       if (!this.active || generation !== this.writeGeneration) return;
 
-      if (res.status === 409) {
-        const parsed = explorerInstanceSchema.safeParse(data);
+      if (outcome.kind === 'conflict') {
+        const parsed = explorerInstanceSchema.safeParse(outcome.data);
         if (parsed.success) {
           if (parsed.data.version >= this.version) this.applyServerSnapshot(parsed.data);
           this.conflict = true;
@@ -323,30 +319,23 @@ export class ExplorerController {
         }
         this.failedOp = null;
         this.retryable = false;
-        this.error =
-          data && typeof data === 'object' && 'message' in data && typeof data.message === 'string'
-            ? data.message
-            : 'This view changed elsewhere.';
+        this.error = outcome.message ?? 'This view changed elsewhere.';
         return;
       }
 
-      if (!res.ok) {
-        const message =
-          data && typeof data === 'object' && 'message' in data && typeof data.message === 'string'
-            ? data.message
-            : 'Could not save view.';
-        if (res.status >= 400 && res.status < 500) {
+      if (outcome.kind !== 'ok') {
+        if (outcome.kind === 'client_error') {
           this.failedOp = null;
           this.retryable = false;
         } else {
           this.failedOp = { key, version, working: sentWorking };
           this.retryable = true;
         }
-        this.error = message;
+        this.error = outcome.message ?? 'Could not save view.';
         return;
       }
 
-      const confirmed = explorerInstanceSchema.parse(data);
+      const confirmed = explorerInstanceSchema.parse(outcome.data);
       if (confirmed.version < this.version) return;
 
       this.applyServerSnapshot(confirmed);
@@ -354,17 +343,14 @@ export class ExplorerController {
       this.retryable = false;
       this.conflict = false;
       this.error = '';
+      shouldFlush = true;
 
       if (this.editSequence === seqAtSend && explorerConfigsEqual(this.working, sentWorking)) {
         this.working = cloneExplorerConfig(confirmed.working);
       }
     } catch (cause) {
       if (!this.active || generation !== this.writeGeneration) return;
-      const status =
-        cause && typeof cause === 'object' && 'status' in cause && typeof cause.status === 'number'
-          ? cause.status
-          : 0;
-      if (status === 401) return;
+      if (isUnauthorizedError(cause)) return;
       this.failedOp = { key, version, working: sentWorking };
       this.retryable = true;
       this.error = cause instanceof Error && cause.message ? cause.message : 'Could not save view.';
@@ -372,6 +358,7 @@ export class ExplorerController {
       if (this.active && generation === this.writeGeneration) {
         this.pendingAction = null;
         if (
+          shouldFlush &&
           !this.failedOp &&
           !this.conflict &&
           !this.error &&

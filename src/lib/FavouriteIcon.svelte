@@ -1,12 +1,15 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { Heart } from '@lucide/svelte';
 
   let { active, size = 15 }: { active: boolean; size?: number } = $props();
-  let previous: boolean | undefined;
+  let previous = untrack(() => active);
   let animation = $state<'on' | 'off' | null>(null);
-  $effect(() => {
-    if (previous !== undefined && active !== previous) animation = active ? 'on' : 'off';
-    previous = active;
+  $effect.pre(() => {
+    if (active !== previous) {
+      animation = active ? 'on' : 'off';
+      previous = active;
+    }
   });
 </script>
 
@@ -14,13 +17,16 @@
   class={['heart', { active, on: animation === 'on', off: animation === 'off' }]}
   aria-hidden="true"
   style:--size={`${size}px`}
+  onanimationend={() => (animation = null)}
 >
   <span class="whole">
     <span class="filled"><Heart {size} class="size-full" fill="currentColor" /></span>
     <Heart {size} class="size-full" />
   </span>
-  <span class="fragment left"><Heart {size} class="size-full" fill="currentColor" /></span>
-  <span class="fragment right"><Heart {size} class="size-full" fill="currentColor" /></span>
+  {#if animation === 'off'}
+    <span class="fragment left"><Heart {size} class="size-full" fill="currentColor" /></span>
+    <span class="fragment right"><Heart {size} class="size-full" fill="currentColor" /></span>
+  {/if}
 </span>
 
 <style>
@@ -29,7 +35,7 @@
     display: inline-flex;
     width: var(--size);
     height: var(--size);
-    color: #585b70;
+    color: var(--surface-2, #585b70);
   }
   .heart.active {
     color: var(--destructive);

@@ -49,6 +49,9 @@ export const catalog = pgTable(
     uniqueIndex('catalog_part_address_idx')
       .on(table.parentId, table.format, sql`(metadata -> 'number')`)
       .where(sql`${table.parentId} is not null`),
+    index('catalog_volume_id_idx')
+      .on(table.volumeId)
+      .where(sql`${table.volumeId} is not null`),
     check(
       'catalog_part_address_check',
       sql`case
@@ -83,7 +86,10 @@ export const hiddenCatalogEntries = pgTable(
       .notNull()
       .references(() => catalog.id, { onDelete: 'cascade' })
   },
-  (table) => [primaryKey({ columns: [table.userId, table.entryId] })]
+  (table) => [
+    primaryKey({ columns: [table.userId, table.entryId] }),
+    index('hidden_catalog_entries_entry_id_idx').on(table.entryId)
+  ]
 );
 
 export const editions = pgTable(
@@ -111,7 +117,10 @@ export const ownership = pgTable(
       .notNull()
       .references(() => editions.id)
   },
-  (table) => [primaryKey({ columns: [table.userId, table.editionId] })]
+  (table) => [
+    primaryKey({ columns: [table.userId, table.editionId] }),
+    index('ownership_edition_id_idx').on(table.editionId)
+  ]
 );
 
 export const ownershipMutations = pgTable(
@@ -120,7 +129,8 @@ export const ownershipMutations = pgTable(
     userId: text('user_id')
       .notNull()
       .references(() => user.id, { onDelete: 'cascade' }),
-    id: uuid().notNull()
+    id: uuid().notNull(),
+    payload: text()
   },
   (table) => [primaryKey({ columns: [table.userId, table.id] })]
 );
@@ -151,7 +161,6 @@ export const tracking = pgTable(
       .notNull()
       .references(() => catalog.id),
     version: integer().notNull(),
-    lastMutationId: uuid('last_mutation_id'),
     deleted: boolean().notNull(),
     status: text().$type<TrackingStatus>().notNull(),
     priority: text().$type<Priority>().notNull(),
@@ -164,7 +173,10 @@ export const tracking = pgTable(
     history: jsonb().$type<Tracking['history']>().notNull(),
     updatedAt: text('updated_at').notNull()
   },
-  (table) => [primaryKey({ columns: [table.userId, table.entryId] })]
+  (table) => [
+    primaryKey({ columns: [table.userId, table.entryId] }),
+    index('tracking_entry_id_idx').on(table.entryId)
+  ]
 );
 
 export const privateNotes = pgTable(
@@ -179,7 +191,10 @@ export const privateNotes = pgTable(
     notes: text().notNull(),
     version: integer().notNull()
   },
-  (table) => [primaryKey({ columns: [table.userId, table.entryId] })]
+  (table) => [
+    primaryKey({ columns: [table.userId, table.entryId] }),
+    index('private_notes_entry_id_idx').on(table.entryId)
+  ]
 );
 
 export const mediaExplorers = pgTable(
@@ -334,9 +349,14 @@ export const catalogMutations = pgTable(
     entryId: uuid('entry_id')
       .notNull()
       .references(() => catalog.id),
-    collect: boolean().notNull()
+    collect: boolean().notNull(),
+    kind: text(),
+    payload: text()
   },
-  (table) => [primaryKey({ columns: [table.userId, table.id] })]
+  (table) => [
+    primaryKey({ columns: [table.userId, table.id] }),
+    index('catalog_mutations_entry_id_idx').on(table.entryId)
+  ]
 );
 
 export const fetchProviders = pgTable('fetch_providers', {

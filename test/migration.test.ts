@@ -18,6 +18,7 @@ import {
   trackingColumns
 } from '../src/lib/server/catalog';
 import * as authSchema from '../src/lib/server/auth-schema';
+import * as customFieldsSchema from '../src/lib/server/custom-fields-schema';
 import * as mediaSchema from '../src/lib/server/movie-schema';
 import {
   catalog,
@@ -218,7 +219,9 @@ test.skipIf(!integration)(
         await execMigrationFile(sql, 'drizzle/0012_remove_explorer_collapse.sql');
         await execMigrationFile(sql, 'drizzle/0013_explorer_presets.sql');
         await execMigrationFile(sql, 'drizzle/0014_separate_tracking_and_consumption.sql');
+        await execMigrationFile(sql, 'drizzle/0017_custom_fields.sql');
         await execMigrationFile(sql, 'drizzle/0018_quick_spectrum.sql');
+        await execMigrationFile(sql, 'drizzle/0019_server_hygiene_and_indexes.sql');
         const legacyReceipts = await sql`
           SELECT "payload" FROM "tracking_mutations" WHERE "user_id" = ${aliceId} AND "id" = ${keyA}
         `;
@@ -229,7 +232,9 @@ test.skipIf(!integration)(
         expect([...blockedRows]).toEqual([{ blocked: false }, { blocked: false }]);
 
         // Verify converted data through Drizzle against the new schema.
-        const db = drizzle(sql, { schema: { ...authSchema, ...mediaSchema } });
+        const db = drizzle(sql, {
+          schema: { ...authSchema, ...mediaSchema, ...customFieldsSchema }
+        });
         expect((await db.select().from(mediaExplorers)) as unknown).toEqual([
           {
             id: explorerId,
@@ -321,32 +326,29 @@ test.skipIf(!integration)(
           version: 2
         });
 
-        // Preserved last_mutation_id for lost-ACK replay!
-        const allMutationIds = await sql`
-          SELECT "user_id", "entry_id", "version", "last_mutation_id", "deleted"
+        // Preserved tracking versions and soft-delete flags after 0019 drops unused last_mutation_id.
+        const allTrackingRows = await sql`
+          SELECT "user_id", "entry_id", "version", "deleted"
           FROM "tracking"
           ORDER BY "user_id", "entry_id"
         `;
-        expect([...allMutationIds]).toEqual([
+        expect([...allTrackingRows]).toEqual([
           {
             user_id: aliceId,
             entry_id: tmdbEntryId,
             version: 3,
-            last_mutation_id: keyA,
             deleted: false
           },
           {
             user_id: aliceId,
             entry_id: manualEntryId,
             version: 1,
-            last_mutation_id: null,
             deleted: false
           },
           {
             user_id: bobId,
             entry_id: tmdbEntryId,
             version: 2,
-            last_mutation_id: null,
             deleted: true
           }
         ]);
@@ -358,13 +360,17 @@ test.skipIf(!integration)(
           userId: aliceId,
           id: receiptAlice,
           entryId: tmdbEntryId,
-          collect: true
+          collect: true,
+          kind: null,
+          payload: null
         });
         expect(receipts).toContainEqual({
           userId: bobId,
           id: receiptBob,
           entryId: manualEntryId,
-          collect: false
+          collect: false,
+          kind: null,
+          payload: null
         });
 
         // Reference uniqueness enforced on (provider, media_type, external_id):
@@ -490,7 +496,9 @@ test.skipIf(!integration)(
 
         await db.delete(authSchema.user).where(eq(authSchema.user.id, bobId));
         expect(await db.select().from(ownership)).toEqual([{ userId: aliceId, editionId }]);
-        expect(await db.select().from(ownershipMutations)).toEqual([{ userId: aliceId, id: keyA }]);
+        expect(await db.select().from(ownershipMutations)).toEqual([
+          { userId: aliceId, id: keyA, payload: null }
+        ]);
         expect(await db.select().from(privateNotes)).toEqual([
           { userId: aliceId, entryId: tmdbEntryId, notes: 'edit A', version: 1 }
         ]);

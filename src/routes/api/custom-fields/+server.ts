@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import type { RequestHandler } from '@sveltejs/kit';
 import { and, asc, eq } from 'drizzle-orm';
 import { z } from 'zod';
@@ -8,14 +7,16 @@ import {
   customFieldDefinitionUpdateSchema,
   customFieldValueSchema
 } from '#lib/custom-fields.ts';
+import { hashPayload, jsonError, parseJsonBody, uuidSchema } from '#lib/server/api.ts';
 import { db } from '#lib/server/db.ts';
 import {
   accessibleEntry,
+  countAffectedEntries,
   definitionsWithCounts,
   lockCustomFieldsOwner,
   readCustomFields,
   readDefinitions,
-  readValues,
+  readValue,
   removeChoiceValues,
   saveDefinition
 } from '#lib/server/custom-fields.ts';
@@ -27,68 +28,95 @@ import {
   customFieldValues
 } from '#lib/server/custom-fields-schema.ts';
 
-const uuid = z.uuid().toLowerCase();
 const version = z.int32().nonnegative();
 const mutationSchema = z.discriminatedUnion('kind', [
   z.strictObject({
-    operationId: uuid,
+    operationId: uuidSchema,
     kind: z.literal('create-definition'),
     definition: customFieldDefinitionSchema
   }),
   z.strictObject({
-    operationId: uuid,
+    operationId: uuidSchema,
     kind: z.literal('update-definition'),
     definition: customFieldDefinitionSchema,
     expectedVersion: version
   }),
   z.strictObject({
-    operationId: uuid,
+    operationId: uuidSchema,
     kind: z.literal('delete-definition'),
-    fieldId: uuid,
+    fieldId: uuidSchema,
     expectedVersion: version,
     expectedAffectedEntries: version
   }),
   z.strictObject({
-    operationId: uuid,
+    operationId: uuidSchema,
     kind: z.literal('reorder-definitions'),
-    fields: z.array(z.strictObject({ id: uuid, version }))
+    fields: z.array(z.strictObject({ id: uuidSchema, version }))
   }),
   z.strictObject({
-    operationId: uuid,
+    operationId: uuidSchema,
     kind: z.literal('set-value'),
-    entryId: uuid,
-    fieldId: uuid,
+    entryId: uuidSchema,
+    fieldId: uuidSchema,
     definitionVersion: version,
     expectedVersion: version.nullable(),
     value: z.unknown()
   })
 ]);
-const error = (message: string, status: number) => Response.json({ message }, { status });
+
+function responseReferencesRemovedOptions(
+  response: unknown,
+  removedIds: ReadonlySet<string>
+): boolean {
+  if (!response || typeof response !== 'object') return false;
+  const record = response as Record<string, unknown>;
+  const valueWrapper = record.value;
+  if (valueWrapper && typeof valueWrapper === 'object') {
+    const raw = (valueWrapper as { value?: unknown }).value;
+    if (typeof raw === 'string' && removedIds.has(raw)) return true;
+    if (Array.isArray(raw) && raw.some((id) => typeof id === 'string' && removedIds.has(id)))
+      return true;
+  }
+  const definition =
+    record.definition && typeof record.definition === 'object'
+      ? (record.definition as { options?: unknown })
+      : (record as { options?: unknown });
+  if (Array.isArray(definition.options)) {
+    return definition.options.some(
+      (option) =>
+        option &&
+        typeof option === 'object' &&
+        typeof (option as { id?: unknown }).id === 'string' &&
+        removedIds.has((option as { id: string }).id)
+    );
+  }
+  return false;
+}
 
 export const GET: RequestHandler = async ({ url, locals }) => {
   const raw = url.searchParams.get('entryId');
-  const parsed = raw === null ? null : uuid.safeParse(raw);
-  if (parsed && !parsed.success) return error('Invalid entry ID.', 400);
+  const parsed = raw === null ? null : uuidSchema.safeParse(raw);
+  if (parsed && !parsed.success) return jsonError('Invalid entry ID.', 400);
   const entryId = parsed?.success ? parsed.data : undefined;
   return db.transaction(async (tx) => {
     await lockCustomFieldsOwner(tx, locals.user!.id);
     const result = await readCustomFields(tx, locals.user!.id, entryId);
-    if (entryId && !(await accessibleEntry(tx, entryId))) return error('Entry not found.', 404);
+    if (!result) return jsonError('Entry not found.', 404);
     return Response.json(result);
   });
 };
 
 export const POST: RequestHandler = async ({ request, locals }) => {
-  const parsed = mutationSchema.safeParse(await request.json().catch(() => null));
-  if (!parsed.success) return error(parsed.error.issues[0].message, 400);
+  const parsed = await parseJsonBody(request, mutationSchema);
+  if (!parsed.ok) return parsed.response;
   const mutation = parsed.data;
   const userId = locals.user!.id;
-  const payload = createHash('sha256').update(JSON.stringify(mutation)).digest('hex');
+  const payload = hashPayload(mutation);
   return db.transaction(async (tx) => {
     await lockCustomFieldsOwner(tx, userId);
     const entry =
       mutation.kind === 'set-value' ? await accessibleEntry(tx, mutation.entryId) : null;
-    if (mutation.kind === 'set-value' && !entry) return error('Entry not found.', 404);
+    if (mutation.kind === 'set-value' && !entry) return jsonError('Entry not found.', 404);
     const [receipt] = await tx
       .select()
       .from(customFieldMutations)
@@ -100,7 +128,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       );
     if (receipt) {
       if (receipt.payload !== payload)
-        return error('Mutation ID already used for a different operation.', 409);
+        return jsonError('Mutation ID already used for a different operation.', 409);
       const parts = await tx
         .select()
         .from(customFieldMutationParts)
@@ -112,13 +140,13 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         )
         .orderBy(asc(customFieldMutationParts.position));
       if (parts.length !== receipt.partCount)
-        return error('Original result is no longer available.', 409);
+        return jsonError('Original result is no longer available.', 409);
       if (mutation.kind === 'set-value') {
         const definition = (await readDefinitions(tx, userId)).find(
           (field) => field.id === mutation.fieldId
         );
         if (!definition || !entry || !customFieldApplies(definition, entry.format))
-          return error('Field does not apply to this entry.', 409);
+          return jsonError('Field does not apply to this entry.', 409);
       }
       if (receipt.kind === 'delete-definition')
         return Response.json({ affectedEntries: receipt.affectedEntries });
@@ -131,13 +159,13 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     let affectedCount: number | null = null;
     let result: unknown;
     if (mutation.kind === 'create-definition') {
-      if (mutation.definition.version !== 0) return error('Initial version must be zero.', 400);
+      if (mutation.definition.version !== 0) return jsonError('Initial version must be zero.', 400);
       const [reserved] = await tx
         .insert(customFieldIds)
         .values({ userId, id: mutation.definition.id })
         .onConflictDoNothing()
         .returning();
-      if (!reserved) return error('Field ID already used.', 409);
+      if (!reserved) return jsonError('Field ID already used.', 409);
       await saveDefinition(tx, userId, mutation.definition, definitions.length, true);
       result = { definition: mutation.definition, affectedEntries: 0 };
       parts.push({ fieldId: mutation.definition.id, response: result });
@@ -152,7 +180,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
             )
         )
       )
-        return error('Definitions changed.', 409);
+        return jsonError('Definitions changed.', 409);
       for (const [position, field] of mutation.fields.entries()) {
         if (definitions[position].id === field.id) continue;
         await tx
@@ -169,18 +197,16 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       );
     } else if (mutation.kind === 'set-value') {
       const definition = definitions.find((field) => field.id === mutation.fieldId);
-      if (!definition) return error('Field not found.', 404);
+      if (!definition) return jsonError('Field not found.', 404);
       if (definition.version !== mutation.definitionVersion)
-        return error('Definition changed.', 409);
+        return jsonError('Definition changed.', 409);
       if (!entry || !customFieldApplies(definition, entry.format))
-        return error('Field does not apply to this entry.', 400);
+        return jsonError('Field does not apply to this entry.', 400);
       const value = customFieldValueSchema(definition).safeParse(mutation.value);
-      if (!value.success) return error(value.error.issues[0].message, 400);
-      const current = (await readValues(tx, userId)).find(
-        (row) => row.entryId === mutation.entryId && row.fieldId === mutation.fieldId
-      );
+      if (!value.success) return jsonError(value.error.issues[0].message, 400);
+      const current = await readValue(tx, userId, mutation.entryId, mutation.fieldId);
       if ((current?.version ?? null) !== mutation.expectedVersion)
-        return error('Value changed.', 409);
+        return jsonError('Value changed.', 409);
       const saved = {
         entryId: mutation.entryId,
         fieldId: mutation.fieldId,
@@ -199,14 +225,13 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     } else {
       const id = mutation.kind === 'update-definition' ? mutation.definition.id : mutation.fieldId;
       const previous = definitions.find((field) => field.id === id);
-      if (!previous) return error('Field not found.', 404);
-      if (previous.version !== mutation.expectedVersion) return error('Definition changed.', 409);
-      const affectedEntries = (await readCustomFields(tx, userId)).definitions.find(
-        (field) => field.id === id
-      )!.affectedEntries;
+      if (!previous) return jsonError('Field not found.', 404);
+      if (previous.version !== mutation.expectedVersion)
+        return jsonError('Definition changed.', 409);
+      const affectedEntries = (await countAffectedEntries(tx, userId, id)).get(id) ?? 0;
       if (mutation.kind === 'delete-definition') {
         if (mutation.expectedAffectedEntries !== affectedEntries)
-          return error('Affected entry count changed.', 409);
+          return jsonError('Affected entry count changed.', 409);
         await tx
           .delete(customFieldDefinitions)
           .where(and(eq(customFieldDefinitions.userId, userId), eq(customFieldDefinitions.id, id)));
@@ -226,43 +251,42 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         affectedCount = affectedEntries;
       } else {
         if (mutation.definition.version !== mutation.expectedVersion)
-          return error('Definition version does not match.', 400);
+          return jsonError('Definition version does not match.', 400);
         const validated = customFieldDefinitionUpdateSchema(previous).safeParse(
           mutation.definition
         );
-        if (!validated.success) return error(validated.error.issues[0].message, 400);
+        if (!validated.success) return jsonError(validated.error.issues[0].message, 400);
         const definition = { ...validated.data, version: previous.version + 1 };
         if (
           (previous.type === 'single-choice' || previous.type === 'multiple-choice') &&
-          (definition.type === 'single-choice' || definition.type === 'multiple-choice') &&
-          previous.options.some(
-            (option) => !definition.options.some((next) => next.id === option.id)
-          )
+          (definition.type === 'single-choice' || definition.type === 'multiple-choice')
         ) {
-          const removed = previous.options.filter(
-            (option) => !definition.options.some((next) => next.id === option.id)
+          const nextIds = new Set(definition.options.map((option) => option.id));
+          const removedIds = new Set(
+            previous.options.filter((option) => !nextIds.has(option.id)).map((option) => option.id)
           );
-          const receipts = await tx
-            .select()
-            .from(customFieldMutationParts)
-            .where(
-              and(
-                eq(customFieldMutationParts.userId, userId),
-                eq(customFieldMutationParts.fieldId, id)
-              )
-            );
-          for (const receipt of receipts) {
-            const response = JSON.stringify(receipt.response);
-            if (removed.some((option) => response.includes(option.id))) {
-              await tx
-                .delete(customFieldMutationParts)
-                .where(
-                  and(
-                    eq(customFieldMutationParts.userId, userId),
-                    eq(customFieldMutationParts.mutationId, receipt.mutationId),
-                    eq(customFieldMutationParts.position, receipt.position)
-                  )
-                );
+          if (removedIds.size) {
+            const receipts = await tx
+              .select()
+              .from(customFieldMutationParts)
+              .where(
+                and(
+                  eq(customFieldMutationParts.userId, userId),
+                  eq(customFieldMutationParts.fieldId, id)
+                )
+              );
+            for (const receipt of receipts) {
+              if (responseReferencesRemovedOptions(receipt.response, removedIds)) {
+                await tx
+                  .delete(customFieldMutationParts)
+                  .where(
+                    and(
+                      eq(customFieldMutationParts.userId, userId),
+                      eq(customFieldMutationParts.mutationId, receipt.mutationId),
+                      eq(customFieldMutationParts.position, receipt.position)
+                    )
+                  );
+              }
             }
           }
         }

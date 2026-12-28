@@ -51,7 +51,7 @@
     color: var(--input);
   }
   .fill {
-    color: #f9e2af;
+    color: var(--rating, #f9e2af);
     clip-path: inset(0 calc(100% - var(--fill)) 0 0);
   }
   @media (prefers-reduced-motion: no-preference) {

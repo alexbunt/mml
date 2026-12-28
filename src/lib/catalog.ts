@@ -1,9 +1,13 @@
 import { z } from 'zod';
-import {
-  catalogEntrySchema as movieEntrySchema,
-  type Candidate,
-  type CatalogEntry as MovieEntry
-} from './movie';
+
+export const posterPattern = /^https:\/\/image\.tmdb\.org\/t\/p\/w500\/[\w-]+\.[\w-]+$/;
+
+export const catalogUuid = z.uuid().toLowerCase();
+export const catalogTitle = z.string().trim().min(1).max(500);
+export const catalogYear = z.int().min(1800).max(9999).nullable();
+export const catalogPoster = z.string().regex(posterPattern).nullable();
+export const catalogOverview = z.string().max(20000);
+export const catalogRuntime = z.int32().positive().nullable();
 
 const name = z.string().trim().min(1);
 const referencePart = z.string().refine((part) => part.length > 0 && part.trim() === part);
@@ -27,12 +31,10 @@ export function sortReferences(references: readonly ProviderReference[]): Provid
   );
 }
 
-const uuid = movieEntrySchema.shape.id.toLowerCase();
-const { title, year, poster, overview, runtime } = movieEntrySchema.shape;
 const positiveCount = z.int32().positive();
 const editionSchema = z.strictObject({
-  id: uuid,
-  title,
+  id: catalogUuid,
+  title: catalogTitle,
   runtime: positiveCount.optional(),
   pages: positiveCount.optional(),
   identifiers: z.array(referencePart).optional()
@@ -40,10 +42,10 @@ const editionSchema = z.strictObject({
 export type Edition = z.infer<typeof editionSchema>;
 
 const sharedCandidate = {
-  title,
-  year,
-  poster,
-  overview,
+  title: catalogTitle,
+  year: catalogYear,
+  poster: catalogPoster,
+  overview: catalogOverview,
   classifications: z.array(name).refine((values) => new Set(values).size === values.length),
   references: z
     .array(providerReferenceSchema)
@@ -65,13 +67,13 @@ export const seriesStatusSchema = z.enum(['ongoing', 'ended', 'canceled', 'unkno
 export type SeriesStatus = z.infer<typeof seriesStatusSchema>;
 
 const airDate = z.iso.date().nullable().optional();
-const partAddress = { parentId: uuid, number: z.int().nonnegative() };
+const partAddress = { parentId: catalogUuid, number: z.int().nonnegative() };
 const printedPart = { ...partAddress, pages: positiveCount.nullable().optional() };
-const groupedPart = z.strictObject({ ...printedPart, volumeId: uuid.optional() });
+const groupedPart = z.strictObject({ ...printedPart, volumeId: catalogUuid.optional() });
 const movie = catalogVariant(
   'movie',
   z.strictObject({
-    runtime,
+    runtime: catalogRuntime,
     refreshedAt: z.iso.datetime().nullable().optional()
   })
 );
@@ -93,12 +95,12 @@ const season = catalogVariant(
 );
 const episode = catalogVariant(
   'episode',
-  z.strictObject({ ...partAddress, runtime: runtime.optional(), airDate })
+  z.strictObject({ ...partAddress, runtime: catalogRuntime.optional(), airDate })
 );
 const volume = catalogVariant('volume', z.strictObject(printedPart));
 const chapter = catalogVariant('chapter', groupedPart);
 const issue = catalogVariant('issue', groupedPart);
-const entryId = { id: uuid };
+const entryId = { id: catalogUuid };
 
 export const catalogCandidateSchema = z.discriminatedUnion('format', [
   movie,
@@ -111,9 +113,9 @@ export const catalogCandidateSchema = z.discriminatedUnion('format', [
 ]);
 export type CatalogCandidate = z.infer<typeof catalogCandidateSchema>;
 
-const catalogMovie = movie.extend(entryId);
+export const catalogMovieSchema = movie.extend(entryId);
 export const catalogEntrySchema = z.discriminatedUnion('format', [
-  catalogMovie,
+  catalogMovieSchema,
   series.extend(entryId),
   season.extend(entryId),
   episode.extend(entryId),
@@ -122,6 +124,16 @@ export const catalogEntrySchema = z.discriminatedUnion('format', [
   issue.extend(entryId)
 ]);
 export type CatalogEntry = z.infer<typeof catalogEntrySchema>;
+export type CatalogFormat = CatalogEntry['format'];
+export const catalogFormats = [
+  'movie',
+  'series',
+  'season',
+  'episode',
+  'volume',
+  'chapter',
+  'issue'
+] as const satisfies readonly CatalogFormat[];
 export type PartEntry = Extract<CatalogEntry, { metadata: { parentId: string } }>;
 
 export function isPart(entry: CatalogEntry): entry is PartEntry {
@@ -227,7 +239,10 @@ export function extendEntry(current: CatalogEntry, proposed: CatalogEntry): Cata
   return editions ? { ...current, editions } : current;
 }
 
-const collectionPinSchema = z.strictObject({ entryId: uuid, editionId: uuid.optional() });
+const collectionPinSchema = z.strictObject({
+  entryId: catalogUuid,
+  editionId: catalogUuid.optional()
+});
 
 export function validateCollectionPin(pin: unknown, entry: CatalogEntry): string | null {
   const parsed = collectionPinSchema.safeParse(pin);
@@ -244,42 +259,7 @@ export function entryIdentityKeys(entry: Pick<CatalogEntry, 'id' | 'references'>
   return [entry.id, ...entry.references.map(providerReferenceKey)];
 }
 
-type Identity = { id: string; references: readonly ProviderReference[] };
-
-export function movieReference({ tmdbId }: Pick<Candidate, 'tmdbId'>): ProviderReference | null {
-  return tmdbId === null
-    ? null
-    : { provider: 'tmdb', mediaType: 'movie', externalId: String(tmdbId) };
-}
-
-export function movieReferences(entry: Pick<Candidate, 'tmdbId'>) {
-  const reference = movieReference(entry);
-  return reference ? [reference] : [];
-}
-
-export function movieIdentity(entry: Pick<MovieEntry, 'id' | 'tmdbId'>): Identity {
-  return { id: entry.id, references: movieReferences(entry) };
-}
-
-export function movieIdentityKey(entry: Pick<MovieEntry, 'id' | 'tmdbId'>) {
-  const reference = movieReference(entry);
-  return reference ? providerReferenceKey(reference) : entry.id;
-}
-
-export function fromMovieEntry(entry: MovieEntry): z.infer<typeof catalogMovie> {
-  const { id, title, year, poster, overview, runtime, tmdbId } = movieEntrySchema.parse(entry);
-  return {
-    id: id.toLowerCase(),
-    title,
-    year,
-    poster,
-    overview,
-    format: 'movie',
-    metadata: { runtime },
-    classifications: [],
-    references: movieReferences({ tmdbId })
-  };
-}
+export type CatalogIdentity = { id: string; references: readonly ProviderReference[] };
 
 export const mergeConflictMessage = 'Merge conflict: Catalog identities disagree.';
 
@@ -287,7 +267,7 @@ export const mergeConflictMessage = 'Merge conflict: Catalog identities disagree
 export function reconcileCatalogIdentity<T>(
   proposed: { id?: string; references: readonly ProviderReference[] },
   claims: Iterable<T>,
-  identify: (claim: T) => Identity
+  identify: (claim: T) => CatalogIdentity
 ) {
   const keys = new Set(proposed.references.map(providerReferenceKey));
   let match: { entry: T; id: string } | undefined;

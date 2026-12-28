@@ -2478,7 +2478,9 @@ test.skipIf(!integration)(
         { id: base + 5, episode_number: 2, name: 'New' }
       ]
     };
-    await expect(refreshTmdbSeries(payload, { database: db, job }, fetcher)).rejects.toThrow();
+    expect(await refreshTmdbSeries(payload, { database: db, job }, fetcher)).toMatchObject({
+      kind: 'permanent'
+    });
     expect(await findCatalogClaims(db, partialIds, [])).toEqual(partial);
     responses[`tv/${base}/season/1`] = validSeason;
 
@@ -2723,13 +2725,13 @@ test.skipIf(!integration)(
       ok: true,
       data: schema.parse({ id: tmdbId + 1, title: 'Wrong movie' })
     })) as unknown as typeof tmdbSafe;
-    await expect(
-      refreshTmdbMovie(
+    expect(
+      await refreshTmdbMovie(
         { movieId, tmdbMovieId: tmdbId + 1 },
         { database: db, job },
         conflictingFetcher
       )
-    ).rejects.toThrow('TMDB movie identity conflict.');
+    ).toEqual({ kind: 'permanent', message: 'TMDB movie identity conflict.' });
     const [afterConflict] = await findCatalogClaims(db, [movieId], []);
     expect(afterConflict).toMatchObject({
       title: 'Before',

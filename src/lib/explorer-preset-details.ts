@@ -1,22 +1,21 @@
-import {
-  resolveExplorerSelection,
-  type ExplorerContext,
-  type ExplorerDisplayConfig,
-  type ExplorerPresetConfig,
-  type ExplorerPresetKind,
-  type ExplorerQueryConfig
+import type {
+  ExplorerContext,
+  ExplorerDisplayConfig,
+  ExplorerFilterNode,
+  ExplorerPresetConfig,
+  ExplorerPresetKind,
+  ExplorerQueryConfig
 } from './explorer';
+import { formatPredicateValue, formatSelectionTitles } from './explorer-status';
 
 export type PresetSettingRow = { key: string; label: string; value: string };
 
-function describeFilter(
-  node: ExplorerQueryConfig['filter'] | ExplorerQueryConfig['filter']['children'][number],
-  fields: ExplorerContext['fields']
-): string {
+function describeFilter(node: ExplorerFilterNode, fields: ExplorerContext['fields']): string {
   if (node.kind === 'predicate') {
     const field = fields.find((item) => item.id === node.fieldId);
     const operator = field?.operators.find((item) => item.id === node.operator);
-    return `${field?.label ?? node.fieldId} ${operator?.label ?? node.operator} ${Array.isArray(node.value) ? node.value.join(', ') : String(node.value)}`;
+    const valueText = formatPredicateValue(node, field);
+    return `${field?.label ?? node.fieldId} ${operator?.label ?? node.operator}${valueText ? ` ${valueText}` : ''}`;
   }
   if (!node.children.length) return `${node.op.toUpperCase()} (empty)`;
   return `${node.op.toUpperCase()} (${node.children.map((child) => describeFilter(child, fields)).join(', ')})`;
@@ -26,23 +25,10 @@ export function filterPresetSettings(
   config: ExplorerQueryConfig,
   context: ExplorerContext
 ): { key: keyof ExplorerQueryConfig; label: string; value: string }[] {
-  let entries = 'All entries';
-  if (config.selectedIds !== null) {
-    const selection = resolveExplorerSelection(
-      config.selectedIds,
-      context.catalog,
-      context.aliases
-    );
-    const titles = context.catalog
-      .filter((entry) => selection.ids.has(entry.id))
-      .map((entry) => (entry.year ? `${entry.title} (${entry.year})` : entry.title));
-    if (selection.unavailableCount) {
-      titles.push(
-        `${selection.unavailableCount} unavailable selection${selection.unavailableCount === 1 ? '' : 's'}`
-      );
-    }
-    entries = titles.join(', ') || 'None';
-  }
+  const entries =
+    config.selectedIds === null
+      ? 'All entries'
+      : formatSelectionTitles(config.selectedIds, context).titles.join(', ') || 'None';
 
   return [
     { key: 'search', label: 'Search', value: config.search || 'No search' },
