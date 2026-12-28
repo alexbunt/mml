@@ -390,6 +390,7 @@ test('TV edits retry after a lost connection and preserve stale drafts across fo
     else await route.continue();
   });
   await episode.getByLabel('Tags').fill('retry');
+  await episode.getByLabel('Tags').press('Enter');
   await expect(episode.getByRole('button', { name: 'Retry save' })).toBeVisible();
   expect(
     (await tracking(page, userId)).find(({ entry }) => entry.title === 'Manual episode')
@@ -412,6 +413,7 @@ test('TV edits retry after a lost connection and preserve stale drafts across fo
   });
   try {
     await episode.getByLabel('Tags').fill('stale-draft');
+    await episode.getByLabel('Tags').press('Enter');
     await savePending.promise;
 
     const response = await page.request.put('/api/tracking', {
@@ -434,7 +436,7 @@ test('TV edits retry after a lost connection and preserve stale drafts across fo
     await expect(
       page.getByRole('button', { name: 'Refresh library', includeHidden: true })
     ).toHaveAttribute('aria-busy', 'false');
-    await expect(episode.getByLabel('Tags')).toHaveValue('stale-draft');
+    await expect(episode.getByText('stale-draft', { exact: true })).toBeVisible();
   } finally {
     saveHeld.resolve();
   }

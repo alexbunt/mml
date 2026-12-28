@@ -508,21 +508,35 @@
         {#each watching as { item, runtime, minutes } (item.entry.id)}
           <button
             type="button"
-            class="watching-card watching-movie border border-border bg-card text-card-foreground transition-colors hover:border-input hover:bg-secondary/50"
+            class="watching-card watching-movie w-[min(340px,88%)] min-w-0 shrink-0 grow-0 overflow-hidden rounded-xl border border-border bg-card text-card-foreground transition-colors hover:border-input hover:bg-secondary/50"
             onclick={() => openEditor(item)}
           >
             <MediaPoster entry={item.entry} compact />
             <div class="min-w-0 grow">
               <h3 class="truncate">{item.entry.title}</h3>
-              <p>{minutes}{runtime ? ' / ' + runtime : ''} min</p>
-              {#if runtime}<progress value={minutes} max={runtime}></progress>{/if}
+              <p class="truncate">{minutes}{runtime ? ' / ' + runtime : ''} min</p>
+              {#if runtime}
+                <div
+                  class="watching-progress"
+                  role="progressbar"
+                  aria-label="Playback progress"
+                  aria-valuenow={minutes}
+                  aria-valuemin={0}
+                  aria-valuemax={runtime}
+                >
+                  <span
+                    class="watching-progress-fill"
+                    style:transform={`scaleX(${Math.min(1, Math.max(0, minutes / runtime))})`}
+                  ></span>
+                </div>
+              {/if}
             </div>
             <Play size={19} class="shrink-0 text-muted-foreground" />
           </button>
         {/each}
         {#each watchingSeries as { root, next, rollup, nextText } (root.id)}
           <Card.Root
-            class="watching-card watching-series gap-0 border border-border py-0 ring-0 transition-colors hover:border-input"
+            class="watching-card watching-series w-[min(340px,88%)] min-w-0 shrink-0 grow-0 gap-0 overflow-hidden rounded-xl border border-border py-0 ring-0 transition-colors hover:border-input"
           >
             <button
               type="button"
@@ -532,9 +546,24 @@
               <MediaPoster entry={root} compact />
               <div class="min-w-0 grow">
                 <h3 class="truncate">{root.title}</h3>
-                <p class="truncate" title={nextText}>{nextText}</p>
-                {#if rollup.total}<progress value={rollup.watched} max={rollup.total}
-                  ></progress>{/if}
+                {#key nextText}
+                  <p class="watching-next truncate" title={nextText}>{nextText}</p>
+                {/key}
+                {#if rollup.total}
+                  <div
+                    class="watching-progress"
+                    role="progressbar"
+                    aria-label="Series progress"
+                    aria-valuenow={rollup.watched}
+                    aria-valuemin={0}
+                    aria-valuemax={rollup.total}
+                  >
+                    <span
+                      class="watching-progress-fill"
+                      style:transform={`scaleX(${Math.min(1, Math.max(0, rollup.watched / rollup.total))})`}
+                    ></span>
+                  </div>
+                {/if}
               </div>
             </button>
             <Button
@@ -923,25 +952,36 @@
   .watching-card > :global(button:focus-visible) {
     outline-offset: -2px;
   }
-  progress {
-    appearance: none;
+  .watching-progress {
     display: block;
     width: 100%;
     height: 5px;
     margin-top: 8px;
-    border: 0;
     border-radius: 4px;
     overflow: hidden;
     background: var(--input);
   }
-  progress::-webkit-progress-bar {
-    background: var(--input);
-  }
-  progress::-webkit-progress-value {
+  .watching-progress-fill {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border-radius: 4px;
     background: var(--primary);
+    transform-origin: left center;
   }
-  progress::-moz-progress-bar {
-    background: var(--primary);
+  @media (prefers-reduced-motion: no-preference) {
+    .watching-progress-fill {
+      transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .watching-next {
+      animation: watching-next-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+  }
+  @keyframes watching-next-in {
+    from {
+      opacity: 0;
+      transform: translateY(2px);
+    }
   }
   @media (max-width: 820px) {
     nav {

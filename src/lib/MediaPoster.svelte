@@ -17,7 +17,20 @@
   } = $props();
 
   let brokenUrl = $state<string | null>(null);
+  let revealedSrc = $state<string | null>(null);
+  let animatedSrc = $state<string | null>(null);
   const src = $derived(entry.poster && entry.poster !== brokenUrl ? entry.poster : null);
+
+  function trackImageLoad(img: HTMLImageElement) {
+    const current = src;
+    if (!current) return;
+    if (img.complete && img.naturalWidth > 0) {
+      revealedSrc = current;
+      animatedSrc = null;
+    } else {
+      animatedSrc = current;
+    }
+  }
 </script>
 
 <div
@@ -26,10 +39,18 @@
 >
   {#if src}
     <img
+      {@attach trackImageLoad}
       {src}
       loading="lazy"
       alt=""
+      class={{
+        'poster-reveal': animatedSrc === src,
+        'poster-loaded': revealedSrc === src
+      }}
       style:object-fit={fit}
+      onload={() => {
+        revealedSrc = src;
+      }}
       onerror={() => {
         brokenUrl = entry.poster;
       }}
@@ -68,6 +89,22 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .poster img.poster-reveal {
+      opacity: 0;
+      filter: blur(2px);
+      transform: scale(1.015);
+      transition:
+        opacity 180ms ease-out,
+        filter 200ms ease-out,
+        transform 200ms ease-out;
+    }
+    .poster img.poster-reveal.poster-loaded {
+      opacity: 1;
+      filter: blur(0);
+      transform: scale(1);
+    }
   }
   .poster strong {
     text-align: center;

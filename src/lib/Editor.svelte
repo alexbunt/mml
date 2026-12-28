@@ -19,6 +19,7 @@
   import type { Library } from './library.svelte';
   import SeasonBrowser from './SeasonBrowser.svelte';
   import CustomFieldEditor, { type CustomFieldsState } from './CustomFieldEditor.svelte';
+  import { slidingThumb } from './motion';
   import TagInput from './TagInput.svelte';
   import { collectTags } from './tag-colors';
   import {
@@ -960,9 +961,34 @@
       {:else}
         <span></span>
       {/if}
-      {#if footerStatus}<span role="status" class="text-sm text-muted-foreground">
-          {footerStatus}
-        </span>{/if}
+      {#if footerStatus}
+        {#key footerStatus}
+          <span
+            role="status"
+            class="footer-status inline-flex items-center gap-1.5 text-sm text-muted-foreground"
+          >
+            {#if footerStatus === 'Changes saved'}
+              <svg
+                viewBox="0 0 14 14"
+                class="size-3.5 shrink-0 text-[var(--success)]"
+                aria-hidden="true"
+              >
+                <path
+                  class="footer-saved-check"
+                  d="M2.5 7.4 5.5 10.4 11.5 3.8"
+                  pathLength="1"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            {/if}
+            {footerStatus}
+          </span>
+        {/key}
+      {/if}
     </div>
   {/if}
 {/snippet}
@@ -975,7 +1001,10 @@
 >
   <Dialog.Content
     showCloseButton={false}
-    class="max-h-[92dvh] gap-0 overflow-y-auto rounded-[18px] border border-border p-4.5 sm:max-w-[560px] sm:p-6"
+    class={[
+      'max-h-[92dvh] content-start gap-0 overflow-y-auto rounded-[18px] border border-border p-4.5 [scrollbar-gutter:stable] sm:max-w-[560px] sm:p-6',
+      canonicalSeries && !confirmDelete && !customEntry && 'h-[min(760px,88dvh)]'
+    ]}
     onEscapeKeydown={(e) => {
       e.preventDefault();
       if (!customFieldsOpen) void requestClose();
@@ -1162,22 +1191,35 @@
               }}
               class="grid min-w-0 gap-5"
             >
-              <Tabs.List aria-label="TV series sections" class="w-fit bg-secondary">
-                <Tabs.Trigger
-                  value="details"
-                  disabled={busy}
-                  class="data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-sm"
-                >
-                  Details
-                </Tabs.Trigger>
-                <Tabs.Trigger
-                  value="seasons"
-                  disabled={busy}
-                  class="data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-sm"
-                >
-                  Seasons ({seriesSeasonCount})
-                </Tabs.Trigger>
-              </Tabs.List>
+              <div
+                class="w-fit"
+                {@attach slidingThumb(
+                  '[data-state="active"], [aria-selected="true"]',
+                  `${seriesTab}:${seriesSeasonCount}`
+                )}
+              >
+                <Tabs.List aria-label="TV series sections" class="relative w-fit bg-secondary">
+                  <span
+                    data-seg-thumb
+                    aria-hidden="true"
+                    class="seg-thumb pointer-events-none absolute top-0 left-0 z-0 rounded-md bg-background opacity-0 shadow-sm"
+                  ></span>
+                  <Tabs.Trigger
+                    value="details"
+                    disabled={busy}
+                    class="relative z-10 data-active:bg-transparent group-data-[variant=default]/tabs-list:data-active:shadow-none data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none dark:data-active:border-transparent dark:data-active:bg-transparent"
+                  >
+                    Details
+                  </Tabs.Trigger>
+                  <Tabs.Trigger
+                    value="seasons"
+                    disabled={busy}
+                    class="relative z-10 data-active:bg-transparent group-data-[variant=default]/tabs-list:data-active:shadow-none data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none dark:data-active:border-transparent dark:data-active:bg-transparent"
+                  >
+                    Seasons ({seriesSeasonCount})
+                  </Tabs.Trigger>
+                </Tabs.List>
+              </div>
               <Tabs.Content value="details" class="grid min-w-0 gap-5">
                 {#if seriesTab === 'details'}
                   {@render detailsPanel()}
@@ -1310,3 +1352,30 @@
     {/if}
   </Dialog.Content>
 </Dialog.Root>
+
+<style>
+  @media (prefers-reduced-motion: no-preference) {
+    .footer-status {
+      animation: footer-status-in 150ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .footer-saved-check {
+      stroke-dasharray: 1;
+      stroke-dashoffset: 1;
+      animation: footer-check-draw 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+  }
+
+  @keyframes footer-status-in {
+    from {
+      opacity: 0;
+      transform: translateY(2px);
+    }
+  }
+
+  @keyframes footer-check-draw {
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+</style>

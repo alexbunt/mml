@@ -4,6 +4,7 @@
   import { Button } from './components/ui/button/index.js';
   import { Input } from './components/ui/input/index.js';
   import { Label } from './components/ui/label/index.js';
+  import { safeSlide } from './motion';
   import type { HistoryEntry } from './tracking';
 
   let {
@@ -78,6 +79,15 @@
   {#each history as entry, i (keyOf(entry))}
     <div
       {@attach bindRow(i)}
+      transition:safeSlide
+      onintrostart={(event) => {
+        event.currentTarget.removeAttribute('inert');
+        event.currentTarget.removeAttribute('aria-hidden');
+      }}
+      onoutrostart={(event) => {
+        event.currentTarget.setAttribute('inert', '');
+        event.currentTarget.setAttribute('aria-hidden', 'true');
+      }}
       class="grid min-w-0 gap-1.5 rounded-lg border border-border bg-background p-2"
     >
       <Label
@@ -134,51 +144,67 @@
     <summary class="cursor-pointer text-sm text-muted-foreground select-none hover:text-foreground">
       Viewing history ({history.length})
     </summary>
-    {#each history as entry, i (keyOf(entry))}
-      <div {@attach bindRow(i)} class="mt-3 grid grid-cols-[1fr_1fr_auto] items-end gap-2">
-        <Label class="grid gap-1.5 text-sm font-medium text-foreground">
-          Started
-          <Input
-            type="date"
-            value={entry.started ?? ''}
-            readonly={disabled}
-            aria-invalid={isInvalidRow(entry) || undefined}
-            oninput={(event) => handleDate(i, 'started', event.currentTarget.value)}
-            onchange={(event) => handleDate(i, 'started', event.currentTarget.value)}
-          />
-        </Label>
-        <Label class="grid gap-1.5 text-sm font-medium text-foreground">
-          Finished
-          <Input
-            type="date"
-            value={entry.finished ?? ''}
-            readonly={disabled}
-            aria-invalid={isInvalidRow(entry) || undefined}
-            oninput={(event) => handleDate(i, 'finished', event.currentTarget.value)}
-            onchange={(event) => handleDate(i, 'finished', event.currentTarget.value)}
-          />
-        </Label>
+    {#if open}
+      <div in:safeSlide>
+        {#each history as entry, i (keyOf(entry))}
+          <div
+            {@attach bindRow(i)}
+            transition:safeSlide
+            onintrostart={(event) => {
+              event.currentTarget.removeAttribute('inert');
+              event.currentTarget.removeAttribute('aria-hidden');
+            }}
+            onoutrostart={(event) => {
+              event.currentTarget.setAttribute('inert', '');
+              event.currentTarget.setAttribute('aria-hidden', 'true');
+            }}
+            class="mt-3 grid grid-cols-[1fr_1fr_auto] items-end gap-2"
+          >
+            <Label class="grid gap-1.5 text-sm font-medium text-foreground">
+              Started
+              <Input
+                type="date"
+                value={entry.started ?? ''}
+                readonly={disabled}
+                aria-invalid={isInvalidRow(entry) || undefined}
+                oninput={(event) => handleDate(i, 'started', event.currentTarget.value)}
+                onchange={(event) => handleDate(i, 'started', event.currentTarget.value)}
+              />
+            </Label>
+            <Label class="grid gap-1.5 text-sm font-medium text-foreground">
+              Finished
+              <Input
+                type="date"
+                value={entry.finished ?? ''}
+                readonly={disabled}
+                aria-invalid={isInvalidRow(entry) || undefined}
+                oninput={(event) => handleDate(i, 'finished', event.currentTarget.value)}
+                onchange={(event) => handleDate(i, 'finished', event.currentTarget.value)}
+              />
+            </Label>
+            <Button
+              variant="ghost"
+              size="icon"
+              class="self-end text-destructive hover:bg-destructive/10 hover:text-destructive"
+              aria-label={`Remove viewing ${i + 1}`}
+              {disabled}
+              onclick={() => void handleRemove(i)}
+            >
+              <Trash2 class="size-4" />
+            </Button>
+          </div>
+        {/each}
         <Button
-          variant="ghost"
-          size="icon"
-          class="self-end text-destructive hover:bg-destructive/10 hover:text-destructive"
-          aria-label={`Remove viewing ${i + 1}`}
+          bind:ref={addButtonRef}
+          variant="link"
+          class="mt-2 h-auto px-0"
           {disabled}
-          onclick={() => void handleRemove(i)}
+          onclick={() => void handleAdd()}
         >
-          <Trash2 class="size-4" />
+          <Plus class="size-4" />Add viewing
         </Button>
       </div>
-    {/each}
-    <Button
-      bind:ref={addButtonRef}
-      variant="link"
-      class="mt-2 h-auto px-0"
-      {disabled}
-      onclick={() => void handleAdd()}
-    >
-      <Plus class="size-4" />Add viewing
-    </Button>
+    {/if}
   </details>
 {:else}
   <div>

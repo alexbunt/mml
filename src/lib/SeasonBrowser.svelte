@@ -1,9 +1,8 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import {
     CheckCheck,
-    ChevronDown,
     ChevronRight,
     Heart,
     ListChecks,
@@ -22,6 +21,7 @@
   import * as Alert from './components/ui/alert/index.js';
   import { catalogEntrySchema, partId } from './catalog';
   import type { Library } from './library.svelte';
+  import { prefersReducedMotion, safeSlide } from './motion';
   import { formatRatingStars, today } from './tracking';
   import {
     seasonEpisodesLoaded,
@@ -65,8 +65,62 @@
 
   const loadingSeasons = new SvelteSet<string>();
   const seasonErrors = new SvelteMap<string, string>();
+  const justWatchedDelays = new SvelteMap<string, number>();
+  const justWatchedTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const pendingCascadeDelays = new Map<string, number>();
+  const seasonSheen = new SvelteSet<string>();
+  const sheenTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  let prevWatchedByEpisode: Map<string, boolean> | null = null;
+  let prevCompleteBySeason: Map<string, boolean> | null = null;
   let pendingAction = $state<string>();
   let actionBusy = $derived(busy || pendingAction !== undefined);
+
+  onDestroy(() => {
+    for (const timer of justWatchedTimers.values()) clearTimeout(timer);
+    for (const timer of sheenTimers.values()) clearTimeout(timer);
+    justWatchedTimers.clear();
+    sheenTimers.clear();
+  });
+
+  function triggerWatchedCheck(episodeId: string, delay = 0) {
+    if (prefersReducedMotion()) return;
+    const existing = justWatchedTimers.get(episodeId);
+    if (existing !== undefined) clearTimeout(existing);
+    justWatchedDelays.set(episodeId, delay);
+    justWatchedTimers.set(
+      episodeId,
+      setTimeout(() => {
+        justWatchedDelays.delete(episodeId);
+        justWatchedTimers.delete(episodeId);
+      }, 420 + delay)
+    );
+  }
+
+  function triggerSeasonSheen(seasonId: string) {
+    if (prefersReducedMotion()) return;
+    const existing = sheenTimers.get(seasonId);
+    if (existing !== undefined) clearTimeout(existing);
+    seasonSheen.add(seasonId);
+    sheenTimers.set(
+      seasonId,
+      setTimeout(() => {
+        seasonSheen.delete(seasonId);
+        sheenTimers.delete(seasonId);
+      }, 560)
+    );
+  }
+
+  function primeCascade(season: SeasonEntry, upToNumber?: number) {
+    if (prefersReducedMotion()) return;
+    const episodes = episodesBySeason.get(season.id) ?? [];
+    let index = 0;
+    for (const ep of episodes) {
+      if (upToNumber !== undefined && ep.metadata.number > upToNumber) break;
+      if (recordFor(ep.id)?.tracking.status === 'completed') continue;
+      pendingCascadeDelays.set(ep.id, Math.min(index * 28, 280));
+      index += 1;
+    }
+  }
 
   let seasons = $derived(
     sortParts(
@@ -138,10 +192,45 @@
         seasonTracking,
         watchedCount,
         totalCount,
+        progressRatio: totalCount > 0 ? Math.min(1, watchedCount / totalCount) : 0,
+        allWatched: totalCount > 0 && watchedCount >= totalCount,
         complete
       };
     })
   );
+
+  $effect(() => {
+    const nextEpisodes = new Map<string, boolean>();
+    const nextSeasons = new Map<string, boolean>();
+    for (const row of seasonRows) {
+      nextSeasons.set(row.season.id, row.allWatched);
+      for (const epRow of row.episodeRows) {
+        nextEpisodes.set(epRow.episode.id, epRow.watched);
+      }
+    }
+    untrack(() => {
+      if (prevWatchedByEpisode !== null) {
+        for (const [epId, watched] of nextEpisodes) {
+          if (watched && !prevWatchedByEpisode.get(epId)) {
+            const delay = pendingCascadeDelays.get(epId) ?? 0;
+            pendingCascadeDelays.delete(epId);
+            triggerWatchedCheck(epId, delay);
+          } else if (!watched) {
+            pendingCascadeDelays.delete(epId);
+          }
+        }
+      }
+      if (prevCompleteBySeason !== null) {
+        for (const [seasonId, allWatched] of nextSeasons) {
+          if (allWatched && prevCompleteBySeason.get(seasonId) === false) {
+            triggerSeasonSheen(seasonId);
+          }
+        }
+      }
+      prevWatchedByEpisode = nextEpisodes;
+      prevCompleteBySeason = nextSeasons;
+    });
+  });
 
   let seasonNumberDraft = $state<number | null | undefined>(undefined);
   let defaultSeasonNumber = $derived(
@@ -221,10 +310,17 @@
   }
 
   function handleMarkSeasonWatched(season: SeasonEntry) {
-    void runAction(`season-watch:${season.id}`, async () => {
-      await library.markSeasonWatched(season.id);
-      seasonErrors.delete(season.id);
-    });
+    primeCascade(season);
+    void runAction(
+      `season-watch:${season.id}`,
+      async () => {
+        await library.markSeasonWatched(season.id);
+        seasonErrors.delete(season.id);
+      },
+      () => {
+        pendingCascadeDelays.clear();
+      }
+    );
   }
 
   function handleToggleEpisode(
@@ -248,10 +344,17 @@
   }
 
   function handleMarkUpToHere(season: SeasonEntry, episode: EpisodeEntry) {
-    void runAction(`ep-upto:${episode.id}`, async () => {
-      await library.markSeasonWatched(season.id, episode.metadata.number);
-      seasonErrors.delete(season.id);
-    });
+    primeCascade(season, episode.metadata.number);
+    void runAction(
+      `ep-upto:${episode.id}`,
+      async () => {
+        await library.markSeasonWatched(season.id, episode.metadata.number);
+        seasonErrors.delete(season.id);
+      },
+      () => {
+        pendingCascadeDelays.clear();
+      }
+    );
   }
 
   async function addPart(
@@ -328,9 +431,12 @@
               aria-expanded={row.isExpanded}
               onclick={() => toggleSeason(row.season)}
             >
-              {#if row.isExpanded}<ChevronDown class="size-4 shrink-0" />{:else}<ChevronRight
-                  class="size-4 shrink-0"
-                />{/if}
+              <ChevronRight
+                class={[
+                  'size-4 shrink-0 transition-transform duration-180 ease-out motion-reduce:transition-none',
+                  row.isExpanded && 'rotate-90'
+                ]}
+              />
               <span class="min-w-0 grow truncate text-left">
                 <strong class="font-semibold text-foreground">{row.season.title}</strong>
                 <small class="ml-2 text-muted-foreground">
@@ -385,9 +491,37 @@
               </Button>
             </div>
           </div>
+          {#if row.episodes.length && row.totalCount > 0}
+            <div
+              class="season-progress relative mt-1.5 h-0.5 w-full overflow-hidden rounded-full bg-border/60"
+              aria-hidden="true"
+            >
+              <span
+                class={[
+                  'season-progress-fill block h-full w-full origin-left rounded-full',
+                  row.allWatched ? 'bg-[var(--success)]' : 'bg-primary'
+                ]}
+                style:transform={`scaleX(${row.progressRatio})`}
+              ></span>
+              {#if seasonSheen.has(row.season.id)}
+                <span class="season-progress-sheen"></span>
+              {/if}
+            </div>
+          {/if}
 
           {#if row.isExpanded}
-            <div class="mt-2 border-t border-border pt-2">
+            <div
+              class="mt-2 border-t border-border pt-2"
+              transition:safeSlide
+              onintrostart={(event) => {
+                event.currentTarget.removeAttribute('inert');
+                event.currentTarget.removeAttribute('aria-hidden');
+              }}
+              onoutrostart={(event) => {
+                event.currentTarget.setAttribute('inert', '');
+                event.currentTarget.setAttribute('aria-hidden', 'true');
+              }}
+            >
               {#if row.isLoading}
                 <p class="flex items-center gap-2 py-2 text-sm text-muted-foreground" role="status">
                   <LoaderCircle class="size-4 motion-safe:animate-spin" />Loading episodes…
@@ -412,17 +546,53 @@
                 <ul class="grid gap-0.5">
                   {#each row.episodeRows as epRow (epRow.episode.id)}
                     <li
-                      class="flex items-center gap-2 rounded-md px-1.5 py-1.5 transition-colors hover:bg-background/80"
+                      class={[
+                        'ep-row flex items-center gap-2 rounded-md px-1.5 py-1.5 transition-colors hover:bg-background/80',
+                        justWatchedDelays.has(epRow.episode.id) && 'ep-just-watched'
+                      ]}
+                      style:--check-delay={justWatchedDelays.has(epRow.episode.id)
+                        ? `${justWatchedDelays.get(epRow.episode.id)}ms`
+                        : undefined}
                     >
-                      <input
-                        type="checkbox"
-                        class="size-4 shrink-0 cursor-pointer rounded border-input accent-primary disabled:cursor-not-allowed disabled:opacity-50"
-                        checked={epRow.watched}
-                        disabled={actionBusy}
-                        aria-label={`Mark ${epRow.episode.title} watched`}
-                        onchange={(e) =>
-                          handleToggleEpisode(epRow.episode, e.currentTarget, epRow.watched)}
-                      />
+                      <span
+                        class="relative inline-flex size-4 shrink-0 items-center justify-center"
+                      >
+                        <input
+                          type="checkbox"
+                          class="ep-check-input absolute inset-0 m-0 size-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
+                          checked={epRow.watched}
+                          disabled={actionBusy}
+                          aria-label={`Mark ${epRow.episode.title} watched`}
+                          onchange={(e) =>
+                            handleToggleEpisode(epRow.episode, e.currentTarget, epRow.watched)}
+                        />
+                        <span
+                          class={[
+                            'ep-check-box pointer-events-none inline-flex size-4 items-center justify-center rounded-[4px] border transition-colors duration-150',
+                            epRow.watched
+                              ? 'border-primary bg-primary text-primary-foreground'
+                              : 'border-input bg-card/80 text-transparent',
+                            actionBusy && 'opacity-50'
+                          ]}
+                          aria-hidden="true"
+                        >
+                          <svg viewBox="0 0 12 12" class="size-3 overflow-visible">
+                            <path
+                              class={[
+                                'ep-check-path',
+                                justWatchedDelays.has(epRow.episode.id) && 'ep-check-draw'
+                              ]}
+                              d="M2.2 6.3 4.8 8.9 9.8 3.4"
+                              pathLength="1"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="1.9"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                            />
+                          </svg>
+                        </span>
+                      </span>
                       <button
                         type="button"
                         class="group flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded px-1 py-0.5 text-left transition-colors disabled:pointer-events-none disabled:opacity-50"
@@ -602,3 +772,74 @@
     {/if}
   </details>
 </div>
+
+<style>
+  .ep-check-input:focus-visible + .ep-check-box {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  .ep-check-input:hover:enabled + .ep-check-box {
+    border-color: var(--primary);
+  }
+
+  .ep-check-path {
+    stroke-dasharray: 1;
+    stroke-dashoffset: 0;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .ep-check-path.ep-check-draw {
+      stroke-dashoffset: 1;
+      animation: ep-check-stroke 200ms cubic-bezier(0.22, 1, 0.36, 1) var(--check-delay, 0ms)
+        forwards;
+    }
+
+    .ep-row.ep-just-watched {
+      animation: ep-row-wash 340ms ease-out var(--check-delay, 0ms);
+    }
+
+    .season-progress-fill {
+      transition:
+        transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
+        background-color 220ms ease-out;
+    }
+
+    .season-progress-sheen {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(
+        90deg,
+        transparent 0%,
+        color-mix(in srgb, #ffffff 55%, var(--success)) 50%,
+        transparent 100%
+      );
+      transform: translateX(-100%);
+      animation: season-sheen 480ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+  }
+
+  @keyframes ep-check-stroke {
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+
+  @keyframes ep-row-wash {
+    0% {
+      background-color: transparent;
+    }
+    30% {
+      background-color: color-mix(in srgb, var(--primary) 13%, transparent);
+    }
+    100% {
+      background-color: transparent;
+    }
+  }
+
+  @keyframes season-sheen {
+    to {
+      transform: translateX(100%);
+    }
+  }
+</style>

@@ -8,6 +8,7 @@
   import ExplorerCardSettings from './ExplorerCardSettings.svelte';
   import ExplorerFields from './ExplorerFields.svelte';
   import ExplorerPresetBar from './ExplorerPresetBar.svelte';
+  import { slidingThumb } from './motion';
   import type { PresetDialogMode } from './ExplorerPresets.svelte';
   import type { ExplorerContext, ExplorerDisplayConfig } from './explorer';
   import type { ExplorerFieldPreferences } from './explorer-field-preferences.svelte';
@@ -65,13 +66,23 @@
   <Separator />
   <div class="display-section">
     <span class="section-label" aria-hidden="true">Layout</span>
-    <div class="flex min-w-0 flex-wrap items-center gap-2" role="group" aria-label="Layout">
+    <div
+      class="relative inline-flex w-fit items-center gap-1 rounded-lg bg-secondary p-1"
+      role="group"
+      aria-label="Layout"
+      {@attach slidingThumb('[aria-pressed="true"]', isGrid)}
+    >
+      <span
+        data-seg-thumb
+        aria-hidden="true"
+        class="seg-thumb pointer-events-none absolute top-0 left-0 z-0 rounded-md bg-primary/15 opacity-0 ring-1 ring-inset ring-primary"
+      ></span>
       <Button
-        variant="secondary"
+        variant="ghost"
         size="sm"
         class={[
-          'h-7.5 gap-1.5 px-2.5 text-[12.5px] font-semibold',
-          isGrid && 'bg-primary/15 text-primary ring-1 ring-inset ring-primary hover:bg-primary/20'
+          'relative z-10 h-7 gap-1.5 rounded-md px-2.5 text-[12.5px] font-semibold hover:bg-transparent',
+          isGrid ? 'text-primary hover:text-primary' : 'text-muted-foreground hover:text-foreground'
         ]}
         aria-pressed={isGrid}
         onclick={() => setLayout(true)}
@@ -79,11 +90,13 @@
         <Grid2X2 class="size-3.5" aria-hidden="true" />Cards
       </Button>
       <Button
-        variant="secondary"
+        variant="ghost"
         size="sm"
         class={[
-          'h-7.5 gap-1.5 px-2.5 text-[12.5px] font-semibold',
-          !isGrid && 'bg-primary/15 text-primary ring-1 ring-inset ring-primary hover:bg-primary/20'
+          'relative z-10 h-7 gap-1.5 rounded-md px-2.5 text-[12.5px] font-semibold hover:bg-transparent',
+          !isGrid
+            ? 'text-primary hover:text-primary'
+            : 'text-muted-foreground hover:text-foreground'
         ]}
         aria-pressed={!isGrid}
         onclick={() => setLayout(false)}

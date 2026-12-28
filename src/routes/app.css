@@ -169,6 +169,147 @@
       opacity: 0;
     }
   }
+
+  .seg-thumb {
+    transition:
+      transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      width 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      height 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .chip-slot[data-burning] > [data-tag-chip],
+  .chip-slot[data-burning] > [data-status-chip] {
+    animation: chip-ash-dissolve 260ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
+  }
+
+  .chip-slot .tag-burn-flare {
+    animation: chip-burn-flare 110ms ease-out forwards;
+  }
+
+  .chip-slot .tag-burn-smolder {
+    animation: chip-smolder-glow 240ms ease-out forwards;
+  }
+
+  .chip-slot .tag-burn-spark {
+    animation: chip-spark-rise 260ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  @keyframes chip-ash-dissolve {
+    0% {
+      opacity: 1;
+      transform: scale(1);
+      filter: saturate(1) brightness(1) blur(0);
+    }
+    38% {
+      opacity: 0.72;
+      transform: scale(0.985);
+      filter: saturate(0.25) brightness(0.75) blur(0.3px);
+    }
+    100% {
+      opacity: 0;
+      transform: scale(0.95);
+      filter: saturate(0.05) brightness(0.5) blur(1.2px);
+    }
+  }
+
+  @keyframes chip-burn-flare {
+    0% {
+      opacity: 0.85;
+      transform: translate(-50%, -50%) scale(0.3);
+    }
+    45% {
+      opacity: 0.9;
+      transform: translate(-50%, -50%) scale(1);
+    }
+    100% {
+      opacity: 0;
+      transform: translate(-50%, -50%) scale(0.3);
+    }
+  }
+
+  @keyframes chip-smolder-glow {
+    0% {
+      opacity: 0;
+    }
+    28% {
+      opacity: 0.9;
+    }
+    100% {
+      opacity: 0;
+    }
+  }
+
+  @keyframes chip-spark-rise {
+    0% {
+      opacity: 0;
+      transform: translate(0, 0) scale(0.7) rotate(0deg);
+    }
+    22% {
+      opacity: 0.85;
+      transform: translate(calc(var(--spark-dx) * 0.25), calc(var(--spark-dy) * 0.25)) scale(1)
+        rotate(25deg);
+    }
+    100% {
+      opacity: 0;
+      transform: translate(var(--spark-dx), var(--spark-dy)) scale(0.25) rotate(80deg);
+    }
+  }
+}
+
+.chip-slot > [data-tag-chip],
+.chip-slot > [data-status-chip] {
+  width: var(--tag-slot-width, auto);
+  flex: var(--tag-slot-flex, 0 1 auto);
+}
+
+.chip-slot .tag-burn-fx {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: visible;
+  z-index: 2;
+}
+
+.chip-slot .tag-burn-flare {
+  position: absolute;
+  left: var(--burn-x, calc(100% - 10px));
+  top: var(--burn-y, 50%);
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    #f9e2af 0%,
+    #fab387 38%,
+    color-mix(in srgb, #e05a47 75%, transparent) 68%,
+    transparent 100%
+  );
+  transform: translate(-50%, -50%) scale(0.25);
+}
+
+.chip-slot .tag-burn-smolder {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, #e05a47 55%, transparent);
+  background: radial-gradient(
+    ellipse at var(--burn-x, calc(100% - 10px)) var(--burn-y, 50%),
+    color-mix(in srgb, #fab387 28%, transparent) 0%,
+    color-mix(in srgb, #45475a 45%, transparent) 52%,
+    color-mix(in srgb, #181825 70%, transparent) 100%
+  );
+  opacity: 0;
+}
+
+.chip-slot .tag-burn-spark {
+  position: absolute;
+  border-radius: 35% 65% 55% 45%;
+  opacity: 0;
+}
+
+.chip-slot .tag-burn-ember {
+  border-radius: 9999px;
+  box-shadow: 0 0 2px color-mix(in srgb, #e05a47 75%, transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {

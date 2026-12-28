@@ -28,6 +28,12 @@
   import InlineEditor from './InlineEditor.svelte';
   import FavouriteIcon from './FavouriteIcon.svelte';
   import RatingStar from './RatingStar.svelte';
+  import {
+    playResultTransition,
+    prefersReducedMotion,
+    snapshotResultPositions,
+    type ResultSnapshot
+  } from './motion';
   import TagChip from './TagChip.svelte';
   import {
     flipSortDirection,
@@ -283,8 +289,33 @@
       if (customDrafts[key]) customDrafts[key].busy = false;
     }
   }
+  let cellPulses = $state<Record<string, 'saved' | 'reverted'>>({});
+  const pulseTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  function cellPulseFor(kind: InlineField | undefined, entryId: string) {
+    return kind ? cellPulses[cellKey(entryId, kind)] : undefined;
+  }
+
+  function pulseCell(key: string, kind: 'saved' | 'reverted') {
+    if (prefersReducedMotion()) return;
+    const prev = pulseTimers.get(key);
+    if (prev !== undefined) clearTimeout(prev);
+    cellPulses = { ...cellPulses, [key]: kind };
+    pulseTimers.set(
+      key,
+      setTimeout(() => {
+        pulseTimers.delete(key);
+        const next = { ...cellPulses };
+        delete next[key];
+        cellPulses = next;
+      }, 480)
+    );
+  }
+
   onDestroy(() => {
     for (const entry of Object.values(reverts)) clearTimeout(entry.timer);
+    for (const timer of pulseTimers.values()) clearTimeout(timer);
+    pulseTimers.clear();
   });
 
   function inlineField(id: string): InlineField | undefined {
@@ -343,6 +374,7 @@
     }
     try {
       await library.saveEntryTracking(targetEntry, next, { base, tracked });
+      pulseCell(key, 'saved');
       scheduleRevert(targetEntry, field, {
         ...base,
         deleted: record ? record.tracking.deleted : true
@@ -379,6 +411,7 @@
     try {
       await library.saveEntryTracking(targetEntry, restored, { base: current, tracked });
       clearRevert(key);
+      pulseCell(key, 'reverted');
       if (cellErrors[key]) {
         const nextErrors = { ...cellErrors };
         delete nextErrors[key];
@@ -906,7 +939,50 @@
       });
     });
   });
+  const resultOrderKey = $derived(rows.map((row) => row.id).join('\n'));
+  const resultLayoutKey = $derived(
+    `${isGrid ? (isShelf ? 'shelf' : 'cards') : 'table'}:${activeGroups.length}`
+  );
+  let lastResultOrderKey: string | null = null;
+  let lastResultLayoutKey: string | null = null;
+  let lastResultIds = new Set<string>();
+  let pendingResultSnapshot: ResultSnapshot | null = null;
+  let resultAnimVersion = 0;
+
+  $effect.pre(() => {
+    const orderKey = resultOrderKey;
+    const layoutKey = resultLayoutKey;
+    const nextIds = new Set(rows.map((row) => row.id));
+    if (
+      lastResultOrderKey !== null &&
+      lastResultLayoutKey === layoutKey &&
+      lastResultOrderKey !== orderKey
+    ) {
+      pendingResultSnapshot = snapshotResultPositions(viewport, layoutKey, lastResultIds, nextIds);
+    } else {
+      pendingResultSnapshot = null;
+    }
+    lastResultOrderKey = orderKey;
+    lastResultLayoutKey = layoutKey;
+    lastResultIds = nextIds;
+  });
+
   let measurementVersion = 0;
+  $effect(() => {
+    void resultOrderKey;
+    const layoutKey = resultLayoutKey;
+    const snapshot = pendingResultSnapshot;
+    pendingResultSnapshot = null;
+    if (!snapshot) return;
+    const version = ++resultAnimVersion;
+    untrack(() => {
+      void tick().then(() => {
+        if (version !== resultAnimVersion) return;
+        playResultTransition(viewport, snapshot, layoutKey);
+      });
+    });
+  });
+
   $effect(() => {
     void columnCount;
     void isGrid;
@@ -1401,9 +1477,10 @@
       {library}
       openPicker={editingCell.openPicker}
       close={(direction = 0, restoreFocus = true) => closeCell(direction, restoreFocus)}
-      onSaved={kind === 'status' || kind === 'priority'
-        ? (previous) => scheduleRevert(target.entry, kind, previous)
-        : undefined}
+      onSaved={(previous) => {
+        pulseCell(state.key, 'saved');
+        if (kind === 'status' || kind === 'priority') scheduleRevert(target.entry, kind, previous);
+      }}
     />
   {:else}
     <div class="flex w-full min-w-0 items-center gap-1">
@@ -1645,7 +1722,10 @@
       aria-colindex={colIndex + 1}
       class={{
         editing: editingCell?.rowId === rowId && editingCell.fieldId === field.id,
-        'cell-readonly': isReadOnly
+        'cell-readonly': isReadOnly,
+        'cell-pulse-saved': cellPulseFor(kind, (item ?? draftFor(row.root)).entry.id) === 'saved',
+        'cell-pulse-reverted':
+          cellPulseFor(kind, (item ?? draftFor(row.root)).entry.id) === 'reverted'
       }}
       tabindex="-1"
       data-inline-cell
@@ -2024,7 +2104,7 @@
 <div class={{ 'table-frame': !isGrid && showStatusBar }}>
   <div
     class={[
-      'results',
+      'results relative',
       {
         shelf: isShelf,
         'cards-view': isGrid,
@@ -2471,6 +2551,34 @@
   .group-table-row:hover td.editing {
     background: var(--surface-hover);
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 22%, transparent);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    td.cell-pulse-saved {
+      animation: cell-save-pulse 460ms ease-out;
+    }
+    td.cell-pulse-reverted {
+      animation: cell-revert-pulse 460ms ease-out;
+    }
+  }
+  @keyframes cell-save-pulse {
+    0% {
+      background: color-mix(in srgb, var(--success) 16%, transparent);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--success) 48%, transparent);
+    }
+    100% {
+      background: transparent;
+      box-shadow: inset 0 0 0 1px transparent;
+    }
+  }
+  @keyframes cell-revert-pulse {
+    0% {
+      background: color-mix(in srgb, var(--primary) 16%, transparent);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 45%, transparent);
+    }
+    100% {
+      background: transparent;
+      box-shadow: inset 0 0 0 1px transparent;
+    }
   }
   td:first-child {
     align-items: flex-start;

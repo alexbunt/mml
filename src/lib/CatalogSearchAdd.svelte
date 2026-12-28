@@ -18,6 +18,7 @@
     type SeriesStatus
   } from './catalog';
   import type { Library } from './library.svelte';
+  import { slidingThumb } from './motion';
   import type { MediaEntry } from './tv';
 
   type MediaCandidate = Extract<CatalogCandidate, { format: 'movie' | 'series' }>;
@@ -345,19 +346,25 @@
 
 {#if !entry}
   <div
-    class="mb-3 inline-flex w-fit gap-1 rounded-lg bg-secondary p-1"
+    class="relative mb-3 inline-flex w-fit gap-1 rounded-lg bg-secondary p-1"
     role="group"
     aria-label="Search format"
+    {@attach slidingThumb('[aria-pressed="true"]', searchFormat)}
   >
+    <span
+      data-seg-thumb
+      aria-hidden="true"
+      class="seg-thumb pointer-events-none absolute top-0 left-0 z-0 rounded-md bg-background opacity-0 shadow-xs"
+    ></span>
     {#each [['all', 'All'], ['movie', 'Movies'], ['tv', 'TV']] as [value, label] (value)}
       <Button
         variant="ghost"
         size="sm"
         class={[
-          'h-7 rounded-md px-3 text-sm',
+          'relative z-10 h-7 rounded-md px-3 text-sm hover:bg-transparent',
           searchFormat === value
-            ? 'bg-background font-semibold text-foreground hover:bg-background'
-            : 'text-muted-foreground hover:bg-transparent hover:text-foreground'
+            ? 'font-semibold text-foreground hover:text-foreground'
+            : 'text-muted-foreground hover:text-foreground'
         ]}
         aria-pressed={searchFormat === value}
         disabled={busy}
