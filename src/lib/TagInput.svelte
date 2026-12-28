@@ -8,12 +8,14 @@
   const ENTER_DURATION = 280;
   const BURN_DURATION = 340;
   const BURN_SPARKS = [
-    { frac: 1, delay: 0, dx: 5, dy: -13, size: 3, color: '#f9e2af' },
-    { frac: 0.92, delay: 20, dx: -4, dy: -16, size: 2.5, color: '#fab387' },
-    { frac: 0.7, delay: 65, dx: 4, dy: -14, size: 2.5, color: '#ff6b4a' },
-    { frac: 0.52, delay: 110, dx: -5, dy: -17, size: 3, color: '#f9e2af' },
-    { frac: 0.3, delay: 155, dx: 3, dy: -13, size: 2, color: '#fab387' },
-    { frac: 0.14, delay: 195, dx: -4, dy: -15, size: 2.5, color: '#f38ba8' }
+    { frac: 1, top: 0.45, delay: 0, dx: 5, dy: -9, size: 2.5, color: '#f9e2af' },
+    { frac: 0.94, top: 0.72, delay: 18, dx: -3, dy: -11, size: 2, color: '#fab387' },
+    { frac: 0.8, top: 0.25, delay: 48, dx: 4, dy: -10, size: 1.5, color: '#ff5533' },
+    { frac: 0.66, top: 0.6, delay: 82, dx: -4, dy: -12, size: 2, color: '#f9e2af' },
+    { frac: 0.5, top: 0.3, delay: 118, dx: 3, dy: -10, size: 2.5, color: '#fab387' },
+    { frac: 0.36, top: 0.75, delay: 152, dx: -3, dy: -11, size: 1.5, color: '#ff6b4a' },
+    { frac: 0.22, top: 0.4, delay: 185, dx: 4, dy: -9, size: 2, color: '#f9e2af' },
+    { frac: 0.1, top: 0.65, delay: 212, dx: -4, dy: -10, size: 1.5, color: '#f38ba8' }
   ] as const;
 
   function prefersReducedMotion(): boolean {
@@ -94,7 +96,7 @@
     node.querySelector('.tag-burn-fx')?.remove();
   }
 
-  function createBurnOverlay(originX: number, originY: number): HTMLElement {
+  function createBurnOverlay(originX: number, originY: number, height: number): HTMLElement {
     const fx = document.createElement('span');
     fx.className = 'tag-burn-fx';
     fx.setAttribute('aria-hidden', 'true');
@@ -105,18 +107,13 @@
 
     const front = document.createElement('span');
     front.className = 'tag-burn-front';
-    for (let i = 0; i < 3; i += 1) {
-      const tongue = document.createElement('span');
-      tongue.className = `tag-burn-tongue tag-burn-tongue-${i + 1}`;
-      front.appendChild(tongue);
-    }
     fx.appendChild(front);
 
     for (const spark of BURN_SPARKS) {
       const dot = document.createElement('span');
       dot.className = 'tag-burn-spark';
       dot.style.left = `${Math.max(2, originX * spark.frac)}px`;
-      dot.style.top = `${Math.max(2, originY - 2)}px`;
+      dot.style.top = `${spark.frac === 1 ? originY : Math.max(2, height * spark.top)}px`;
       dot.style.width = `${spark.size}px`;
       dot.style.height = `${spark.size}px`;
       dot.style.backgroundColor = spark.color;
@@ -162,7 +159,7 @@
       node.style.setProperty('--burn-y', `${originY}px`);
       node.style.setProperty('--burn-start-right', `${startRightPct}%`);
       node.setAttribute('data-burning', '');
-      node.appendChild(createBurnOverlay(originX, originY));
+      node.appendChild(createBurnOverlay(originX, originY, rect.height));
     }
 
     return {
@@ -330,85 +327,46 @@
     position: absolute;
     left: var(--burn-x, calc(100% - 10px));
     top: var(--burn-y, 50%);
-    width: 18px;
-    height: 18px;
+    width: 14px;
+    height: 14px;
     border-radius: 9999px;
     background: radial-gradient(
       circle,
       #fff7d6 0%,
-      #f9e2af 28%,
-      #fab387 56%,
-      #ff5e3a 80%,
+      #f9e2af 25%,
+      #fab387 52%,
+      #ff5533 78%,
       transparent 100%
     );
     transform: translate(-50%, -50%) scale(0.2);
-    animation: tag-burn-flare 130ms ease-out forwards;
+    animation: tag-burn-flare 120ms ease-out forwards;
   }
 
   .tag-slot :global(.tag-burn-front) {
     position: absolute;
     left: var(--burn-x, calc(100% - 10px));
-    top: -4px;
-    bottom: -2px;
-    width: 14px;
+    top: 1px;
+    bottom: 1px;
+    width: 7px;
     transform: translateX(-50%);
     background: linear-gradient(
       to left,
       transparent 0%,
-      color-mix(in srgb, #11111b 85%, transparent) 18%,
-      #ff5e3a 44%,
-      #fab387 68%,
-      #f9e2af 84%,
+      color-mix(in srgb, #11111b 92%, transparent) 24%,
+      #d93829 48%,
+      #ff6b3d 68%,
+      #f9e2af 86%,
       transparent 100%
     );
-    filter: drop-shadow(0 0 5px #ff6b3d) drop-shadow(0 0 2px #f9e2af);
-    border-radius: 9999px;
+    filter: drop-shadow(0 0 3px #ff5533) drop-shadow(0 0 1.5px #f9e2af);
+    border-radius: 60% 40% 45% 55% / 50% 50% 50% 50%;
     animation: tag-burn-sweep 265ms cubic-bezier(0.35, 0, 0.7, 0.95) forwards;
-  }
-
-  .tag-slot :global(.tag-burn-tongue) {
-    position: absolute;
-    bottom: 58%;
-    border-radius: 55% 45% 45% 45% / 75% 75% 25% 25%;
-    background: radial-gradient(
-      ellipse at 50% 80%,
-      #fff7d6 0%,
-      #f9e2af 35%,
-      #fab387 65%,
-      #ff5e3a 95%,
-      transparent 100%
-    );
-    transform-origin: bottom center;
-    animation: tag-flame-flicker 75ms ease-in-out infinite alternate;
-  }
-
-  .tag-slot :global(.tag-burn-tongue-1) {
-    left: 2px;
-    width: 6px;
-    height: 11px;
-    animation-duration: 68ms;
-  }
-
-  .tag-slot :global(.tag-burn-tongue-2) {
-    left: 5px;
-    width: 7px;
-    height: 14px;
-    animation-duration: 82ms;
-    animation-delay: -30ms;
-  }
-
-  .tag-slot :global(.tag-burn-tongue-3) {
-    left: 8px;
-    width: 5px;
-    height: 9px;
-    animation-duration: 60ms;
-    animation-delay: -15ms;
   }
 
   .tag-slot :global(.tag-burn-spark) {
     position: absolute;
     border-radius: 9999px;
-    box-shadow: 0 0 4px currentColor;
+    box-shadow: 0 0 3px currentColor;
     opacity: 0;
     animation: tag-spark-rise 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
   }
@@ -420,15 +378,15 @@
     }
     14% {
       clip-path: inset(0 var(--burn-start-right, 12%) 0 0);
-      filter: brightness(1.18) saturate(1.2);
+      filter: brightness(1.12) saturate(1.15);
     }
     82% {
       clip-path: inset(0 92% 0 0);
-      filter: brightness(1.25) saturate(1.3);
+      filter: brightness(1.18) saturate(1.2);
     }
     100% {
       clip-path: inset(0 100% 0 0);
-      filter: brightness(1.1);
+      filter: brightness(1.05);
     }
   }
 
@@ -439,11 +397,11 @@
     }
     45% {
       opacity: 1;
-      transform: translate(-50%, -50%) scale(1.25);
+      transform: translate(-50%, -50%) scale(1.15);
     }
     100% {
       opacity: 0;
-      transform: translate(-50%, -50%) scale(0.4);
+      transform: translate(-50%, -50%) scale(0.35);
     }
   }
 
@@ -451,29 +409,20 @@
     0% {
       left: var(--burn-x, calc(100% - 10px));
       opacity: 0;
-      transform: translateX(-50%) scaleY(0.45);
+      transform: translateX(-50%) scaleY(0.5);
     }
     12% {
       opacity: 1;
-      transform: translateX(-50%) scaleY(1.05);
+      transform: translateX(-50%) scaleY(1);
     }
     85% {
-      opacity: 1;
-      transform: translateX(-50%) scaleY(0.92);
+      opacity: 0.95;
+      transform: translateX(-50%) scaleY(0.95);
     }
     100% {
-      left: -4px;
+      left: -2px;
       opacity: 0;
-      transform: translateX(-50%) scaleY(0.25);
-    }
-  }
-
-  @keyframes tag-flame-flicker {
-    0% {
-      transform: scaleY(0.82) skewX(-6deg);
-    }
-    100% {
-      transform: scaleY(1.18) skewX(6deg);
+      transform: translateX(-50%) scaleY(0.3);
     }
   }
 
@@ -484,7 +433,7 @@
     }
     20% {
       opacity: 1;
-      transform: translate(calc(var(--spark-dx) * 0.25), calc(var(--spark-dy) * 0.25)) scale(1.1);
+      transform: translate(calc(var(--spark-dx) * 0.25), calc(var(--spark-dy) * 0.25)) scale(1.05);
     }
     100% {
       opacity: 0;
