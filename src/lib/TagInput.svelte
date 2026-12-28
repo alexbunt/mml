@@ -8,14 +8,14 @@
   const ENTER_DURATION = 280;
   const BURN_DURATION = 340;
   const BURN_ASH = [
-    { frac: 1, top: 0.48, delay: 0, dx: 4, dy: -8, size: 2, color: '#fab387', ember: true },
-    { frac: 0.92, top: 0.72, delay: 20, dx: -3, dy: -9, size: 2, color: '#585b70', ember: false },
-    { frac: 0.78, top: 0.28, delay: 52, dx: 3, dy: -7, size: 1.5, color: '#6c7086', ember: false },
-    { frac: 0.64, top: 0.62, delay: 86, dx: -4, dy: -10, size: 2, color: '#45475a', ember: false },
-    { frac: 0.5, top: 0.34, delay: 120, dx: 3, dy: -8, size: 1.5, color: '#eba0ac', ember: true },
-    { frac: 0.36, top: 0.74, delay: 155, dx: -3, dy: -9, size: 2, color: '#585b70', ember: false },
-    { frac: 0.22, top: 0.42, delay: 188, dx: 3, dy: -8, size: 1.5, color: '#6c7086', ember: false },
-    { frac: 0.1, top: 0.65, delay: 215, dx: -3, dy: -7, size: 1.5, color: '#45475a', ember: false }
+    { frac: 0.9, top: 0.45, delay: 0, dx: 4, dy: -8, size: 2, color: '#fab387', ember: true },
+    { frac: 0.82, top: 0.7, delay: 12, dx: -3, dy: -9, size: 2, color: '#585b70', ember: false },
+    { frac: 0.68, top: 0.28, delay: 6, dx: 3, dy: -8, size: 1.5, color: '#6c7086', ember: false },
+    { frac: 0.54, top: 0.62, delay: 18, dx: -3, dy: -10, size: 2, color: '#45475a', ember: false },
+    { frac: 0.44, top: 0.34, delay: 10, dx: 2, dy: -8, size: 1.5, color: '#eba0ac', ember: true },
+    { frac: 0.3, top: 0.72, delay: 22, dx: -3, dy: -9, size: 2, color: '#585b70', ember: false },
+    { frac: 0.18, top: 0.4, delay: 8, dx: 3, dy: -8, size: 1.5, color: '#6c7086', ember: false },
+    { frac: 0.08, top: 0.64, delay: 16, dx: -3, dy: -7, size: 1.5, color: '#45475a', ember: false }
   ] as const;
 
   function prefersReducedMotion(): boolean {
@@ -92,11 +92,15 @@
     node.style.removeProperty('--tag-slot-flex');
     node.style.removeProperty('--burn-x');
     node.style.removeProperty('--burn-y');
-    node.style.removeProperty('--burn-start-right');
     node.querySelector('.tag-burn-fx')?.remove();
   }
 
-  function createBurnOverlay(originX: number, originY: number, height: number): HTMLElement {
+  function createBurnOverlay(
+    originX: number,
+    originY: number,
+    width: number,
+    height: number
+  ): HTMLElement {
     const fx = document.createElement('span');
     fx.className = 'tag-burn-fx';
     fx.setAttribute('aria-hidden', 'true');
@@ -105,15 +109,15 @@
     flare.className = 'tag-burn-flare';
     fx.appendChild(flare);
 
-    const front = document.createElement('span');
-    front.className = 'tag-burn-front';
-    fx.appendChild(front);
+    const smolder = document.createElement('span');
+    smolder.className = 'tag-burn-smolder';
+    fx.appendChild(smolder);
 
     for (const speck of BURN_ASH) {
       const dot = document.createElement('span');
       dot.className = speck.ember ? 'tag-burn-spark tag-burn-ember' : 'tag-burn-spark';
-      dot.style.left = `${Math.max(2, originX * speck.frac)}px`;
-      dot.style.top = `${speck.frac === 1 ? originY : Math.max(2, height * speck.top)}px`;
+      dot.style.left = `${speck.delay === 0 ? originX : Math.max(2, width * speck.frac)}px`;
+      dot.style.top = `${speck.delay === 0 ? originY : Math.max(2, height * speck.top)}px`;
       dot.style.width = `${speck.size}px`;
       dot.style.height = `${speck.size}px`;
       dot.style.backgroundColor = speck.color;
@@ -150,16 +154,13 @@
       const originY = origin
         ? Math.min(rect.height, Math.max(0, origin.y))
         : Math.max(0, rect.height / 2);
-      const startRightPct = Math.min(85, Math.max(8, ((width - originX) / width) * 100));
-
       clearBurnState(node);
       node.style.setProperty('--tag-slot-width', `${width}px`);
       node.style.setProperty('--tag-slot-flex', 'none');
       node.style.setProperty('--burn-x', `${originX}px`);
       node.style.setProperty('--burn-y', `${originY}px`);
-      node.style.setProperty('--burn-start-right', `${startRightPct}%`);
       node.setAttribute('data-burning', '');
-      node.appendChild(createBurnOverlay(originX, originY, rect.height));
+      node.appendChild(createBurnOverlay(originX, originY, width, rect.height));
     }
 
     return {
@@ -312,7 +313,7 @@
   }
 
   .tag-slot:global([data-burning]) > :global([data-tag-chip]) {
-    animation: tag-burn-consume 260ms cubic-bezier(0.35, 0, 0.7, 0.95) forwards;
+    animation: tag-ash-dissolve 260ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
   }
 
   .tag-slot :global(.tag-burn-fx) {
@@ -341,55 +342,48 @@
     animation: tag-burn-flare 110ms ease-out forwards;
   }
 
-  .tag-slot :global(.tag-burn-front) {
+  .tag-slot :global(.tag-burn-smolder) {
     position: absolute;
-    left: var(--burn-x, calc(100% - 10px));
-    top: 1px;
-    bottom: 1px;
-    width: 6px;
-    transform: translateX(-50%);
-    background: linear-gradient(
-      to left,
-      transparent 0%,
-      color-mix(in srgb, #181825 90%, transparent) 20%,
-      color-mix(in srgb, #313244 85%, transparent) 46%,
-      color-mix(in srgb, #e05a47 82%, transparent) 72%,
-      color-mix(in srgb, #fab387 88%, transparent) 86%,
-      transparent 100%
+    inset: 0;
+    border-radius: 9999px;
+    border: 1px solid color-mix(in srgb, #e05a47 55%, transparent);
+    background: radial-gradient(
+      ellipse at var(--burn-x, calc(100% - 10px)) var(--burn-y, 50%),
+      color-mix(in srgb, #fab387 28%, transparent) 0%,
+      color-mix(in srgb, #45475a 45%, transparent) 52%,
+      color-mix(in srgb, #181825 70%, transparent) 100%
     );
-    filter: drop-shadow(0 0 1.5px color-mix(in srgb, #e05a47 70%, transparent));
-    border-radius: 60% 40% 45% 55% / 50% 50% 50% 50%;
-    animation: tag-burn-sweep 265ms cubic-bezier(0.35, 0, 0.7, 0.95) forwards;
+    opacity: 0;
+    animation: tag-smolder-glow 240ms ease-out forwards;
   }
 
   .tag-slot :global(.tag-burn-spark) {
     position: absolute;
     border-radius: 35% 65% 55% 45%;
     opacity: 0;
-    animation: tag-spark-rise 230ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    animation: tag-spark-rise 260ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
   }
 
   .tag-slot :global(.tag-burn-ember) {
     border-radius: 9999px;
-    box-shadow: 0 0 2px color-mix(in srgb, #e05a47 80%, transparent);
+    box-shadow: 0 0 2px color-mix(in srgb, #e05a47 75%, transparent);
   }
 
-  @keyframes tag-burn-consume {
+  @keyframes tag-ash-dissolve {
     0% {
-      clip-path: inset(0 0% 0 0);
-      filter: saturate(1) brightness(1);
+      opacity: 1;
+      transform: scale(1);
+      filter: saturate(1) brightness(1) blur(0);
     }
-    14% {
-      clip-path: inset(0 var(--burn-start-right, 12%) 0 0);
-      filter: saturate(0.55) brightness(0.86);
-    }
-    82% {
-      clip-path: inset(0 92% 0 0);
-      filter: saturate(0.3) brightness(0.72);
+    38% {
+      opacity: 0.72;
+      transform: scale(0.985);
+      filter: saturate(0.25) brightness(0.75) blur(0.3px);
     }
     100% {
-      clip-path: inset(0 100% 0 0);
-      filter: saturate(0.2) brightness(0.65);
+      opacity: 0;
+      transform: scale(0.95);
+      filter: saturate(0.05) brightness(0.5) blur(1.2px);
     }
   }
 
@@ -408,24 +402,15 @@
     }
   }
 
-  @keyframes tag-burn-sweep {
+  @keyframes tag-smolder-glow {
     0% {
-      left: var(--burn-x, calc(100% - 10px));
       opacity: 0;
-      transform: translateX(-50%) scaleY(0.5);
     }
-    12% {
-      opacity: 0.95;
-      transform: translateX(-50%) scaleY(1);
-    }
-    85% {
-      opacity: 0.85;
-      transform: translateX(-50%) scaleY(0.94);
+    28% {
+      opacity: 0.9;
     }
     100% {
-      left: -2px;
       opacity: 0;
-      transform: translateX(-50%) scaleY(0.3);
     }
   }
 
