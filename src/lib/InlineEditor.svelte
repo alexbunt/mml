@@ -206,7 +206,7 @@
         event.currentTarget instanceof HTMLElement
           ? event.currentTarget.querySelectorAll<HTMLElement>('input, select, textarea, button')
           : []
-      );
+      ).filter((el) => !el.closest('[inert]'));
       const index = controls.indexOf(event.target as HTMLElement);
       if (!multiline || (event.shiftKey ? index === 0 : index === controls.length - 1)) {
         event.preventDefault();

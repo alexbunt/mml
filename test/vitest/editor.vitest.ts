@@ -328,15 +328,129 @@ describe('Editor.svelte', () => {
 
     expect(screen.queryByRole('button', { name: /save/i })).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Remove tag old' }));
-    await fireEvent.input(screen.getByLabelText('Tags'), {
+    const tagsInput = screen.getByLabelText('Tags');
+    await fireEvent.input(tagsInput, {
       target: { value: '  sci-fi , noir, sci-fi , , classic  ' }
     });
+    await fireEvent.keyDown(tagsInput, { key: 'Enter' });
 
     await screen.findByText('Changes saved');
     expect(saveEntryTracking).toHaveBeenCalledTimes(1);
     expect(saveEntryTracking.mock.calls[0][1].tags).toEqual(['sci-fi', 'noir', 'classic']);
     expect(screen.getByRole('dialog', { name: 'Edit movie' })).toBeTruthy();
     expect(close).not.toHaveBeenCalled();
+  });
+
+  it('does not autosubmit uncommitted tag text on autosave and commits it only on Enter, comma, or close', async () => {
+    vi.useFakeTimers();
+    const initial = makeLibraryEntry({}, { tags: ['existing'] });
+    const { library, saveEntryTracking } = makeLibrary();
+    const close = vi.fn();
+    render(Editor, { library, initial, close });
+
+    const tags = screen.getByLabelText<HTMLInputElement>('Tags');
+    await fireEvent.input(tags, { target: { value: 's' } });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(saveEntryTracking).not.toHaveBeenCalled();
+    expect(tags.value).toBe('s');
+
+    // Autosaving another field must not commit or wipe the in-progress tag draft.
+    await fireEvent.input(screen.getByLabelText('Review'), { target: { value: 'Draft review' } });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(saveEntryTracking).toHaveBeenCalledTimes(1);
+    expect(saveEntryTracking.mock.calls[0][1].tags).toEqual(['existing']);
+    expect(tags.value).toBe('s');
+
+    await fireEvent.input(tags, { target: { value: 'sci-fi' } });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(saveEntryTracking).toHaveBeenCalledTimes(1);
+    expect(tags.value).toBe('sci-fi');
+
+    // Explicit close commits any remaining tag draft before saving.
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saveEntryTracking).toHaveBeenCalledTimes(2);
+    expect(saveEntryTracking.mock.calls[1][1].tags).toEqual(['existing', 'sci-fi']);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('keeps modal controls interactive during autosave and preserves concurrent tag edits', async () => {
+    vi.useFakeTimers();
+    const initial = makeLibraryEntry({}, { tags: ['alpha', 'beta'] });
+    const { library, saveEntryTracking } = makeLibrary();
+    const firstWrite = Promise.withResolvers<Tracking>();
+    saveEntryTracking.mockReturnValueOnce(firstWrite.promise);
+
+    render(Editor, { library, initial, close: vi.fn() });
+
+    const status = screen.getByLabelText<HTMLSelectElement>('Status');
+    const review = screen.getByLabelText<HTMLTextAreaElement>('Review');
+    const tags = screen.getByLabelText<HTMLInputElement>('Tags');
+
+    await fireEvent.input(tags, { target: { value: 'gamma,' } });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(saveEntryTracking).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Saving…')).toBeTruthy();
+
+    // Background autosave must not disable inputs or lock the tag field (no modal flash).
+    expect(status.disabled).toBe(false);
+    expect(review.disabled).toBe(false);
+    expect(tags.readOnly).toBe(false);
+    expect(tags.disabled).toBe(false);
+
+    // User can continue deleting and adding tags while the first save is still in flight.
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove tag alpha' }));
+    await fireEvent.input(tags, { target: { value: 'delta' } });
+
+    const [, firstPayload] = saveEntryTracking.mock.calls[0];
+    firstWrite.resolve({
+      ...firstPayload,
+      version: initial.tracking.version + 1,
+      updatedAt: new Date(Date.parse(firstPayload.updatedAt) + 1).toISOString()
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Uncommitted draft and concurrent deletion survive the in-flight save completing.
+    expect(tags.value).toBe('delta');
+    expect(screen.queryByRole('button', { name: 'Remove tag alpha' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Remove tag gamma' })).toBeTruthy();
+
+    await fireEvent.keyDown(tags, { key: 'Enter' });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(saveEntryTracking).toHaveBeenCalledTimes(2);
+    expect(saveEntryTracking.mock.calls[1][1].tags).toEqual(['beta', 'gamma', 'delta']);
+    expect(saveEntryTracking.mock.calls[1][2]?.base.version).toBe(initial.tracking.version + 1);
+  });
+
+  it('animates tag additions and deletions without blocking continued typing or deleting', async () => {
+    vi.useFakeTimers();
+    const { library } = makeLibrary();
+    render(Editor, {
+      library,
+      initial: makeLibraryEntry({}, { tags: ['alpha', 'beta'] }),
+      close: vi.fn()
+    });
+
+    const tags = screen.getByLabelText<HTMLInputElement>('Tags');
+    const removeAlpha = screen.getByRole('button', { name: 'Remove tag alpha' });
+    const alphaSlot = removeAlpha.closest('.tag-slot') as HTMLElement;
+
+    await fireEvent.click(removeAlpha);
+    // Mid-outro (before 150ms completes): exiting chip is inert/non-blocking while still animating out.
+    await vi.advanceTimersByTimeAsync(50);
+    expect(alphaSlot.hasAttribute('inert')).toBe(true);
+    expect(alphaSlot.getAttribute('aria-hidden')).toBe('true');
+    expect(screen.queryByRole('button', { name: 'Remove tag alpha' })).toBeNull();
+
+    // User can immediately delete another tag and add a new tag while the first is still animating out.
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove tag beta' }));
+    await fireEvent.input(tags, { target: { value: 'gamma,' } });
+    expect(screen.getByRole('button', { name: 'Remove tag gamma' })).toBeTruthy();
+
+    // Once transitions finish, exited nodes are removed from the DOM cleanly.
+    await vi.advanceTimersByTimeAsync(200);
+    expect(alphaSlot.isConnected).toBe(false);
+    expect(screen.getByRole('button', { name: 'Remove tag gamma' })).toBeTruthy();
   });
 
   it('turns typed comma-delimited tags into removable Catppuccin Mocha chips and autosaves', async () => {
@@ -1373,7 +1487,9 @@ describe('Editor.svelte', () => {
     await fireEvent.click(screen.getByRole('radio', { name: '4.5 stars' }));
     expect(screen.getByText('4.5 / 5')).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'Favourite' }));
-    await fireEvent.input(screen.getByLabelText('Tags'), { target: { value: 'pilot, thriller' } });
+    const episodeTags = screen.getByLabelText('Tags');
+    await fireEvent.input(episodeTags, { target: { value: 'pilot, thriller' } });
+    await fireEvent.keyDown(episodeTags, { key: 'Enter' });
     await fireEvent.input(screen.getByLabelText('Review'), {
       target: { value: 'Great opening scene' }
     });

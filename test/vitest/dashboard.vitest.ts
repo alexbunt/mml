@@ -2412,8 +2412,15 @@ describe('Dashboard.svelte', () => {
     await fireEvent.input(tagInput, { target: { value: 'classic,' } });
     expect(tagInput.value).toBe('');
     expect(screen.getByRole('button', { name: 'Remove tag classic' })).toBeTruthy();
-    await fireEvent.click(screen.getByRole('button', { name: 'Remove tag noir' }));
+    const removeNoir = screen.getByRole('button', { name: 'Remove tag noir' });
+    const noirSlot = removeNoir.closest('.tag-slot') as HTMLElement;
+    await fireEvent.click(removeNoir);
     expect(screen.queryByRole('button', { name: 'Remove tag noir' })).toBeNull();
+    expect(noirSlot.hasAttribute('inert')).toBe(true);
+    // User can keep typing and deleting other tags immediately while the chip animates out.
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove tag sci-fi' }));
+    await fireEvent.input(tagInput, { target: { value: 'drama,' } });
+    expect(screen.getByRole('button', { name: 'Remove tag drama' })).toBeTruthy();
   });
 
   it('shows interactive status bar in card and table views, supports sort drag-reorder, and toggles in Display', async () => {

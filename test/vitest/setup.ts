@@ -25,18 +25,54 @@ if (typeof HTMLElement !== 'undefined') {
     Element.prototype.releasePointerCapture = () => {};
   }
   if (!Element.prototype.animate) {
-    Element.prototype.animate = (() => ({
-      cancel: () => {},
-      finish: () => {},
-      pause: () => {},
-      play: () => {},
-      reverse: () => {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      finished: Promise.resolve(),
-      onfinish: null,
-      oncancel: null
-    })) as unknown as typeof Element.prototype.animate;
+    Element.prototype.animate = ((
+      _keyframes: Keyframe[] | PropertyIndexedKeyframes | null,
+      options?: number | KeyframeAnimationOptions
+    ) => {
+      const duration = typeof options === 'number' ? options : Number(options?.duration ?? 0);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let resolveFinished: (() => void) | undefined;
+      const finished = new Promise<void>((resolve) => {
+        resolveFinished = resolve;
+      });
+      const anim = {
+        currentTime: 0,
+        playState: 'running' as AnimationPlayState,
+        finished,
+        onfinish: null as ((event?: Event) => void) | null,
+        oncancel: null as ((event?: Event) => void) | null,
+        cancel: () => {
+          if (timer !== undefined) clearTimeout(timer);
+          timer = undefined;
+          anim.playState = 'idle';
+          anim.oncancel?.();
+        },
+        finish: () => {
+          if (timer !== undefined) clearTimeout(timer);
+          timer = undefined;
+          if (anim.playState === 'finished') return;
+          anim.currentTime = duration;
+          anim.playState = 'finished';
+          resolveFinished?.();
+          anim.onfinish?.();
+        },
+        pause: () => {
+          anim.playState = 'paused';
+        },
+        play: () => {
+          anim.playState = 'running';
+        },
+        reverse: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {}
+      };
+      if (duration <= 0) {
+        queueMicrotask(() => anim.finish());
+      } else {
+        timer = setTimeout(() => anim.finish(), duration);
+      }
+      return anim;
+    }) as unknown as typeof Element.prototype.animate;
   }
 
   class TestResizeObserver implements ResizeObserver {

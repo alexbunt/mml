@@ -1,6 +1,53 @@
 <script lang="ts">
+  import { cubicOut } from 'svelte/easing';
   import TagChip from './TagChip.svelte';
   import { splitTagDraft } from './tag-colors';
+
+  const CHIP_DURATION = 150;
+
+  function prefersReducedMotion(): boolean {
+    return (
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
+    );
+  }
+
+  function chipTransition(node: Element, { gap }: { gap: number }) {
+    if (prefersReducedMotion()) {
+      return { duration: 0 };
+    }
+    const savedWidth =
+      node instanceof HTMLElement
+        ? Number.parseFloat(node.style.getPropertyValue('--tag-slot-width'))
+        : Number.NaN;
+    const width =
+      Number.isFinite(savedWidth) && savedWidth > 0
+        ? savedWidth
+        : node.getBoundingClientRect().width;
+    if (width <= 0) {
+      return { duration: 0 };
+    }
+    const computedGap =
+      typeof getComputedStyle === 'function' && node.parentElement
+        ? Number.parseFloat(getComputedStyle(node.parentElement).columnGap)
+        : Number.NaN;
+    const effectiveGap = Number.isFinite(computedGap) ? computedGap : gap;
+    if (node instanceof HTMLElement) {
+      node.style.setProperty('--tag-slot-width', `${width}px`);
+      node.style.setProperty('--tag-slot-flex', 'none');
+    }
+    return {
+      duration: CHIP_DURATION,
+      easing: cubicOut,
+      css: (t: number, u: number) =>
+        `max-width: ${t * width}px; margin-right: ${-u * effectiveGap}px; opacity: ${t}; transform: scale(${0.88 + 0.12 * t}); transform-origin: left center; overflow: hidden;`
+    };
+  }
+
+  function clearTransitionState(node: HTMLElement) {
+    node.style.removeProperty('--tag-slot-width');
+    node.style.removeProperty('--tag-slot-flex');
+  }
 
   let {
     tags = $bindable<string[]>([]),
@@ -34,6 +81,7 @@
     if (locked) return;
     tags = tags.filter((tag) => tag !== target);
     onChange?.(tags);
+    ref?.focus({ preventScroll: true });
   }
 
   function commitDraft() {
@@ -95,13 +143,32 @@
   }}
 >
   {#each tags as tag (tag)}
-    <TagChip
-      {tag}
-      size={compact ? 'sm' : 'default'}
-      removable
-      disabled={locked}
-      onRemove={removeTag}
-    />
+    <span
+      class="tag-slot inline-flex max-w-full shrink-0 items-center"
+      transition:chipTransition={{ gap: compact ? 4 : 6 }}
+      onintrostart={(event) => {
+        const node = event.currentTarget;
+        node.removeAttribute('inert');
+        node.removeAttribute('aria-hidden');
+        node.style.pointerEvents = '';
+      }}
+      onintroend={(event) => clearTransitionState(event.currentTarget)}
+      onoutrostart={(event) => {
+        const node = event.currentTarget;
+        node.setAttribute('inert', '');
+        node.setAttribute('aria-hidden', 'true');
+        node.style.pointerEvents = 'none';
+      }}
+      onoutroend={(event) => clearTransitionState(event.currentTarget)}
+    >
+      <TagChip
+        {tag}
+        size={compact ? 'sm' : 'default'}
+        removable
+        disabled={locked}
+        onRemove={removeTag}
+      />
+    </span>
   {/each}
   <input
     bind:this={ref}
@@ -120,3 +187,10 @@
     onkeydown={handleKeydown}
   />
 </div>
+
+<style>
+  .tag-slot > :global([data-tag-chip]) {
+    width: var(--tag-slot-width, auto);
+    flex: var(--tag-slot-flex, 0 1 auto);
+  }
+</style>

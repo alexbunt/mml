@@ -205,6 +205,10 @@
   let tagDraft = $state('');
   let pending = $state<string>();
   let busy = $derived(pending !== undefined);
+  let savingTracking = $state(false);
+  let closing = false;
+  let active = true;
+  let lastSentDraft: Tracking | undefined;
   let message = $state('');
   let confirmDelete = $state(false);
   let originalStatus = $state<TrackingStatus>();
@@ -254,7 +258,7 @@
   let currentDraft = $derived.by((): Tracking | undefined => {
     if (!item) return undefined;
     const tracking = $state.snapshot(item.tracking);
-    tracking.tags = collectTags(tags, tagDraft);
+    tracking.tags = [...tags];
     return tracking;
   });
   let baselineJson = $derived(sourceItem ? JSON.stringify(sourceItem.tracking) : '');
@@ -271,7 +275,11 @@
 
   let displayedError = $derived(saveError || validationError);
   let trackingStatus = $derived(
-    pending === 'save' ? 'Saving…' : isDirty || displayedError ? '' : saveStatus
+    savingTracking || pending === 'track' || pending === 'save'
+      ? 'Saving…'
+      : isDirty || displayedError
+        ? ''
+        : saveStatus
   );
   let footerStatus = $derived(
     trackingStatus === 'Saving…' || customState.saving
@@ -380,7 +388,7 @@
       !canonicalSeries
     )
       return;
-    if (!(await flushAll())) return;
+    if (!(await flushAll(true))) return;
     pending = 'open';
     try {
       const existing = await library.readEntryItem(part.id);
@@ -405,7 +413,7 @@
   }
 
   async function backToSeries() {
-    if (!stashedSeries || !(await flushAll())) return;
+    if (!stashedSeries || !(await flushAll(true))) return;
     const saved = stashedSeries;
     stashedSeries = null;
     const confirmed = library.itemFor(saved.canonicalSeries.id);
@@ -441,6 +449,7 @@
       void library.refreshMedia(refreshTarget).catch(() => {});
     }
     return () => {
+      active = false;
       clearTimeout(saveTimer);
       clearTimeout(copiedTimer);
     };
@@ -483,37 +492,53 @@
     }
   }
 
-  async function flushChanges(): Promise<boolean> {
+  function commitTagDraft() {
+    if (!tagDraft.trim()) {
+      tagDraft = '';
+      return;
+    }
+    const next = collectTags(tags, tagDraft);
+    if (next.length !== tags.length || next.some((tag, i) => tag !== tags[i])) {
+      tags = next;
+    }
+    tagDraft = '';
+  }
+
+  async function flushChanges(commitPendingTags = false): Promise<boolean> {
     clearTimeout(saveTimer);
     saveTimer = undefined;
+    if (commitPendingTags) commitTagDraft();
     if (saving) {
       if (!(await saving)) return false;
-      return flushChanges();
+      return flushChanges(commitPendingTags);
     }
     if (!item || !sourceItem) return true;
     if (saveError || conflictDraft || validationError) return false;
     if (!isDirty || !currentDraft) return true;
 
     const current = $state.snapshot(item);
-    const tracking = structuredClone(currentDraft);
+    const sentDraft = structuredClone(currentDraft);
+    const tracking = structuredClone(sentDraft);
     const baseline = structuredClone(sourceItem.tracking);
     const tracked = !isUntracked;
-    saving = (async () => {
+    lastSentDraft = sentDraft;
+    const run = (async () => {
       try {
         message = '';
         normalizeTrackingDraft(current.entry, tracking, baseline);
         const parsed = libraryEntrySchema.safeParse({ entry: current.entry, tracking });
         if (!parsed.success) throw new Error(parsed.error.issues[0].message);
-        pending = 'save';
+        savingTracking = true;
         const canonical = { ...parsed.data.entry, id: library.canonicalIdOf(parsed.data.entry.id) };
         const saved = await library.saveEntryTracking(canonical, parsed.data.tracking, {
           base: baseline,
           tracked
         });
-        if (!item) return false;
-        acceptSaved(saved);
+        if (!active || !item) return false;
+        acceptSaved(saved, sentDraft);
         return true;
       } catch (error) {
+        if (!active) return false;
         saveError = (error instanceof Error && error.message) || 'Could not save changes.';
         if (error && typeof error === 'object' && 'status' in error && error.status === 409) {
           conflictDraft = JSON.stringify(tracking, null, 2);
@@ -523,21 +548,59 @@
         saveStatus = '';
         return false;
       } finally {
-        pending = undefined;
+        savingTracking = false;
+        saving = undefined;
       }
     })();
-    const result = await saving;
-    saving = undefined;
-    return result;
+    saving = run;
+    return run;
   }
 
-  function acceptSaved(saved: Tracking) {
-    if (!item) return;
+  function acceptSaved(saved: Tracking, sentDraft?: Tracking) {
+    if (!item || !active) return;
+    const editedWhileSaving = sentDraft !== undefined && draftJson !== JSON.stringify(sentDraft);
     item.entry.id = saved.entryId;
+    if (editedWhileSaving && sentDraft) {
+      sourceItem = {
+        ...$state.snapshot(item),
+        tracking: structuredClone(saved)
+      } as EditableItem;
+      item.tracking.entryId = saved.entryId;
+      item.tracking.version = saved.version;
+      item.tracking.updatedAt = saved.updatedAt;
+      if (
+        item.tracking.status === sentDraft.status &&
+        item.tracking.queueOrder === sentDraft.queueOrder
+      ) {
+        item.tracking.queueOrder = saved.queueOrder;
+      }
+      isUntracked = saved.deleted;
+      if (item.tracking.status === sentDraft.status) {
+        originalStatus = saved.status;
+        if (JSON.stringify(item.tracking.history) === JSON.stringify(sentDraft.history)) {
+          originalHistory = structuredClone(saved.history);
+          autoHistory = false;
+        }
+        const sentProgress = progressValueOf({
+          entry: item.entry,
+          tracking: sentDraft
+        } as EditableItem);
+        if (progressValueOf(item) === sentProgress) {
+          originalProgress = progressValueOf(item) ?? 0;
+          autoProgress = false;
+        }
+      }
+      saveError = '';
+      conflictDraft = '';
+      retryAction = undefined;
+      saveStatus = '';
+      return;
+    }
     item.tracking = structuredClone(saved);
     sourceItem = $state.snapshot(item);
-    tags = [...saved.tags];
-    tagDraft = '';
+    if (tags.length !== saved.tags.length || tags.some((tag, i) => tag !== saved.tags[i])) {
+      tags = [...saved.tags];
+    }
     isUntracked = saved.deleted;
     originalStatus = saved.status;
     originalHistory = structuredClone(saved.history);
@@ -556,7 +619,7 @@
     pending = action;
     try {
       const result = await library.retry();
-      if (action === 'save') acceptSaved(result as Tracking);
+      if (action === 'save') acceptSaved(result as Tracking, lastSentDraft);
       else if (action === 'remove') {
         if (stashedSeries) await backToSeries();
         else close();
@@ -602,12 +665,12 @@
   }
 
   function hasPendingTracking(): boolean {
-    return Boolean(saving || isDirty);
+    return Boolean(saving || isDirty || tagDraft.trim());
   }
 
-  function flushAll(): Promise<boolean> {
-    if (!customFieldEditor?.needsFlush()) return flushChanges();
-    return Promise.all([flushChanges(), customFieldEditor.flush()]).then(
+  function flushAll(commitPendingTags = false): Promise<boolean> {
+    if (!customFieldEditor?.needsFlush()) return flushChanges(commitPendingTags);
+    return Promise.all([flushChanges(commitPendingTags), customFieldEditor.flush()]).then(
       ([trackingOk, customOk]) => trackingOk && customOk
     );
   }
@@ -618,14 +681,19 @@
       openCustomFields();
       return;
     }
-    void flushAll().then((ok) => {
+    void flushAll(true).then((ok) => {
       if (ok) openCustomFields();
     });
   }
 
   async function requestClose() {
-    if (busy || customState.saving) return;
-    if (await flushAll()) close();
+    if (busy || closing || customState.saving) return;
+    closing = true;
+    try {
+      if (await flushAll(true)) close();
+    } finally {
+      closing = false;
+    }
   }
 
   function discardAndClose() {
@@ -640,10 +708,14 @@
     clearTimeout(saveTimer);
     saveTimer = undefined;
     if (saving && !(await saving)) return;
-    const tracking = structuredClone(currentDraft);
+    if (!item || !sourceItem || !isUntracked || !currentDraft) return;
+    commitTagDraft();
+    const sentDraft = structuredClone(currentDraft);
+    const tracking = structuredClone(sentDraft);
     tracking.deleted = false;
     const baseline = structuredClone(sourceItem.tracking);
-    pending = 'save';
+    lastSentDraft = sentDraft;
+    pending = 'track';
     saveError = '';
     try {
       const canonical = { ...item.entry, id: library.canonicalIdOf(item.entry.id) };
@@ -653,7 +725,7 @@
         base: baseline,
         tracked: false
       });
-      acceptSaved(saved);
+      acceptSaved(saved, sentDraft);
     } catch (error) {
       saveError = (error instanceof Error && error.message) || 'Could not save changes.';
       if (library.retryableWrite) retryAction = 'save';
@@ -865,7 +937,7 @@
       onmanage={openCustomFields ? () => void manageCustomFields() : undefined}
     />
     <div
-      class="sticky -bottom-4.5 -mb-3 flex items-center justify-between gap-3 border-t border-border bg-popover py-3 sm:-bottom-6"
+      class="sticky -bottom-4.5 -mb-3 flex min-h-15 items-center justify-between gap-3 border-t border-border bg-popover py-3 sm:-bottom-6"
     >
       {#if !isUntracked}
         <Button
