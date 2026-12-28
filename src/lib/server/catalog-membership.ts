@@ -2,9 +2,12 @@ import { and, eq, sql } from 'drizzle-orm';
 import type { CatalogEntry } from '../catalog';
 import { newTracking, type LibraryEntry } from '../tracking';
 import { trackingColumns, trackingValues } from './catalog';
-import type { DbTransaction } from './db';
+import { lockAdvisory, type DbTransaction } from './db';
 import { catalog, tracking } from './movie-schema';
-import { lockTrackingOwner } from './notes';
+
+export async function lockTrackingOwner(tx: DbTransaction, userId: string) {
+  await lockAdvisory(tx, `tracking:${userId}`);
+}
 
 export async function appendQueueOrder(tx: DbTransaction, userId: string): Promise<number> {
   const rows = await tx

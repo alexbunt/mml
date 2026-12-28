@@ -71,7 +71,6 @@
   let {
     library,
     onOpenEntry,
-    onEditNotes,
     onEditCustomFields,
     onClose,
     onBusy,
@@ -89,7 +88,6 @@
       | 'importTmdbSeries'
     >;
     onOpenEntry: (entry: MediaEntry) => void;
-    onEditNotes: (entry: MediaEntry) => void;
     onEditCustomFields: (entry: MediaEntry) => void;
     onClose: () => void;
     onBusy?: (busy: boolean) => void;
@@ -421,15 +419,6 @@
         </button>
         {#if !row.inLibrary}
           <div class="flex flex-wrap items-center gap-3 px-2 pb-1">
-            <Button
-              variant="link"
-              size="sm"
-              class="h-auto px-0 py-0.5"
-              disabled={busy}
-              onclick={() => onEditNotes(row.candidate)}
-            >
-              Edit notes
-            </Button>
             <Button
               variant="link"
               size="sm"

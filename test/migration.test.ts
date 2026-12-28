@@ -33,7 +33,6 @@ import {
   mediaExplorers,
   ownership,
   ownershipMutations,
-  privateNotes,
   tracking
 } from '../src/lib/server/movie-schema';
 import type { LibraryEntry } from '../src/lib/tracking';
@@ -96,7 +95,6 @@ test.skipIf(!integration)(
         expect(await db.select().from(catalog)).toEqual([]);
         expect(await db.select().from(catalogReferences)).toEqual([]);
         expect(await db.select().from(tracking)).toEqual([]);
-        expect(await db.select().from(privateNotes)).toEqual([]);
         expect(await db.select().from(mediaExplorers)).toEqual([]);
         expect(await db.select().from(explorerMutations)).toEqual([]);
         expect(await db.select().from(catalogMutations)).toEqual([]);
@@ -222,6 +220,7 @@ test.skipIf(!integration)(
         await execMigrationFile(sql, 'drizzle/0017_custom_fields.sql');
         await execMigrationFile(sql, 'drizzle/0018_quick_spectrum.sql');
         await execMigrationFile(sql, 'drizzle/0019_server_hygiene_and_indexes.sql');
+        await execMigrationFile(sql, 'drizzle/0020_drop_private_notes.sql');
         const legacyReceipts = await sql`
           SELECT "payload" FROM "tracking_mutations" WHERE "user_id" = ${aliceId} AND "id" = ${keyA}
         `;
@@ -274,10 +273,11 @@ test.skipIf(!integration)(
           editions: []
         });
 
-        expect(await db.select().from(privateNotes).orderBy(privateNotes.userId)).toEqual([
-          { userId: aliceId, entryId: tmdbEntryId, notes: 'edit A', version: 1 },
-          { userId: bobId, entryId: tmdbEntryId, notes: 'bob removed', version: 1 }
-        ]);
+        const privateNotesTable = await sql`
+          SELECT table_name FROM information_schema.tables
+          WHERE table_schema = 'public' AND table_name = 'private_notes'
+        `;
+        expect(privateNotesTable).toHaveLength(0);
         const notesColumn = await sql`
           SELECT column_name FROM information_schema.columns
           WHERE table_schema = 'public' AND table_name = 'tracking' AND column_name = 'notes'
@@ -298,7 +298,6 @@ test.skipIf(!integration)(
           priority: 'high',
           rating: 8.5,
           favourite: true,
-          notes: 'edit A',
           review: '',
           tags: ['anime', 'thriller'],
           progress: { format: 'movie', minutes: 35 },
@@ -322,7 +321,6 @@ test.skipIf(!integration)(
         expect(bobRetained.tracking).toMatchObject({
           entryId: tmdbEntryId,
           deleted: true,
-          notes: 'bob removed',
           version: 2
         });
 
@@ -498,9 +496,6 @@ test.skipIf(!integration)(
         expect(await db.select().from(ownership)).toEqual([{ userId: aliceId, editionId }]);
         expect(await db.select().from(ownershipMutations)).toEqual([
           { userId: aliceId, id: keyA, payload: null }
-        ]);
-        expect(await db.select().from(privateNotes)).toEqual([
-          { userId: aliceId, entryId: tmdbEntryId, notes: 'edit A', version: 1 }
         ]);
       } finally {
         await sql.end();

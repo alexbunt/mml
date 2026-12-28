@@ -179,24 +179,6 @@ export const tracking = pgTable(
   ]
 );
 
-export const privateNotes = pgTable(
-  'private_notes',
-  {
-    userId: text('user_id')
-      .notNull()
-      .references(() => user.id, { onDelete: 'cascade' }),
-    entryId: uuid('entry_id')
-      .notNull()
-      .references(() => catalog.id, { onDelete: 'cascade' }),
-    notes: text().notNull(),
-    version: integer().notNull()
-  },
-  (table) => [
-    primaryKey({ columns: [table.userId, table.entryId] }),
-    index('private_notes_entry_id_idx').on(table.entryId)
-  ]
-);
-
 export const mediaExplorers = pgTable(
   'media_explorers',
   {

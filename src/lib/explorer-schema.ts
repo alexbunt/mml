@@ -123,7 +123,8 @@ export const explorerQueryConfigSchema = z.strictObject({
   filter: boundedFilterSchema,
   sorts: z.array(sortRuleSchema).max(20),
   groups: z.array(groupRuleSchema).max(20).optional(),
-  limit: z.number().int().positive().safe().nullable().optional()
+  limit: z.number().int().positive().safe().nullable().optional(),
+  moveLeadingThe: z.boolean().default(true)
 });
 export type ExplorerQueryConfig = z.infer<typeof explorerQueryConfigSchema>;
 
@@ -151,14 +152,24 @@ function defaultCardSettings(): z.infer<typeof cardSettingsSchema> {
 
 // Future display tickets extend cardSettings (#98), tableSettings (#99),
 // and shared top-level keys renderers (#98), actions (#102), hierarchy (#105), formatting (#108).
-export const explorerDisplayConfigSchema = z.strictObject({
+const baseExplorerDisplayConfigSchema = z.strictObject({
   layout: z.enum(explorerLayoutValues),
   cardSettings: z.union([cardSettingsSchema, z.strictObject({}).transform(defaultCardSettings)]),
   tableSettings: z.strictObject({}),
-  statusBar: z.boolean().default(true),
-  moveLeadingThe: z.boolean().default(true)
+  statusBar: z.boolean().default(true)
 });
-export type ExplorerDisplayConfig = z.infer<typeof explorerDisplayConfigSchema>;
+export const explorerDisplayConfigSchema = z.union([
+  baseExplorerDisplayConfigSchema,
+  baseExplorerDisplayConfigSchema
+    .extend({ moveLeadingThe: z.boolean() })
+    .transform(({ layout, cardSettings, tableSettings, statusBar }) => ({
+      layout,
+      cardSettings,
+      tableSettings,
+      statusBar
+    }))
+]);
+export type ExplorerDisplayConfig = z.infer<typeof baseExplorerDisplayConfigSchema>;
 
 const explorerConfigV4Schema = z.strictObject({
   version: z.literal(4),
@@ -270,7 +281,8 @@ export const explorerFilterPresetConfigSchema = z.union([
     selectedIds,
     search,
     filter,
-    sorts
+    sorts,
+    moveLeadingThe: true
   }))
 ]);
 
@@ -278,11 +290,19 @@ export const explorerFilterPresetConfigSchema = z.union([
 const explorerWorkingV5Schema = z.strictObject({
   version: z.literal(EXPLORER_CONFIG_VERSION),
   query: explorerQueryConfigSchema,
-  display: explorerDisplayConfigSchema,
+  display: baseExplorerDisplayConfigSchema,
   appliedPresetId: uuid.optional(),
   appliedDisplayPresetId: uuid.optional()
 });
 export type ExplorerWorking = z.infer<typeof explorerWorkingV5Schema>;
+
+const legacyWorkingV5DisplayLeadingTheSchema = z.strictObject({
+  version: z.literal(EXPLORER_CONFIG_VERSION),
+  query: explorerQueryConfigSchema.extend({ moveLeadingThe: z.boolean().optional() }),
+  display: baseExplorerDisplayConfigSchema.extend({ moveLeadingThe: z.boolean() }),
+  appliedPresetId: uuid.optional(),
+  appliedDisplayPresetId: uuid.optional()
+});
 
 const legacyWorkingSchema = z.union([
   explorerConfigV4Schema.extend({ appliedPresetId: uuid.optional() }),
@@ -296,6 +316,17 @@ const legacyWorkingSchema = z.union([
 
 export const explorerWorkingSchema = z.union([
   explorerWorkingV5Schema,
+  legacyWorkingV5DisplayLeadingTheSchema.transform(
+    ({
+      query,
+      display: { moveLeadingThe: legacyLeadingThe, ...display },
+      ...rest
+    }): ExplorerWorking => ({
+      ...rest,
+      query: { ...query, moveLeadingThe: query.moveLeadingThe ?? legacyLeadingThe },
+      display
+    })
+  ),
   legacyWorkingSchema.transform(
     ({
       selectedIds,
@@ -307,13 +338,12 @@ export const explorerWorkingSchema = z.union([
       appliedPresetId
     }): ExplorerWorking => ({
       version: EXPLORER_CONFIG_VERSION,
-      query: { selectedIds, search, filter, sorts },
+      query: { selectedIds, search, filter, sorts, moveLeadingThe: true },
       display: {
         layout,
         cardSettings: defaultCardSettings(),
         tableSettings,
-        statusBar: true,
-        moveLeadingThe: true
+        statusBar: true
       },
       ...(appliedPresetId ? { appliedPresetId } : {})
     })
@@ -484,7 +514,8 @@ export function defaultExplorerQueryConfig(tracked: boolean | null = true): Expl
     selectedIds: null,
     search: '',
     filter: withTracking({ kind: 'group', op: 'all', children: [] }, tracked),
-    sorts: [legacySort('Recent')]
+    sorts: [legacySort('Recent')],
+    moveLeadingThe: true
   };
 }
 
@@ -495,8 +526,7 @@ export function defaultExplorerDisplayConfig(
     layout,
     cardSettings: defaultCardSettings(),
     tableSettings: {},
-    statusBar: true,
-    moveLeadingThe: true
+    statusBar: true
   };
 }
 

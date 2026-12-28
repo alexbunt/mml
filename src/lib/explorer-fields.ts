@@ -283,8 +283,7 @@ const fieldCliAliases: Readonly<Record<string, readonly string[]>> = {
   tag: ['tags'],
   favourite: ['favorite', 'fav'],
   recent: ['updated-at', 'updated'],
-  'catalog.classifications': ['classification'],
-  'tracking.notes': ['note']
+  'catalog.classifications': ['classification']
 };
 
 function deriveCliFlagCandidate(id: string, key: string, path: readonly string[]): string {

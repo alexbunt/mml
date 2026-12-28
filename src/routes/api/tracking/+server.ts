@@ -12,7 +12,7 @@ import {
 } from '#lib/tv.ts';
 import { jsonError, parseIdempotentBody, uuidSchema } from '#lib/server/api.ts';
 import { catalogEntryColumns, trackingColumns, trackingValues } from '#lib/server/catalog.ts';
-import { appendQueueOrder } from '#lib/server/catalog-membership.ts';
+import { appendQueueOrder, lockTrackingOwner } from '#lib/server/catalog-membership.ts';
 import {
   accessibleEntry,
   isAccessibleInAncestors,
@@ -20,8 +20,7 @@ import {
   unblockedCatalogCondition
 } from '#lib/server/catalog-visibility.ts';
 import { db, type DbTransaction } from '#lib/server/db.ts';
-import { catalog, privateNotes, tracking, trackingMutations } from '#lib/server/movie-schema.ts';
-import { lockTrackingOwner, writeTrackingNotes } from '#lib/server/notes.ts';
+import { catalog, tracking, trackingMutations } from '#lib/server/movie-schema.ts';
 
 const batchSchema = z.discriminatedUnion('kind', [
   z.strictObject({
@@ -44,11 +43,6 @@ const batchSchema = z.discriminatedUnion('kind', [
   })
 ]);
 
-const joinedTrackingColumns = {
-  ...trackingColumns,
-  notes: sql<string>`coalesce(${privateNotes.notes}, '')`
-};
-
 async function currentRows(
   tx: DbTransaction,
   userId: string,
@@ -56,13 +50,9 @@ async function currentRows(
 ): Promise<LibraryEntry[]> {
   if (!ids.length) return [];
   const rows = await tx
-    .select({ entry: catalogEntryColumns, tracking: joinedTrackingColumns })
+    .select({ entry: catalogEntryColumns, tracking: trackingColumns })
     .from(tracking)
     .innerJoin(catalog, eq(catalog.id, tracking.entryId))
-    .leftJoin(
-      privateNotes,
-      and(eq(privateNotes.userId, tracking.userId), eq(privateNotes.entryId, tracking.entryId))
-    )
     .where(
       and(eq(tracking.userId, userId), inArray(tracking.entryId, ids), unblockedCatalogCondition)
     );
@@ -143,8 +133,6 @@ async function saveTracking(
       entryId: next.entryId,
       version
     });
-  if (!current || current.tracking.notes !== next.notes)
-    await writeTrackingNotes(tx, userId, next.entryId, next.notes, !current);
 }
 
 export const GET: RequestHandler = async ({ locals, request }) => {
@@ -164,15 +152,11 @@ export const GET: RequestHandler = async ({ locals, request }) => {
   const rows = await db
     .select({
       entry: catalogEntryColumns,
-      tracking: joinedTrackingColumns,
+      tracking: trackingColumns,
       revision: catalog.revision
     })
     .from(tracking)
     .innerJoin(catalog, eq(catalog.id, tracking.entryId))
-    .leftJoin(
-      privateNotes,
-      and(eq(privateNotes.userId, tracking.userId), eq(privateNotes.entryId, tracking.entryId))
-    )
     .where(and(eq(tracking.userId, userId), unblockedCatalogCondition));
   const etag = `W/"tracking-${rows.length}-${rows.reduce((sum, row) => sum + row.tracking.version, 0)}-${rows.reduce((sum, row) => sum + row.revision, 0)}"`;
   return Response.json(

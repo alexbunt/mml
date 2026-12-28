@@ -26,14 +26,7 @@ import {
 } from '../tv';
 import { db, type DbExecutor } from './db';
 import { isAccessibleInAncestors, lockCatalogAncestors } from './catalog-visibility';
-import {
-  catalog,
-  catalogReferences,
-  editions,
-  fetchJobs,
-  privateNotes,
-  tracking
-} from './movie-schema';
+import { catalog, catalogReferences, editions, fetchJobs, tracking } from './movie-schema';
 import { enqueueFetchJob, PRIORITY_IMPORT } from './fetch-queue';
 import type { TmdbEpisodeDetail, TmdbSeasonDetail, TmdbSeriesDetail } from './tmdb';
 
@@ -96,11 +89,6 @@ export const trackingColumns = {
   rating: tracking.rating,
   favourite: tracking.favourite,
   review: tracking.review,
-  notes: sql<string>`coalesce((select ${privateNotes.notes} from ${privateNotes}
-    where ${privateNotes.userId} = ${tracking}."user_id"
-      and ${privateNotes.entryId} = ${tracking}."entry_id"
-      and exists (select 1 from ${catalog} where ${catalog.id} = ${tracking}."entry_id"
-        and not ${catalog.blocked})), '')`,
   tags: tracking.tags,
   progress: tracking.progress,
   queueOrder: tracking.queueOrder,

@@ -107,13 +107,6 @@ function makeLibrary(
     itemFor,
     canonicalIdOf: (id: string) => id,
     readEntryItem: async (id: string) => itemFor(id),
-    readNotes: vi.fn<Library['readNotes']>().mockImplementation(async (entryId) => ({
-      entryId,
-      notes: '',
-      version: 0
-    })),
-    saveNotes: vi.fn<Library['saveNotes']>(),
-    retryNotes: vi.fn<Library['retryNotes']>(),
     request,
     add,
     importTmdbSeries,
@@ -204,28 +197,6 @@ describe('Editor.svelte', () => {
     expect(library.refreshMedia).not.toHaveBeenCalled();
   });
 
-  it('saves first tracking without reading private notes', async () => {
-    const series: Extract<CatalogEntry, { format: 'series' }> = {
-      id: crypto.randomUUID(),
-      format: 'series',
-      title: 'Untracked series',
-      year: 2022,
-      poster: null,
-      overview: '',
-      classifications: [],
-      references: [],
-      metadata: { seriesStatus: 'ongoing' }
-    };
-    const { library, saveEntryTracking } = makeLibrary({ catalog: [series] });
-    library.readNotes.mockRejectedValue(new Error('Notes unavailable'));
-    render(Editor, { library, initial: null, untracked: series, close: vi.fn() });
-    await fireEvent.click(screen.getByRole('tab', { name: 'Details' }));
-    await fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'in-progress' } });
-    await screen.findByText('Changes saved');
-    expect(library.readNotes).not.toHaveBeenCalled();
-    expect(saveEntryTracking).toHaveBeenCalledOnce();
-  });
-
   it.each([
     { runtime: 120, minutes: 30, expected: 120 },
     { runtime: 120, minutes: 150, expected: 120 },
@@ -240,8 +211,8 @@ describe('Editor.svelte', () => {
       const { library, saveEntryTracking } = makeLibrary();
       render(Editor, { library, initial, close: vi.fn() });
 
-      await fireEvent.input(screen.getByLabelText('Private notes'), {
-        target: { value: 'Updated notes' }
+      await fireEvent.input(screen.getByLabelText('Review'), {
+        target: { value: 'Updated review' }
       });
       await screen.findByText('Changes saved');
 
@@ -250,7 +221,7 @@ describe('Editor.svelte', () => {
       expect(entry.metadata).toMatchObject({ runtime });
       expect(tracking).toMatchObject({
         status: 'completed',
-        notes: 'Updated notes',
+        review: 'Updated review',
         progress: { format: 'movie', minutes: expected }
       });
     }
@@ -319,38 +290,33 @@ describe('Editor.svelte', () => {
     expect(screen.queryByText(/Viewing history/)).toBeNull();
 
     // Persist a real change alongside the reverted fields.
-    await fireEvent.input(screen.getByLabelText('Private notes'), {
+    await fireEvent.input(screen.getByLabelText('Review'), {
       target: { value: 'Keep for later' }
     });
     await screen.findByText('Changes saved');
     expect(saveEntryTracking).toHaveBeenCalledTimes(1);
     expect(saveEntryTracking.mock.calls[0][1]).toMatchObject({
       status: 'backlog',
-      notes: 'Keep for later',
+      review: 'Keep for later',
       history: [],
       progress: { format: 'movie', minutes: 10 }
     });
   });
 
-  it('saves and clears review independently of private notes', async () => {
-    const initial = makeLibraryEntry({}, { notes: 'Private', review: 'Original review' });
+  it('saves and clears review', async () => {
+    const initial = makeLibraryEntry({}, { review: 'Original review' });
     const { library, saveEntryTracking } = makeLibrary();
     render(Editor, { library, initial, close: vi.fn() });
 
     await fireEvent.input(screen.getByLabelText('Review'), { target: { value: 'New review' } });
     await screen.findByText('Changes saved');
     expect(saveEntryTracking.mock.lastCall?.[1]).toMatchObject({
-      notes: 'Private',
       review: 'New review'
     });
 
     await fireEvent.input(screen.getByLabelText('Review'), { target: { value: '' } });
     await screen.findByText('Changes saved');
-    expect(saveEntryTracking.mock.lastCall?.[1]).toMatchObject({ notes: 'Private', review: '' });
-
-    await fireEvent.input(screen.getByLabelText('Private notes'), { target: { value: '' } });
-    await screen.findByText('Changes saved');
-    expect(saveEntryTracking.mock.lastCall?.[1]).toMatchObject({ notes: '', review: '' });
+    expect(saveEntryTracking.mock.lastCall?.[1]).toMatchObject({ review: '' });
   });
 
   it('automatically saves trimmed, deduplicated tags without a Save button', async () => {
@@ -411,16 +377,16 @@ describe('Editor.svelte', () => {
     const close = vi.fn();
     render(Editor, { library, initial, close });
 
-    const notes = screen.getByLabelText('Private notes');
-    await fireEvent.input(notes, { target: { value: 'First draft' } });
-    await fireEvent.input(notes, { target: { value: 'Latest draft' } });
+    const review = screen.getByLabelText('Review');
+    await fireEvent.input(review, { target: { value: 'First draft' } });
+    await fireEvent.input(review, { target: { value: 'Latest draft' } });
     expect(saveEntryTracking).not.toHaveBeenCalled();
 
     await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     await vi.advanceTimersByTimeAsync(0);
     expect(saveEntryTracking).toHaveBeenCalledTimes(1);
     const [, saved] = saveEntryTracking.mock.calls[0];
-    expect(saved.notes).toBe('Latest draft');
+    expect(saved.review).toBe('Latest draft');
     expect(close).not.toHaveBeenCalled();
 
     write.resolve({ ...saved, updatedAt: new Date(Date.parse(saved.updatedAt) + 1).toISOString() });
@@ -439,20 +405,20 @@ describe('Editor.svelte', () => {
     const close = vi.fn();
     render(Editor, { library, initial: makeLibraryEntry(), close });
 
-    const notes = screen.getByLabelText<HTMLTextAreaElement>('Private notes');
-    await fireEvent.input(notes, { target: { value: 'Keep this draft' } });
+    const review = screen.getByLabelText<HTMLTextAreaElement>('Review');
+    await fireEvent.input(review, { target: { value: 'Keep this draft' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
 
     expect(await screen.findByRole('alert')).toHaveProperty(
       'textContent',
       'Could not reach the server.'
     );
-    expect(notes.value).toBe('Keep this draft');
+    expect(review.value).toBe('Keep this draft');
     expect(close).not.toHaveBeenCalled();
 
     await fireEvent.click(screen.getByRole('button', { name: 'Retry save' }));
     expect(await screen.findByText('Changes saved')).toBeTruthy();
-    expect(saveEntryTracking.mock.calls[1][1].notes).toBe('Keep this draft');
+    expect(saveEntryTracking.mock.calls[1][1].review).toBe('Keep this draft');
     expect(close).not.toHaveBeenCalled();
 
     await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
@@ -460,19 +426,19 @@ describe('Editor.svelte', () => {
   });
 
   it('lets the user discard a conflicting draft and reopen the saved version', async () => {
-    const initial = makeLibraryEntry({}, { notes: 'Original notes' });
+    const initial = makeLibraryEntry({}, { review: 'Original review' });
     const { library, saveEntryTracking } = makeLibrary();
     const conflict = 'Resolve the sync conflict before editing this entry.';
     saveEntryTracking.mockRejectedValue(new Error(conflict));
     const close = vi.fn();
     const { unmount } = render(Editor, { library, initial, close });
 
-    const notes = screen.getByLabelText<HTMLTextAreaElement>('Private notes');
-    await fireEvent.input(notes, { target: { value: 'Local draft' } });
+    const review = screen.getByLabelText<HTMLTextAreaElement>('Review');
+    await fireEvent.input(review, { target: { value: 'Local draft' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
 
     expect(await screen.findByRole('alert')).toHaveProperty('textContent', conflict);
-    expect(notes.value).toBe('Local draft');
+    expect(review.value).toBe('Local draft');
     expect(close).not.toHaveBeenCalled();
 
     await fireEvent.click(screen.getByRole('button', { name: 'Discard changes and close' }));
@@ -482,10 +448,10 @@ describe('Editor.svelte', () => {
 
     render(Editor, {
       library,
-      initial: { entry: initial.entry, tracking: { ...initial.tracking, notes: 'Server notes' } },
+      initial: { entry: initial.entry, tracking: { ...initial.tracking, review: 'Server review' } },
       close: vi.fn()
     });
-    expect(screen.getByLabelText<HTMLTextAreaElement>('Private notes').value).toBe('Server notes');
+    expect(screen.getByLabelText<HTMLTextAreaElement>('Review').value).toBe('Server review');
   });
 
   it('rejects invalid progress and history dates without closing the editor', async () => {
@@ -853,7 +819,7 @@ describe('Editor.svelte', () => {
       await fireEvent.click(newBtn);
       expect(await screen.findByRole('heading', { name: 'Aliens 1986' })).toBeTruthy();
       expect(screen.getByText('137 min')).toBeTruthy();
-      for (const field of ['Title', 'Year', 'Runtime (min)', 'Status', 'Private notes']) {
+      for (const field of ['Title', 'Year', 'Runtime (min)', 'Status', 'Review']) {
         expect(screen.queryByLabelText(field)).toBeNull();
       }
       expect(request).toHaveBeenNthCalledWith(1, 'search?q=Alien');
@@ -870,7 +836,7 @@ describe('Editor.svelte', () => {
     }
   );
 
-  it('preserves read-only TMDB metadata without a runtime while autosaving notes', async () => {
+  it('preserves read-only TMDB metadata without a runtime while autosaving review', async () => {
     const initial = makeLibraryEntry({
       title: 'Arrival',
       year: 2016,
@@ -886,11 +852,11 @@ describe('Editor.svelte', () => {
     for (const label of ['Title', 'Year', 'Runtime (min)']) {
       expect(screen.queryByLabelText(label)).toBeNull();
     }
-    await fireEvent.input(screen.getByLabelText('Private notes'), { target: { value: 'Revisit' } });
+    await fireEvent.input(screen.getByLabelText('Review'), { target: { value: 'Revisit' } });
     await screen.findByText('Changes saved');
     expect(saveEntryTracking).toHaveBeenCalledTimes(1);
     expect(saveEntryTracking.mock.calls[0][0]).toEqual(initial.entry);
-    expect(saveEntryTracking.mock.calls[0][1].notes).toBe('Revisit');
+    expect(saveEntryTracking.mock.calls[0][1].review).toBe('Revisit');
   });
 
   it('keeps a failed autosave draft and retries it before closing', async () => {
@@ -906,15 +872,15 @@ describe('Editor.svelte', () => {
     const close = vi.fn();
     render(Editor, { library, initial, close });
 
-    const notes = screen.getByLabelText<HTMLTextAreaElement>('Private notes');
-    await fireEvent.input(notes, { target: { value: 'Revisit' } });
+    const review = screen.getByLabelText<HTMLTextAreaElement>('Review');
+    await fireEvent.input(review, { target: { value: 'Revisit' } });
     await screen.findByText('Saving…');
     expect(screen.queryByText('Changes saved')).toBeNull();
 
     write.reject(new Error('Save unavailable.'));
     expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Save unavailable.');
     expect(screen.queryByText('Changes saved')).toBeNull();
-    expect(notes.value).toBe('Revisit');
+    expect(review.value).toBe('Revisit');
     expect(close).not.toHaveBeenCalled();
 
     await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
@@ -926,7 +892,7 @@ describe('Editor.svelte', () => {
     expect(saveEntryTracking).toHaveBeenCalledTimes(2);
     expect(saveEntryTracking.mock.calls[1][1]).toMatchObject({
       entryId: initial.entry.id,
-      notes: 'Revisit'
+      review: 'Revisit'
     });
   });
 
@@ -968,7 +934,7 @@ describe('Editor.svelte', () => {
       const year = screen.getByLabelText<HTMLInputElement>('Year');
       expect(title.value).toBe('solaris');
       expect(screen.queryByLabelText('Status')).toBeNull();
-      expect(screen.queryByLabelText('Private notes')).toBeNull();
+      expect(screen.queryByLabelText('Review')).toBeNull();
       await fireEvent.input(title, { target: { value: '  SOLARIS ' } });
       await fireEvent.input(year, { target: { value: '2002' } });
       expect(screen.queryByRole('status')).toBeNull();
@@ -1031,10 +997,10 @@ describe('Editor.svelte', () => {
       expect(screen.queryByLabelText(field)).toBeNull();
     }
 
-    await fireEvent.input(screen.getByLabelText('Private notes'), { target: { value: 'Revisit' } });
+    await fireEvent.input(screen.getByLabelText('Review'), { target: { value: 'Revisit' } });
     await screen.findByText('Changes saved');
     expect(saveEntryTracking).toHaveBeenCalledTimes(1);
-    expect(saveEntryTracking.mock.calls[0][1]).toEqual({ ...initial.tracking, notes: 'Revisit' });
+    expect(saveEntryTracking.mock.calls[0][1]).toEqual({ ...initial.tracking, review: 'Revisit' });
     expect(add).not.toHaveBeenCalled();
   });
 
@@ -1333,89 +1299,7 @@ describe('Editor.svelte', () => {
     await vi.waitFor(() => expect(markSeasonWatched).toHaveBeenCalledWith(season2Id));
   });
 
-  it('edits untracked TV notes without creating tracking', async () => {
-    const seriesId = crypto.randomUUID();
-    const seasonId = await partId(seriesId, 'season', 1);
-    const episodeId = await partId(seasonId, 'episode', 1);
-    const series: Extract<CatalogEntry, { format: 'series' }> = {
-      id: seriesId,
-      format: 'series',
-      title: 'Severance',
-      year: 2022,
-      poster: null,
-      overview: '',
-      classifications: [],
-      references: [],
-      metadata: { seriesStatus: 'ongoing' }
-    };
-    const season: CatalogEntry = {
-      id: seasonId,
-      format: 'season',
-      title: 'Season 1',
-      year: 2022,
-      poster: null,
-      overview: '',
-      classifications: [],
-      references: [],
-      metadata: { parentId: seriesId, number: 1 }
-    };
-    const episode: CatalogEntry = {
-      id: episodeId,
-      format: 'episode',
-      title: 'Pilot',
-      year: 2022,
-      poster: null,
-      overview: '',
-      classifications: [],
-      references: [],
-      metadata: { parentId: seasonId, number: 1, runtime: 50 }
-    };
-    const { library, saveEntryTracking } = makeLibrary({ catalog: [series, season, episode] });
-    const values = new Map<string, { notes: string; version: number }>();
-    library.readNotes.mockImplementation(async (entryId) => ({
-      entryId,
-      ...(values.get(entryId) ?? { notes: '', version: 0 })
-    }));
-    library.saveNotes.mockImplementation(async (entryId, notes, version) => {
-      const result = { entryId, notes, version: version + 1 };
-      values.set(entryId, result);
-      return result;
-    });
-
-    render(Editor, { library, initial: null, untracked: series, close: vi.fn() });
-    expect(library.readNotes).not.toHaveBeenCalled();
-    await fireEvent.click(screen.getByRole('tab', { name: 'Details' }));
-
-    async function editNotes(value: string) {
-      await fireEvent.click(screen.getByRole('button', { name: 'Edit notes' }));
-      const field = await screen.findByLabelText<HTMLTextAreaElement>('Private notes');
-      await fireEvent.input(field, { target: { value } });
-      await fireEvent.click(screen.getByRole('button', { name: 'Save notes' }));
-      await screen.findByText('Notes saved');
-      expect(field.value).toBe(value);
-      await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
-    }
-
-    await editNotes('Series note');
-    await fireEvent.click(screen.getByRole('tab', { name: 'Seasons (1)' }));
-    await fireEvent.click(screen.getByRole('button', { name: /^Season 1/ }));
-    await fireEvent.click(screen.getByRole('button', { name: /E1: Pilot/ }));
-    await editNotes('Episode note');
-    await fireEvent.click(screen.getByRole('button', { name: 'Back to Severance' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Edit Season 1' }));
-    await editNotes('Season note');
-    await fireEvent.click(screen.getByRole('button', { name: 'Edit notes' }));
-    expect((await screen.findByLabelText<HTMLTextAreaElement>('Private notes')).value).toBe(
-      'Season note'
-    );
-    expect(library.saveNotes).toHaveBeenCalledTimes(3);
-    expect(saveEntryTracking).not.toHaveBeenCalled();
-    expect(library.isInLibrary(series)).toBe(false);
-    expect(library.isInLibrary(season)).toBe(false);
-    expect(library.isInLibrary(episode)).toBe(false);
-  });
-
-  it('opens an episode and a season in the full editor with runtime validation, queue, notes, tags, and manual history edits', async () => {
+  it('opens an episode and a season in the full editor with runtime validation, queue, review, tags, and manual history edits', async () => {
     const seriesId = crypto.randomUUID();
     const season1Id = await partId(seriesId, 'season', 1);
     const ep1Id = await partId(season1Id, 'episode', 1);
@@ -1490,7 +1374,7 @@ describe('Editor.svelte', () => {
     expect(screen.getByText('4.5 / 5')).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'Favourite' }));
     await fireEvent.input(screen.getByLabelText('Tags'), { target: { value: 'pilot, thriller' } });
-    await fireEvent.input(screen.getByLabelText('Private notes'), {
+    await fireEvent.input(screen.getByLabelText('Review'), {
       target: { value: 'Great opening scene' }
     });
     await fireEvent.click(screen.getByRole('button', { name: 'Add viewing' }));
@@ -1506,7 +1390,7 @@ describe('Editor.svelte', () => {
       rating: 9,
       favourite: true,
       tags: ['pilot', 'thriller'],
-      notes: 'Great opening scene',
+      review: 'Great opening scene',
       progress: { format: 'episode', minutes: 30 },
       history: [{ started: '2026-04-01', finished: '2026-04-02' }]
     });
@@ -1522,7 +1406,7 @@ describe('Editor.svelte', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Clear rating' }));
     expect(screen.getByText('Unrated')).toBeTruthy();
     await fireEvent.click(screen.getByRole('radio', { name: '4.5 stars' }));
-    await fireEvent.input(screen.getByLabelText('Private notes'), {
+    await fireEvent.input(screen.getByLabelText('Review'), {
       target: { value: 'Best season' }
     });
 
@@ -1531,7 +1415,7 @@ describe('Editor.svelte', () => {
     expect(saveEntryTracking.mock.calls[1][0]).toEqual(season1);
     expect(saveEntryTracking.mock.calls[1][1]).toMatchObject({
       rating: 9,
-      notes: 'Best season',
+      review: 'Best season',
       progress: { format: 'season', percentage: 0 }
     });
   });
@@ -1617,9 +1501,9 @@ describe('Editor.svelte', () => {
     ).toBeTruthy();
     expect(checkbox.checked).toBe(false);
 
-    // Series notes flush when drilling into Season 1 and survive returning.
+    // Series review flushes when drilling into Season 1 and survives returning.
     await fireEvent.click(screen.getByRole('tab', { name: 'Details' }));
-    await fireEvent.input(screen.getByLabelText('Private notes'), {
+    await fireEvent.input(screen.getByLabelText('Review'), {
       target: { value: 'Series draft' }
     });
     await fireEvent.click(screen.getByRole('tab', { name: 'Seasons (2)' }));
@@ -1628,7 +1512,7 @@ describe('Editor.svelte', () => {
     // Opening an unloaded season retries the fetch even without expanding it again.
     await vi.waitFor(() => expect(loadSeasonEpisodes).toHaveBeenCalledTimes(2));
     expect(saveEntryTracking.mock.calls[0][0]).toEqual(series);
-    expect(saveEntryTracking.mock.calls[0][1].notes).toBe('Series draft');
+    expect(saveEntryTracking.mock.calls[0][1].review).toBe('Series draft');
 
     // Season progress reverts from 100 when switching Completed -> Backlog.
     const progressPct = screen.getByLabelText('Progress (%)') as HTMLInputElement;
@@ -1651,15 +1535,13 @@ describe('Editor.svelte', () => {
     expect(saveEntryTracking.mock.calls[1][0]).toEqual(season1);
     expect(saveEntryTracking.mock.calls[1][1].history).toHaveLength(2);
 
-    // Returning to series keeps Season 1 expanded and preserves series notes on Details.
+    // Returning to series keeps Season 1 expanded and preserves series review on Details.
     await fireEvent.click(screen.getByRole('button', { name: 'Back to Severance' }));
     expect(
       (await screen.findByRole('button', { name: /^Season 1/ })).getAttribute('aria-expanded')
     ).toBe('true');
     await fireEvent.click(screen.getByRole('tab', { name: 'Details' }));
-    expect((screen.getByLabelText('Private notes') as HTMLTextAreaElement).value).toBe(
-      'Series draft'
-    );
+    expect((screen.getByLabelText('Review') as HTMLTextAreaElement).value).toBe('Series draft');
   });
 
   it('shows and auto-saves custom fields inline in Details without creating Tracking, and resolves conflicts', async () => {

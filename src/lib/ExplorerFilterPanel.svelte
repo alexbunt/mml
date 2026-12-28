@@ -3,6 +3,7 @@
   import * as Alert from './components/ui/alert/index.js';
   import { Button } from './components/ui/button/index.js';
   import * as Card from './components/ui/card/index.js';
+  import { Checkbox } from './components/ui/checkbox/index.js';
   import { Input } from './components/ui/input/index.js';
   import { Label } from './components/ui/label/index.js';
   import { NativeSelect } from './components/ui/native-select/index.js';
@@ -59,6 +60,7 @@
   const activeFilter = $derived(controller.working.query.filter);
   const activeSorts = $derived(controller.working.query.sorts);
   const activeGroups = $derived(controller.working.query.groups ?? []);
+  const moveLeadingThe = $derived(controller.working.query.moveLeadingThe);
   const fieldById = $derived(new Map(context.fields.map((field) => [field.id, field])));
   const sortableFields = $derived(
     context.fields.filter((field) => field.sortable && isEnabled(field))
@@ -438,6 +440,20 @@
             {@render addButton('Add sort', !sortableFields.length, addSort)}
           </div>
         {/each}
+        <div class="flex min-h-8 items-center gap-2">
+          <Checkbox
+            id="{id}-move-leading-the"
+            checked={moveLeadingThe}
+            onCheckedChange={(checked) =>
+              controller.updateQuery({ moveLeadingThe: Boolean(checked) }, { immediate: true })}
+          />
+          <Label
+            for="{id}-move-leading-the"
+            class="cursor-pointer text-[13px] font-normal text-foreground"
+          >
+            Ignore leading "The" (treat "The Title" as "Title, The")
+          </Label>
+        </div>
       </div>
     </div>
   </fieldset>

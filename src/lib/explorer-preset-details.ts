@@ -58,7 +58,12 @@ export function filterPresetSettings(
     },
     ...(config.limit == null
       ? []
-      : [{ key: 'limit' as const, label: 'Result limit', value: String(config.limit) }])
+      : [{ key: 'limit' as const, label: 'Result limit', value: String(config.limit) }]),
+    {
+      key: 'moveLeadingThe',
+      label: 'Leading "The"',
+      value: config.moveLeadingThe ? '"Title, The"' : '"The Title"'
+    }
   ];
 }
 
@@ -73,12 +78,7 @@ export function displayPresetSettings(
       value: `${config.cardSettings.layout}, ${config.cardSettings.width}px wide (2:3), ${config.cardSettings.spacing}px spacing, ${config.cardSettings.shelfRows} shelf ${config.cardSettings.shelfRows === 1 ? 'row' : 'rows'}, ${config.cardSettings.radius}px radius, ${config.cardSettings.fit}, artwork ${config.cardSettings.artwork ? 'shown' : 'hidden'}`
     },
     { key: 'tableSettings', label: 'Table settings', value: 'Default' },
-    { key: 'statusBar', label: 'Status bar', value: config.statusBar ? 'Shown' : 'Hidden' },
-    {
-      key: 'moveLeadingThe',
-      label: 'Leading "The"',
-      value: config.moveLeadingThe ? '"Title, The"' : '"The Title"'
-    }
+    { key: 'statusBar', label: 'Status bar', value: config.statusBar ? 'Shown' : 'Hidden' }
   ];
 }
 

@@ -17,7 +17,7 @@ The dev environment is managed with Nix `devenv` (`devenv.nix`, `devenv.yaml`).
 ## Project Layout
 
 - `src/routes/+page.ts`, `+page.svelte` — Client-only SPA entry (`ssr = false`) and sign-in shell.
-- `src/routes/api/` — Server endpoints for catalog, tracking, ownership, search, session, administration, notes, explorers, and custom fields.
+- `src/routes/api/` — Server endpoints for catalog, tracking, ownership, search, session, administration, explorers, and custom fields.
 - `src/hooks.server.ts` — Better Auth handler, API session/user guard, and `cache-control: private, no-store`.
 - `src/lib/catalog.ts` — Canonical `catalogEntrySchema`, `CatalogEntry`, hierarchical parts, Editions, and provider references.
 - `src/lib/tracking.ts` — `trackingSchema`, `LibraryEntry`, and pure domain helpers for status, grouping, queue ordering, and progress.

@@ -76,8 +76,8 @@ describe('resolveCliField', () => {
     expect(resolveCliField('FAV', fields)?.id).toBe('favourite');
     expect(resolveCliField('owned-editions', fields)?.id).toBe('ownedEditions');
     expect(resolveCliField('ownedEditions', fields)?.id).toBe('ownedEditions');
-    expect(resolveCliField('tracking.notes', fields)?.id).toBe('tracking.notes');
-    expect(resolveCliField('note', fields)?.id).toBe('tracking.notes');
+    expect(resolveCliField('tracking.review', fields)?.id).toBe('tracking.review');
+    expect(resolveCliField('review', fields)?.id).toBe('tracking.review');
     expect(resolveCliField('', fields)).toBeUndefined();
     expect(resolveCliField('does-not-exist', fields)).toBeUndefined();
   });
@@ -93,7 +93,7 @@ describe('parseQuickFilter', () => {
       'Yellowjackets',
       '  The   Matrix  ',
       '--year>2020 --status=backlog',
-      'Yellowjackets --title="The \\"Matrix\\"" --notes=\'director\\\'s cut\' --favourite --no-owned',
+      'Yellowjackets --title="The \\"Matrix\\"" --review=\'director\\\'s cut\' --favourite --no-owned',
       '  --unknown=1  --year>   --title="unclosed quote  ',
       'foo--bar --rating>=8.5'
     ];
@@ -244,7 +244,7 @@ describe('parseQuickFilter', () => {
 
   test('handles quoted escapes and empty quoted string on text fields', () => {
     const parsed = parseQuickFilter(
-      '--title="The \\"Matrix\\" \\\\ Reloaded" --notes=\'director\\\'s cut\' --notes==""',
+      '--title="The \\"Matrix\\" \\\\ Reloaded" --review=\'director\\\'s cut\' --review==""',
       fields
     );
     expect(parsed.errors).toEqual([]);
@@ -257,13 +257,13 @@ describe('parseQuickFilter', () => {
       },
       {
         kind: 'predicate',
-        fieldId: 'tracking.notes',
+        fieldId: 'tracking.review',
         operator: 'contains',
         value: "director's cut"
       },
       {
         kind: 'predicate',
-        fieldId: 'tracking.notes',
+        fieldId: 'tracking.review',
         operator: 'eq',
         value: ''
       }

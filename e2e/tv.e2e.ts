@@ -385,15 +385,6 @@ test('TV edits retry after a lost connection and preserve stale drafts across fo
   await editor.getByRole('button', { name: /^Manual season/ }).click();
   await editor.getByRole('button', { name: /E1: Manual episode/ }).click();
   const episode = page.getByRole('dialog', { name: 'Edit episode' });
-  await episode.getByRole('button', { name: 'Edit notes' }).click();
-  await episode.getByLabel('Private notes').fill('Retry this episode edit');
-  await episode.getByRole('button', { name: 'Save notes' }).click();
-  await expect(episode.getByText('Notes saved')).toBeVisible();
-  expect(
-    (await tracking(page, userId)).find(({ entry }) => entry.title === 'Manual episode')
-  ).toBeUndefined();
-  await episode.getByRole('button', { name: 'Back', exact: true }).click();
-
   await page.route('**/api/tracking', async (route) => {
     if (route.request().method() === 'PUT') await route.abort('failed');
     else await route.continue();
@@ -409,7 +400,7 @@ test('TV edits retry after a lost connection and preserve stale drafts across fo
   const saved = (await tracking(page, userId)).find(
     ({ entry }) => entry.title === 'Manual episode'
   )!;
-  expect(saved.tracking.notes).toBe('Retry this episode edit');
+  expect(saved.tracking.tags).toEqual(['retry']);
 
   const saveHeld = Promise.withResolvers<void>();
   const savePending = Promise.withResolvers<void>();
@@ -420,12 +411,12 @@ test('TV edits retry after a lost connection and preserve stale drafts across fo
     await route.continue();
   });
   try {
-    await episode.getByLabel('Private notes').fill('My stale draft');
+    await episode.getByLabel('Tags').fill('stale-draft');
     await savePending.promise;
 
     const response = await page.request.put('/api/tracking', {
       headers: { 'X-MML-User': userId, 'Idempotency-Key': crypto.randomUUID() },
-      data: { ...saved.tracking, notes: 'Other device confirmed' }
+      data: { ...saved.tracking, tags: ['retry', 'other-device'] }
     });
     expect(response.ok()).toBe(true);
     const refreshed = page.waitForResponse(
@@ -436,21 +427,22 @@ test('TV edits retry after a lost connection and preserve stale drafts across fo
     const refreshResponse = await refreshed;
     expect(refreshResponse.ok()).toBe(true);
     const rows = (await refreshResponse.json()) as LibraryEntry[];
-    expect(rows.find(({ entry }) => entry.id === saved.entry.id)?.tracking.notes).toBe(
-      'Other device confirmed'
-    );
+    expect(rows.find(({ entry }) => entry.id === saved.entry.id)?.tracking.tags).toEqual([
+      'retry',
+      'other-device'
+    ]);
     await expect(
       page.getByRole('button', { name: 'Refresh library', includeHidden: true })
     ).toHaveAttribute('aria-busy', 'false');
-    await expect(episode.getByLabel('Private notes')).toHaveValue('My stale draft');
+    await expect(episode.getByLabel('Tags')).toHaveValue('stale-draft');
   } finally {
     saveHeld.resolve();
   }
-  await expect(episode.getByLabel('Conflict draft')).toHaveValue(/My stale draft/);
+  await expect(episode.getByLabel('Conflict draft')).toHaveValue(/stale-draft/);
   await page.unroute('**/api/tracking');
   expect(
-    (await tracking(page, userId)).find(({ entry }) => entry.id === saved.entry.id)?.tracking.notes
-  ).toBe('Other device confirmed');
+    (await tracking(page, userId)).find(({ entry }) => entry.id === saved.entry.id)?.tracking.tags
+  ).toEqual(['retry', 'other-device']);
   await episode.getByRole('button', { name: 'Start new edit' }).click();
-  await expect(episode.getByLabel('Private notes')).toHaveValue('Other device confirmed');
+  await expect(episode.getByText('other-device', { exact: true })).toBeVisible();
 });

@@ -106,7 +106,7 @@
   } = $props();
 
   type InlineField =
-    'status' | 'rating' | 'favourite' | 'progress' | 'priority' | 'tags' | 'history' | 'notes';
+    'status' | 'rating' | 'favourite' | 'progress' | 'priority' | 'tags' | 'history';
   type EditorField = Exclude<InlineField, 'favourite' | 'rating'>;
   type RevertEntry = {
     entry: CatalogEntry;
@@ -290,7 +290,6 @@
   function inlineField(id: string): InlineField | undefined {
     if (id === 'status' || id === 'rating' || id === 'favourite' || id === 'priority') return id;
     if (id === 'tag') return 'tags';
-    if (id === 'tracking.notes') return 'notes';
     if (id.startsWith('tracking.history.')) return 'history';
     if (id.startsWith('tracking.progress.') && id !== 'tracking.progress.format') return 'progress';
     return undefined;
@@ -399,7 +398,6 @@
   function columnTrack(field: ExplorerField): { min: number; track: string } {
     if (field.id === 'title') return { min: 200, track: 'minmax(200px, 2fr)' };
     const kind = inlineField(field.id);
-    if (kind === 'notes') return { min: 220, track: 'minmax(220px, 1.5fr)' };
     if (kind === 'history') return { min: 216, track: 'minmax(216px, 1.4fr)' };
     if (kind === 'tags') return { min: 192, track: 'minmax(192px, 1.3fr)' };
     if (kind === 'status') return { min: 156, track: 'minmax(156px, 1.05fr)' };
@@ -567,7 +565,7 @@
   const displayModified = $derived(controller.changedFromDisplayPreset);
   const isGrid = $derived(controller.working.display.layout === 'cards');
   const showStatusBar = $derived(controller.working.display.statusBar);
-  const moveLeadingThe = $derived(controller.working.display.moveLeadingThe);
+  const moveLeadingThe = $derived(controller.working.query.moveLeadingThe);
   const cardSettings = $derived(controller.working.display.cardSettings);
   const cardLayout = $derived(cardSettings.layout);
   const isShelf = $derived(isGrid && cardLayout === 'shelf');
@@ -1122,11 +1120,10 @@
   }
   function inlineCellValue(
     field: ExplorerField,
-    kind: InlineField,
+    _kind: InlineField,
     row: ResultRow,
     item: LibraryEntry | undefined
   ): string {
-    if (kind === 'notes') return 'Edit notes';
     if (field.id === 'status') return item ? itemStatus(item) : 'Untracked';
     return fieldValue(field, row, item);
   }
@@ -1414,7 +1411,7 @@
         variant="ghost"
         class={[
           'inline-cell h-auto min-h-7.5 w-full min-w-0 flex-1 justify-start rounded-md border border-transparent px-1.5 py-1 text-left text-[13.5px] font-normal hover:border-input hover:bg-secondary focus-visible:bg-secondary',
-          value === '—' || kind === 'notes' ? 'text-muted-foreground' : 'text-foreground'
+          value === '—' ? 'text-muted-foreground' : 'text-foreground'
         ]}
         aria-label="Edit {field.label} for {target.entry.title}"
         onclick={(event) => {
@@ -1524,7 +1521,7 @@
                   child.entry.id,
                   child,
                   inlineCellState(kind, child, child),
-                  kind === 'notes' ? 'Edit notes' : fieldValue(childField, row, child)
+                  fieldValue(childField, row, child)
                 )}
               </div>
             {/if}

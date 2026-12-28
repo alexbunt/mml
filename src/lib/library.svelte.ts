@@ -151,52 +151,6 @@ export class Library {
     return this.recordFor(catalogId);
   }
 
-  async readNotes(entryId: string): Promise<{ entryId: string; notes: string; version: number }> {
-    return this.response(
-      await this.request(`notes?entryId=${encodeURIComponent(entryId)}`),
-      'Could not load notes.'
-    );
-  }
-
-  private applySavedNotes(result: { entryId: string; notes: string; version: number }) {
-    const existing = this.rowByEntryId.get(result.entryId);
-    if (!existing) return;
-    this.rows = this.rows.map((row) =>
-      row.entryId === result.entryId
-        ? {
-            entryId: row.entryId,
-            tracking: {
-              ...row.tracking,
-              notes: result.notes,
-              version: row.tracking.version + 1
-            }
-          }
-        : row
-    );
-  }
-
-  async saveNotes(entryId: string, notes: string, version: number) {
-    const result = await this.write<
-      { entryId: string; notes: string; version: number },
-      { entryId: string; notes: string; version: number }
-    >('notes', 'PUT', { entryId, notes, version }, (saved) => {
-      this.applySavedNotes(saved);
-      return saved;
-    });
-    return result;
-  }
-
-  async retryNotes(entryId: string, notes: string, version: number) {
-    const key = `notes:${JSON.stringify({ entryId, notes, version })}`;
-    if (!this.failedWrite || this.failedWriteKey !== key)
-      throw new Error('This notes save is no longer available to retry. Your draft is preserved.');
-    return (await this.failedWrite()) as {
-      entryId: string;
-      notes: string;
-      version: number;
-    };
-  }
-
   group(items: readonly LibraryEntry[] = this.items) {
     return groupLibrary(items, this.catalog);
   }

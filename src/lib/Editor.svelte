@@ -18,7 +18,6 @@
   import type { CatalogEntry, SeriesStatus } from './catalog';
   import type { Library } from './library.svelte';
   import SeasonBrowser from './SeasonBrowser.svelte';
-  import PrivateNotes from './PrivateNotes.svelte';
   import CustomFieldEditor, { type CustomFieldsState } from './CustomFieldEditor.svelte';
   import TagInput from './TagInput.svelte';
   import { collectTags } from './tag-colors';
@@ -127,7 +126,6 @@
     item: SeriesItem;
     sourceItem: SeriesItem;
     isUntracked: boolean;
-    hasSavedRecord: boolean;
     tags: string[];
     tagDraft: string;
     originalStatus: TrackingStatus | undefined;
@@ -166,9 +164,6 @@
       | 'saveEntryTracking'
       | 'canonicalIdOf'
       | 'readEntryItem'
-      | 'readNotes'
-      | 'saveNotes'
-      | 'retryNotes'
     > & {
       recordFor?: Library['recordFor'];
       customDefinitions?: Library['customDefinitions'];
@@ -187,10 +182,8 @@
   let item = $state<EditableItem>();
   let sourceItem = $state.raw<EditableItem>();
   let isUntracked = $state(false);
-  let hasSavedRecord = $state(false);
   let stashedSeries = $state.raw<StashedSeries | null>(null);
   const expandedSeasons = new SvelteSet<string>();
-  let notesEntry = $state<EditableEntry>();
   let customEntry = $state<EditableEntry>();
   let customFieldEditor = $state<CustomFieldEditor>();
   let customState = $state<CustomFieldsState>({
@@ -335,13 +328,12 @@
     return library.recordFor ? library.recordFor(id) : library.itemFor(id);
   }
 
-  function loadEditable(target: LibraryEntry, targetUntracked: boolean, savedRecord: boolean) {
+  function loadEditable(target: LibraryEntry, targetUntracked: boolean) {
     if (!isEditableItem(target)) return false;
     clearTransientState();
     sourceItem = structuredClone(target);
     item = structuredClone(target);
     isUntracked = targetUntracked;
-    hasSavedRecord = savedRecord;
     tags = [...target.tracking.tags];
     tagDraft = '';
     originalStatus = target.tracking.status;
@@ -362,7 +354,7 @@
         ? { ...loaded, tracking: { ...loaded.tracking, deleted: true } }
         : { ...loaded, tracking: { ...loaded.tracking, deleted: false } };
     const untrackedTarget = !existing || existing.tracking.deleted;
-    return loadEditable(normalized, untrackedTarget, Boolean(existing));
+    return loadEditable(normalized, untrackedTarget);
   }
 
   function syncAutoTrackedSeries() {
@@ -370,12 +362,11 @@
     const confirmed = library.itemFor(canonicalSeries.id);
     if (!confirmed || !isSeriesItem(confirmed)) return;
     if (!isDirty) {
-      loadEditable(confirmed, false, true);
+      loadEditable(confirmed, false);
     } else {
       sourceItem = structuredClone(confirmed);
       item.tracking.version = confirmed.tracking.version;
       isUntracked = false;
-      hasSavedRecord = true;
     }
   }
 
@@ -398,7 +389,6 @@
         item: $state.snapshot(item) as SeriesItem,
         sourceItem: structuredClone(sourceItem),
         isUntracked,
-        hasSavedRecord,
         tags: [...tags],
         tagDraft,
         originalStatus,
@@ -420,14 +410,13 @@
     stashedSeries = null;
     const confirmed = library.itemFor(saved.canonicalSeries.id);
     if (saved.isUntracked && confirmed && isSeriesItem(confirmed)) {
-      loadEditable(confirmed, false, true);
+      loadEditable(confirmed, false);
       return;
     }
     clearTransientState();
     item = structuredClone(saved.item);
     sourceItem = structuredClone(saved.sourceItem);
     isUntracked = saved.isUntracked;
-    hasSavedRecord = saved.hasSavedRecord;
     tags = [...saved.tags];
     tagDraft = saved.tagDraft;
     originalStatus = saved.originalStatus;
@@ -440,7 +429,7 @@
 
   onMount(() => {
     if (initial) {
-      if (!loadEditable(initial, initial.tracking.deleted, true)) {
+      if (!loadEditable(initial, initial.tracking.deleted)) {
         close();
         return;
       }
@@ -550,7 +539,6 @@
     tags = [...saved.tags];
     tagDraft = '';
     isUntracked = saved.deleted;
-    hasSavedRecord = true;
     originalStatus = saved.status;
     originalHistory = structuredClone(saved.history);
     originalProgress = progressValueOf(item) ?? 0;
@@ -814,7 +802,7 @@
       <div class="grid gap-1.5">
         <Label for={`${uid}-review`}>Review</Label>
         <p class="text-xs text-muted-foreground">
-          Your review may be shared on your profile in the future. Private notes remain separate.
+          Your review may be shared on your profile in the future.
         </p>
         <Textarea
           id={`${uid}-review`}
@@ -866,23 +854,6 @@
         readonly={busy}
       />
     </div>
-    {#if !hasSavedRecord}
-      <Button
-        variant="link"
-        class="h-auto justify-self-start px-0"
-        disabled={busy}
-        onclick={() => {
-          if (item) notesEntry = { ...item.entry, id: library.canonicalIdOf(item.entry.id) };
-        }}
-      >
-        Edit notes
-      </Button>
-    {:else}
-      <Label class="grid gap-1.5 text-sm font-medium text-foreground">
-        Private notes
-        <Textarea bind:value={item.tracking.notes} maxlength={20000} rows={2} readonly={busy} />
-      </Label>
-    {/if}
     <CustomFieldEditor
       bind:this={customFieldEditor}
       entryId={library.canonicalIdOf(item.entry.id)}
@@ -956,7 +927,7 @@
         {item ? formatMeta[item.entry.format].heading : 'Add media'}
       </Dialog.Title>
       <div class="flex items-center gap-2">
-        {#if item && !confirmDelete && !notesEntry && !customEntry}
+        {#if item && !confirmDelete && !customEntry}
           <Toggle
             size="sm"
             aria-label="Favourite"
@@ -1010,19 +981,9 @@
         onstate={(state) => (customState = state)}
         onmanage={openCustomFields ? () => void manageCustomFields() : undefined}
       />
-    {:else if notesEntry}
-      <PrivateNotes
-        {library}
-        entry={notesEntry}
-        close={() => (notesEntry = undefined)}
-        onBusy={(value) => (pending = value ? 'notes' : undefined)}
-      />
     {/if}
     {#if !item}
-      <div
-        class={customEntry || notesEntry ? 'hidden' : 'contents'}
-        hidden={Boolean(customEntry || notesEntry)}
-      >
+      <div class={customEntry ? 'hidden' : 'contents'} hidden={Boolean(customEntry)}>
         <CatalogSearchAdd
           {library}
           bind:searchInputRef={searchInputEl}
@@ -1032,13 +993,12 @@
               void library.refreshMedia(candidate).catch(() => {});
             }
           }}
-          onEditNotes={(candidate) => (notesEntry = candidate)}
           onEditCustomFields={(candidate) => (customEntry = candidate)}
           onClose={close}
           onBusy={(value) => (pending = value ? 'search-add' : undefined)}
         />
       </div>
-    {:else if !customEntry && !notesEntry && confirmDelete}
+    {:else if !customEntry && confirmDelete}
       <p class="text-sm text-muted-foreground">
         Remove {item.entry.title} from your library? Its tracking and viewing history will be retained.
       </p>
@@ -1067,7 +1027,7 @@
           {/if}
         </Button>
       </div>
-    {:else if !customEntry && !notesEntry}
+    {:else if !customEntry}
       <form class="grid gap-5" onsubmit={(e) => e.preventDefault()}>
         <fieldset disabled={!!saveError} class="grid min-w-0 gap-5">
           {#if stashedSeries}

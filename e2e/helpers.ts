@@ -16,7 +16,7 @@ export type ManualMovieInput = {
   rating?: number;
   favourite?: boolean;
   tags?: string[];
-  notes?: string;
+  review?: string;
 };
 
 export function uniqueUser(prefix = 'e2e'): TestUser {
@@ -99,7 +99,7 @@ export async function seedMovies(page: Page, movies: (ManualMovieInput & { track
       movie.priority !== undefined ||
       movie.progress !== undefined ||
       movie.tags !== undefined ||
-      movie.notes !== undefined
+      movie.review !== undefined
     ) {
       const { library } = await response.json();
       const saved = await page.request.put('/api/tracking', {
@@ -115,7 +115,7 @@ export async function seedMovies(page: Page, movies: (ManualMovieInput & { track
             progress: { format: 'movie', minutes: movie.progress }
           }),
           ...(movie.tags !== undefined && { tags: movie.tags }),
-          ...(movie.notes !== undefined && { notes: movie.notes })
+          ...(movie.review !== undefined && { review: movie.review })
         }
       });
       await expect(saved).toBeOK();
@@ -140,7 +140,7 @@ export async function addManualMovie(page: Page, input: ManualMovieInput, track 
   await dialog.getByRole('button', { name: track ? 'Add to library' : 'Add to catalog' }).click();
   await expect(dialog).toBeHidden();
 
-  const { status, priority, progress, rating, favourite, tags, notes } = input;
+  const { status, priority, progress, rating, favourite, tags, review } = input;
   if (
     !track ||
     (status === undefined &&
@@ -149,7 +149,7 @@ export async function addManualMovie(page: Page, input: ManualMovieInput, track 
       rating === undefined &&
       !favourite &&
       !tags?.length &&
-      notes === undefined)
+      review === undefined)
   ) {
     return;
   }
@@ -165,7 +165,7 @@ export async function addManualMovie(page: Page, input: ManualMovieInput, track 
   if (rating !== undefined) await setRating(editor, rating);
   if (favourite) await editor.getByRole('button', { name: 'Favourite' }).click();
   if (tags?.length) await editor.getByLabel('Tags').fill(tags.join(', '));
-  if (notes !== undefined) await editor.getByLabel('Private notes').fill(notes);
+  if (review !== undefined) await editor.getByLabel('Review').fill(review);
 
   await closeEditor(editor);
 }

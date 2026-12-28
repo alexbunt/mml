@@ -98,7 +98,7 @@ test.describe('Auth & session lifecycle', () => {
     const title = `Alice's film ${crypto.randomUUID()}`;
     await signUp(page, alice);
     const aliceId = (await getSessionUserId(page))!;
-    await seedMovies(page, [{ title, notes: 'Alice private notes' }]);
+    await seedMovies(page, [{ title, review: 'Alice private review' }]);
 
     const headers = { origin: new URL(page.url()).origin };
     expect((await context.request.post('/api/auth/sign-out', { headers, data: {} })).ok()).toBe(
@@ -123,7 +123,7 @@ test.describe('Auth & session lifecycle', () => {
 
     await page.reload();
     await expect(page.getByRole('heading', { name: 'Start your library' })).toBeVisible();
-    await expect(page.getByText('Alice private notes')).toBeHidden();
+    await expect(page.getByText('Alice private review')).toBeHidden();
 
     const freshContext = await browser.newContext();
     try {
@@ -133,7 +133,7 @@ test.describe('Auth & session lifecycle', () => {
         freshPage.locator('section.cards button.card', { hasText: title })
       ).toBeVisible();
       await freshPage.locator('section.cards button.card', { hasText: title }).click();
-      await expect(freshPage.getByLabel('Private notes')).toHaveValue('Alice private notes');
+      await expect(freshPage.getByLabel('Review')).toHaveValue('Alice private review');
     } finally {
       await freshContext.close();
     }

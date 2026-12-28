@@ -4,7 +4,6 @@
   import { Button } from './components/ui/button/index.js';
   import { Input } from './components/ui/input/index.js';
   import { NativeSelect } from './components/ui/native-select/index.js';
-  import { Textarea } from './components/ui/textarea/index.js';
   import TagInput from './TagInput.svelte';
   import ViewingHistoryEditor from './ViewingHistoryEditor.svelte';
   import { collectTags } from './tag-colors';
@@ -28,7 +27,7 @@
   } from './tracking';
   import type { Library } from './library.svelte';
 
-  type Field = 'status' | 'progress' | 'priority' | 'tags' | 'history' | 'notes';
+  type Field = 'status' | 'progress' | 'priority' | 'tags' | 'history';
 
   let {
     item,
@@ -63,29 +62,21 @@
   );
   let tagsList = $state<string[]>(untrack(() => [...item.tracking.tags]));
   let tagDraft = $state('');
-  let notesText = $state(untrack(() => item.tracking.notes));
   let historyItems = $state<HistoryEntry[]>(
     untrack(() => structuredClone($state.snapshot(item.tracking.history)))
   );
 
   let error = $state('');
-  let loading = $state(untrack(() => field === 'notes'));
   let saving = $state(false);
-  let notesConflict = $state(false);
-  let baseline = $state<{ notes: string; version: number }>();
   let selectRef = $state<HTMLSelectElement | null>(null);
   let inputRef = $state<HTMLInputElement | null>(null);
-  let textareaRef = $state<HTMLTextAreaElement | null>(null);
   let buttonRef = $state<HTMLElement | null>(null);
-  const focusTarget = $derived<HTMLElement | null>(
-    selectRef ?? inputRef ?? textareaRef ?? buttonRef
-  );
+  const focusTarget = $derived<HTMLElement | null>(selectRef ?? inputRef ?? buttonRef);
   let focusedOnce = false;
-  let notesGeneration = 0;
   let active = true;
 
   const instant = $derived(field === 'status' || field === 'priority');
-  const multiline = $derived(field === 'notes' || field === 'history' || field === 'tags');
+  const multiline = $derived(field === 'history' || field === 'tags');
   const maxProgress = $derived(progressBound(item.entry));
   const selectOptions = $derived(
     field === 'status'
@@ -97,7 +88,7 @@
 
   $effect(() => {
     const target = focusTarget;
-    if (!target || loading || focusedOnce) return;
+    if (!target || focusedOnce) return;
     focusedOnce = true;
     target.focus();
     if (openPicker && target instanceof HTMLSelectElement) {
@@ -109,32 +100,9 @@
     }
   });
 
-  function loadNotes() {
-    const generation = ++notesGeneration;
-    loading = true;
-    error = '';
-    notesConflict = false;
-    focusedOnce = false;
-    void library
-      .readNotes(library.canonicalIdOf(item.entry.id))
-      .then((result) => {
-        if (!active || generation !== notesGeneration) return;
-        baseline = result;
-        notesText = result.notes;
-        loading = false;
-      })
-      .catch((cause) => {
-        if (!active || generation !== notesGeneration) return;
-        error = cause instanceof Error ? cause.message : 'Could not load notes.';
-        loading = false;
-      });
-  }
-
   onMount(() => {
-    if (field === 'notes') loadNotes();
     return () => {
       active = false;
-      ++notesGeneration;
     };
   });
 
@@ -156,7 +124,7 @@
   }
 
   async function submit(direction = 0) {
-    if (saving || loading || (field === 'notes' && (!baseline || notesConflict))) return false;
+    if (saving) return false;
     const nextValue =
       field === 'status'
         ? statusValue
@@ -166,9 +134,7 @@
             ? $state.snapshot(progressState)
             : field === 'tags'
               ? collectTags(tagsList, tagDraft)
-              : field === 'notes'
-                ? notesText
-                : $state.snapshot(historyItems);
+              : $state.snapshot(historyItems);
 
     const validation =
       field === 'progress'
@@ -177,14 +143,10 @@
           ? historySchema.safeParse(nextValue).success
             ? null
             : 'Check dates: finish must not precede start.'
-          : field === 'notes'
-            ? (nextValue as string).length > 20000
-              ? 'Notes must be 20000 characters or fewer.'
-              : null
-            : (() => {
-                const result = trackingSchema.shape[field].safeParse(nextValue);
-                return result.success ? null : result.error.issues[0].message;
-              })();
+          : (() => {
+              const result = trackingSchema.shape[field].safeParse(nextValue);
+              return result.success ? null : result.error.issues[0].message;
+            })();
 
     if (validation) {
       error = validation;
@@ -195,49 +157,31 @@
     error = '';
     try {
       const canonicalId = library.canonicalIdOf(item.entry.id);
-      if (field === 'notes') {
-        await library.saveNotes(canonicalId, nextValue as string, baseline!.version);
+      const entry = library.catalog.find((candidate) => candidate.id === canonicalId) ?? {
+        ...item.entry,
+        id: canonicalId
+      };
+      const next = structuredClone(initialBase);
+      const draftItem = { entry, tracking: next };
+      if (field === 'status') {
+        changeStatus(draftItem, nextValue as TrackingStatus, today());
       } else {
-        const entry = library.catalog.find((candidate) => candidate.id === canonicalId) ?? {
-          ...item.entry,
-          id: canonicalId
-        };
-        const next = structuredClone(initialBase);
-        const draftItem = { entry, tracking: next };
-        if (field === 'status') {
-          changeStatus(draftItem, nextValue as TrackingStatus, today());
-        } else {
-          Object.assign(next, { [field]: structuredClone(nextValue) });
-        }
-        normalizeTrackingDraft(entry, next, initialBase);
-        await library.saveEntryTracking(entry, next, {
-          base: initialBase,
-          tracked: initiallyTracked
-        });
-        onSaved?.({
-          ...structuredClone(initialBase),
-          deleted: initialRecord ? initialRecord.tracking.deleted : true
-        });
+        Object.assign(next, { [field]: structuredClone(nextValue) });
       }
+      normalizeTrackingDraft(entry, next, initialBase);
+      await library.saveEntryTracking(entry, next, {
+        base: initialBase,
+        tracked: initiallyTracked
+      });
+      onSaved?.({
+        ...structuredClone(initialBase),
+        deleted: initialRecord ? initialRecord.tracking.deleted : true
+      });
       close(direction);
       return true;
     } catch (cause) {
       if (!active) return false;
-      const isConflict =
-        field === 'notes' &&
-        cause !== null &&
-        typeof cause === 'object' &&
-        'status' in cause &&
-        cause.status === 409;
-      if (isConflict) {
-        notesConflict = true;
-        error =
-          cause instanceof Error && cause.message
-            ? cause.message
-            : 'Notes changed elsewhere. Reload to get the latest version.';
-      } else {
-        error = cause instanceof Error ? cause.message : 'Could not save changes.';
-      }
+      error = cause instanceof Error ? cause.message : 'Could not save changes.';
       return false;
     } finally {
       if (active) saving = false;
@@ -285,14 +229,7 @@
   role="group"
   aria-label="Edit {label} for {item.entry.title}"
 >
-  {#if loading}
-    <span
-      class="inline-flex min-h-7.5 items-center gap-1.5 text-xs text-muted-foreground"
-      role="status"
-    >
-      <LoaderCircle size={13} class="motion-safe:animate-spin" aria-hidden="true" />Loading notes…
-    </span>
-  {:else if instant}
+  {#if instant}
     <div class="flex min-w-0 items-center gap-1.5">
       <NativeSelect
         size="sm"
@@ -347,17 +284,6 @@
       disabled={saving}
       placeholder="Add tag, comma to save"
     />
-  {:else if field === 'notes'}
-    <Textarea
-      class="min-h-16 w-full min-w-0 resize-y bg-background px-2 py-1 text-xs leading-snug md:text-xs max-[600px]:text-base"
-      bind:ref={textareaRef}
-      aria-label="{label} for {item.entry.title}"
-      disabled={saving}
-      readonly={notesConflict}
-      bind:value={notesText}
-      rows={3}
-      maxlength={20000}
-    />
   {:else}
     <ViewingHistoryEditor
       compact
@@ -375,7 +301,7 @@
       }}
     />
   {/if}
-  {#if !multiline && !instant && !loading}
+  {#if !multiline && !instant}
     <div class="inline-flex shrink-0 items-center gap-0.75">
       <Button
         variant="default"
@@ -409,28 +335,22 @@
   {#if error}<span class="col-span-full text-xs leading-snug text-destructive" role="alert">
       {error}
     </span>{/if}
-  {#if multiline && !loading}
+  {#if multiline}
     <div class="flex flex-wrap items-center gap-1.5">
-      {#if field === 'notes' && (!baseline || notesConflict)}
-        <Button variant="default" size="xs" class="h-7 px-2.5 font-semibold" onclick={loadNotes}>
-          {notesConflict ? 'Reload' : 'Retry'}
-        </Button>
-      {:else}
-        <Button
-          variant="default"
-          size="xs"
-          class="h-7 px-2.5 font-semibold"
-          aria-busy={saving}
-          disabled={saving}
-          onclick={() => void submit()}
-        >
-          {#if saving}
-            <LoaderCircle class="size-3.5 motion-safe:animate-spin" aria-hidden="true" />Saving…
-          {:else}
-            <Check class="size-3.5" aria-hidden="true" />Save
-          {/if}
-        </Button>
-      {/if}
+      <Button
+        variant="default"
+        size="xs"
+        class="h-7 px-2.5 font-semibold"
+        aria-busy={saving}
+        disabled={saving}
+        onclick={() => void submit()}
+      >
+        {#if saving}
+          <LoaderCircle class="size-3.5 motion-safe:animate-spin" aria-hidden="true" />Saving…
+        {:else}
+          <Check class="size-3.5" aria-hidden="true" />Save
+        {/if}
+      </Button>
       <Button
         variant="secondary"
         size="xs"

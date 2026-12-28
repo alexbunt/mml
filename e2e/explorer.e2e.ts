@@ -492,46 +492,6 @@ test.describe('Inline table editing', () => {
     expect(entries.some(({ entry }) => entry.id === seriesId)).toBe(false);
   });
 
-  test('rejects a conflicting private note without overwriting the remote note', async ({
-    page,
-    browser
-  }) => {
-    const user = uniqueUser('inline-conflict');
-    await signUp(page, user);
-    await seedMovies(page, [{ title: 'Inline conflict', notes: 'Original' }]);
-    const library = page.getByRole('region', { name: 'Library', exact: true });
-    await setLayout(library, 'Table');
-    await library.getByRole('button', { name: 'Configure fields' }).click();
-    await library.getByRole('checkbox', { name: 'Notes', exact: true }).check();
-
-    const context = await browser.newContext();
-    try {
-      const other = await context.newPage();
-      await signIn(other, user);
-      await library.getByRole('button', { name: 'Edit Notes for Inline conflict' }).click();
-      const notes = library.getByLabel('Notes for Inline conflict', { exact: true });
-      await notes.fill('Local private draft');
-
-      await other.getByRole('button', { name: 'Open Inline conflict' }).click();
-      const editor = other.getByRole('dialog', { name: 'Edit movie' });
-      await editor.getByLabel('Private notes').fill('Remote confirmed note');
-      await expect(editor.getByText('Changes saved')).toBeVisible();
-
-      await notes.press('Control+Enter');
-      await expect(
-        library.getByRole('group', { name: 'Edit Notes for Inline conflict' }).getByRole('alert')
-      ).toBeVisible();
-      await expect(notes).toHaveValue('Local private draft');
-      await other.reload();
-      await other.getByRole('button', { name: 'Open Inline conflict' }).click();
-      await expect(
-        other.getByRole('dialog', { name: 'Edit movie' }).getByLabel('Private notes')
-      ).toHaveValue('Remote confirmed note');
-    } finally {
-      await context.close();
-    }
-  });
-
   test('rejects an invalid viewing history without saving it', async ({ page }) => {
     await signUp(page, uniqueUser('inline-history'));
     await seedMovies(page, [{ title: 'Inline dates' }]);

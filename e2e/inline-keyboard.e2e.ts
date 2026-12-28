@@ -15,23 +15,15 @@ test('inline controls stay inside their table cells', async ({ page }) => {
     .getByRole('button', { name: 'Table', exact: true })
     .click();
   await library.getByRole('button', { name: 'Configure fields' }).click();
-  for (const field of ['Progress minutes', 'Notes', 'History started']) {
+  for (const field of ['Progress minutes', 'History started']) {
     await library.getByRole('checkbox', { name: field, exact: true }).check();
   }
 
-  for (const field of [
-    'Status',
-    'Priority',
-    'Tag',
-    'Progress minutes',
-    'Notes',
-    'History started'
-  ]) {
+  for (const field of ['Status', 'Priority', 'Tag', 'Progress minutes', 'History started']) {
     const button = library.getByRole('button', { name: `Edit ${field} for Cell bounds` });
     await button.click();
     const editor = library.getByRole('group', { name: `Edit ${field} for Cell bounds` });
     if (field === 'History started') await editor.getByRole('button', { name: 'Add date' }).click();
-    if (field === 'Notes') await expect(editor.getByRole('textbox')).toBeVisible();
     const cell = editor.locator('xpath=ancestor::td');
     const bounds = await cell.boundingBox();
     const controls = editor.locator('input, select, textarea, button');
@@ -71,7 +63,6 @@ test('Tab and Shift+Tab leave editors at cell boundaries, but invalid values sta
     .click();
   await library.getByRole('button', { name: 'Configure fields' }).click();
   await library.getByRole('checkbox', { name: 'Progress minutes', exact: true }).check();
-  await library.getByRole('checkbox', { name: 'Notes', exact: true }).check();
 
   const progressButton = library.getByRole('button', {
     name: 'Edit Progress minutes for Boundary movie'
@@ -100,54 +91,53 @@ test('Tab and Shift+Tab leave editors at cell boundaries, but invalid values sta
     .toBe(await nextCell.evaluate((cell) => (cell as HTMLTableCellElement).cellIndex));
   await expect(progressButton).toContainText('30');
 
-  const notesButton = library.getByRole('button', { name: 'Edit Notes for Boundary movie' });
-  await notesButton.click();
-  const notes = library.getByLabel('Notes for Boundary movie', { exact: true });
-  await notes.fill('Boundary note');
-  await notes.press('Tab');
+  const tagButton = library.getByRole('button', { name: 'Edit Tag for Boundary movie' });
+  await tagButton.click();
+  const tagInput = library.getByLabel('Tag for Boundary movie', { exact: true });
+  await tagInput.fill('Boundary tag');
+  await tagInput.press('Tab');
   const save = library
-    .getByRole('group', { name: 'Edit Notes for Boundary movie' })
+    .getByRole('group', { name: 'Edit Tag for Boundary movie' })
     .getByRole('button', { name: 'Save' });
   await expect(save).toBeFocused();
   await save.press('Shift+Tab');
-  await expect(notes).toBeFocused();
-  await notes.press('Shift+Tab');
-  await expect(notes).toHaveCount(0);
+  await expect(tagInput).toBeFocused();
+  await tagInput.press('Shift+Tab');
+  await expect(tagInput).toHaveCount(0);
 });
 
-test('arrow keys edit text and multiline Notes require Ctrl+Enter to save', async ({ page }) => {
-  await seedMovies(page, [{ title: 'Keyboard notes', notes: 'Original' }]);
+test('arrow keys edit text and multiline Tags require Ctrl+Enter to save', async ({ page }) => {
+  await seedMovies(page, [{ title: 'Keyboard tags' }]);
   const library = page.getByRole('region', { name: 'Library', exact: true });
   await library.getByRole('button', { name: 'Display', exact: true }).click();
   await library
     .getByRole('region', { name: 'Display settings' })
     .getByRole('button', { name: 'Table', exact: true })
     .click();
-  await library.getByRole('button', { name: 'Configure fields' }).click();
-  await library.getByRole('checkbox', { name: 'Notes', exact: true }).check();
-  const button = library.getByRole('button', { name: 'Edit Notes for Keyboard notes' });
+  const button = library.getByRole('button', { name: 'Edit Tag for Keyboard tags' });
   await button.click();
-  const notes = library.getByLabel('Notes for Keyboard notes', { exact: true });
-  await notes.fill('First line');
-  await notes.press('End');
-  await notes.press('ArrowLeft');
-  await notes.press('ArrowRight');
-  await expect(notes).toBeFocused();
-  await notes.press('Enter');
-  await notes.pressSequentially('Second line');
-  await expect(notes).toHaveValue('First line\nSecond line');
+  const tags = library.getByLabel('Tag for Keyboard tags', { exact: true });
+  await tags.fill('first tag');
+  await tags.press('End');
+  await tags.press('ArrowLeft');
+  await tags.press('ArrowRight');
+  await expect(tags).toBeFocused();
+  await tags.press('Enter');
+  await expect(tags).toHaveValue('');
+  await tags.pressSequentially('second tag');
+  await expect(tags).toHaveValue('second tag');
   const saved = page.waitForResponse(
     (response) =>
-      response.url().includes('/api/notes') &&
+      response.url().includes('/api/tracking') &&
       response.request().method() === 'PUT' &&
       response.ok()
   );
-  await notes.press('Control+Enter');
+  await tags.press('Control+Enter');
   await saved;
   await expect(button).toBeFocused();
   await page.reload();
-  await button.click();
-  await expect(notes).toHaveValue('First line\nSecond line');
+  await expect(button).toContainText('first tag');
+  await expect(button).toContainText('second tag');
 });
 
 test('focus follows the edited cell when a row moves and its nearest neighbour when removed', async ({

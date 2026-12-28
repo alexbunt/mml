@@ -39,7 +39,6 @@
   const id = $props.id();
   const isGrid = $derived(controller.working.display.layout === 'cards');
   const showStatusBar = $derived(controller.working.display.statusBar);
-  const moveLeadingThe = $derived(controller.working.display.moveLeadingThe);
 
   function setLayout(cards: boolean) {
     controller.updateDisplay({ layout: cards ? 'cards' : 'table' }, { immediate: true });
@@ -112,24 +111,6 @@
       />
       <Label for="{id}-status-bar" class="cursor-pointer text-[13px] font-normal text-foreground">
         Show status bar
-      </Label>
-    </div>
-  </div>
-  <Separator />
-  <div class="display-section">
-    <span class="section-label" aria-hidden="true">Titles</span>
-    <div class="flex min-h-8 items-center gap-2">
-      <Checkbox
-        id="{id}-move-leading-the"
-        checked={moveLeadingThe}
-        onCheckedChange={(checked) =>
-          controller.updateDisplay({ moveLeadingThe: Boolean(checked) }, { immediate: true })}
-      />
-      <Label
-        for="{id}-move-leading-the"
-        class="cursor-pointer text-[13px] font-normal text-foreground"
-      >
-        Sort, filter, and group "The Title" as "Title, The"
       </Label>
     </div>
   </div>

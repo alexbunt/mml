@@ -125,7 +125,6 @@ export function fromMovieTracking(movie: Movie): Tracking {
     priority: parsed.priority,
     rating: parsed.rating,
     favourite: parsed.favourite,
-    notes: parsed.notes,
     review: '',
     tags: [...parsed.tags],
     progress: { format: 'movie', minutes: parsed.progress },

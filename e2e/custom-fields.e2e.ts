@@ -31,7 +31,7 @@ test('manages custom fields and retains entry values without tracking', async ({
   const tracked = `${prefix} tracked`;
   const untracked = `${prefix} untracked`;
   await seedMovies(page, [
-    { title: tracked, notes: 'Built-in note' },
+    { title: tracked, review: 'Built-in review' },
     { title: `${prefix} keeper` },
     { title: untracked, track: false }
   ]);
@@ -51,7 +51,7 @@ test('manages custom fields and retains entry values without tracking', async ({
     .click();
 
   let editor = await openMovie(page, tracked);
-  await expect(editor.getByLabel('Private notes')).toHaveValue('Built-in note');
+  await expect(editor.getByLabel('Review')).toHaveValue('Built-in review');
   await editor.getByLabel('Personal score', { exact: true }).fill('0');
   await editor.getByLabel('Personal remark', { exact: true }).fill('Keep after untracking');
   const flagCheckbox = editor.getByRole('checkbox', { name: 'Personal flag', exact: true });
@@ -65,7 +65,7 @@ test('manages custom fields and retains entry values without tracking', async ({
 
   await page.reload();
   editor = await openMovie(page, tracked);
-  await expect(editor.getByLabel('Private notes')).toHaveValue('Built-in note');
+  await expect(editor.getByLabel('Review')).toHaveValue('Built-in review');
   await expect(editor.getByLabel('Personal score', { exact: true })).toHaveValue('0');
   await expect(editor.getByLabel('Personal remark', { exact: true })).toHaveValue(
     'Keep after untracking'

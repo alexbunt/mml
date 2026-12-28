@@ -36,7 +36,7 @@ function buildSampleFields(): readonly ExplorerField[] {
       rating: 9.5,
       favourite: true,
       tags: ['sci-fi', 'must watch', 'classic'],
-      notes: 'Great cinematography'
+      review: 'Great cinematography'
     }
   );
   return prepareExplorer({

@@ -642,7 +642,8 @@ test('explorer config and mutation schemas strictly validate versioned payloads'
           { kind: 'predicate', fieldId: 'tag', operator: 'contains', value: 'sci-fi' }
         ]
       },
-      sorts: [{ fieldId: 'priority', direction: 'asc', missing: 'last' }]
+      sorts: [{ fieldId: 'priority', direction: 'asc', missing: 'last' }],
+      moveLeadingThe: true
     },
     display: defaultExplorerDisplayConfig('table')
   });
@@ -693,16 +694,37 @@ test('explorer config and mutation schemas strictly validate versioned payloads'
       .statusBar
   ).toBe(false);
   expect(
-    explorerDisplayConfigSchema.parse({ ...defaultExplorerDisplayConfig(), moveLeadingThe: false })
-      .moveLeadingThe
+    explorerFilterPresetConfigSchema.parse({
+      ...defaultExplorerQueryConfig(),
+      moveLeadingThe: false
+    }).moveLeadingThe
   ).toBe(false);
   expect(
-    explorerDisplayConfigSchema.parse({
-      layout: 'cards',
-      cardSettings: {},
-      tableSettings: {}
+    explorerFilterPresetConfigSchema.parse({
+      selectedIds: null,
+      search: '',
+      filter: { kind: 'group', op: 'all', children: [] },
+      sorts: []
     }).moveLeadingThe
   ).toBe(true);
+  expect(
+    explorerDisplayConfigSchema.parse({
+      ...defaultExplorerDisplayConfig(),
+      moveLeadingThe: false
+    })
+  ).toEqual(defaultExplorerDisplayConfig());
+  const migratedFromDisplay = explorerWorkingSchema.parse({
+    version: 5,
+    query: {
+      selectedIds: null,
+      search: '',
+      filter: { kind: 'group', op: 'all', children: [] },
+      sorts: []
+    },
+    display: { ...defaultExplorerDisplayConfig(), moveLeadingThe: false }
+  });
+  expect(migratedFromDisplay.query.moveLeadingThe).toBe(false);
+  expect(migratedFromDisplay.display).toEqual(defaultExplorerDisplayConfig());
 
   const id = crypto.randomUUID();
   expect(
@@ -856,7 +878,8 @@ test('v2, v3, and v4 working configs and legacy filter presets migrate cleanly i
           { kind: 'predicate', fieldId: 'tag', operator: 'contains', value: 'favorite' }
         ]
       },
-      sorts: [{ fieldId: 'rating', direction: 'desc', missing: 'last' }]
+      sorts: [{ fieldId: 'rating', direction: 'desc', missing: 'last' }],
+      moveLeadingThe: true
     },
     display: defaultExplorerDisplayConfig('table')
   });
@@ -891,7 +914,8 @@ test('v2, v3, and v4 working configs and legacy filter presets migrate cleanly i
           { kind: 'predicate', fieldId: 'format', operator: 'eq', value: 'tv' }
         ]
       },
-      sorts: [{ fieldId: 'title', direction: 'asc', missing: 'last' }]
+      sorts: [{ fieldId: 'title', direction: 'asc', missing: 'last' }],
+      moveLeadingThe: true
     },
     display: defaultExplorerDisplayConfig('cards')
   });
@@ -918,7 +942,8 @@ test('v2, v3, and v4 working configs and legacy filter presets migrate cleanly i
       selectedIds: [first.id],
       search: 'severance',
       filter: legacyV4.filter,
-      sorts: legacyV4.sorts
+      sorts: legacyV4.sorts,
+      moveLeadingThe: true
     },
     display: defaultExplorerDisplayConfig('table'),
     appliedPresetId: filterPresetId
@@ -941,7 +966,13 @@ test('v2, v3, and v4 working configs and legacy filter presets migrate cleanly i
   ] as const) {
     const parsed = explorerFilterPresetConfigSchema.parse(legacyPreset);
     expect(parsed).toEqual(expectedQuery);
-    expect(Object.keys(parsed).sort()).toEqual(['filter', 'search', 'selectedIds', 'sorts']);
+    expect(Object.keys(parsed).sort()).toEqual([
+      'filter',
+      'moveLeadingThe',
+      'search',
+      'selectedIds',
+      'sorts'
+    ]);
     expect(parsed).not.toHaveProperty('version');
     expect(parsed).not.toHaveProperty('layout');
     expect(parsed).not.toHaveProperty('cardSettings');
@@ -1395,14 +1426,16 @@ test('preset detail formatters summarize filter and display preset configs', () 
     selectedIds: null,
     search: '',
     filter: { kind: 'group', op: 'all', children: [] },
-    sorts: []
+    sorts: [],
+    moveLeadingThe: true
   };
   expect(filterPresetSettings(emptyFilter, context)).toEqual([
     { key: 'search', label: 'Search', value: 'No search' },
     { key: 'selectedIds', label: 'Catalog entries', value: 'All entries' },
     { key: 'filter', label: 'Filters', value: 'ALL (empty)' },
     { key: 'sorts', label: 'Sort', value: 'None' },
-    { key: 'groups', label: 'Grouping', value: 'None' }
+    { key: 'groups', label: 'Grouping', value: 'None' },
+    { key: 'moveLeadingThe', label: 'Leading "The"', value: '"Title, The"' }
   ]);
 
   const customFilter: ExplorerQueryConfig = {
@@ -1420,7 +1453,8 @@ test('preset detail formatters summarize filter and display preset configs', () 
         }
       ]
     },
-    sorts: [{ fieldId: 'recent', direction: 'desc', missing: 'last' }]
+    sorts: [{ fieldId: 'recent', direction: 'desc', missing: 'last' }],
+    moveLeadingThe: true
   };
   const filterRows = filterPresetSettings(customFilter, context);
   expect(filterRows).toEqual([
@@ -1436,9 +1470,15 @@ test('preset detail formatters summarize filter and display preset configs', () 
       value: 'ALL (Tracked is Yes, ANY (Title contains dune))'
     },
     { key: 'sorts', label: 'Sort', value: 'Recent desc (missing last)' },
-    { key: 'groups', label: 'Grouping', value: 'None' }
+    { key: 'groups', label: 'Grouping', value: 'None' },
+    { key: 'moveLeadingThe', label: 'Leading "The"', value: '"Title, The"' }
   ]);
   expect(presetSettings('filter', customFilter, context)).toEqual(filterRows);
+  expect(filterPresetSettings({ ...customFilter, moveLeadingThe: false }, context).at(-1)).toEqual({
+    key: 'moveLeadingThe',
+    label: 'Leading "The"',
+    value: '"The Title"'
+  });
 
   const cardsRows = displayPresetSettings(defaultExplorerDisplayConfig('cards'));
   expect(cardsRows).toEqual([
@@ -1449,8 +1489,7 @@ test('preset detail formatters summarize filter and display preset configs', () 
       value: 'grid, 165px wide (2:3), 20px spacing, 1 shelf row, 10px radius, cover, artwork shown'
     },
     { key: 'tableSettings', label: 'Table settings', value: 'Default' },
-    { key: 'statusBar', label: 'Status bar', value: 'Shown' },
-    { key: 'moveLeadingThe', label: 'Leading "The"', value: '"Title, The"' }
+    { key: 'statusBar', label: 'Status bar', value: 'Shown' }
   ]);
   expect(presetSettings('display', defaultExplorerDisplayConfig('cards'), context)).toEqual(
     cardsRows
@@ -1465,8 +1504,7 @@ test('preset detail formatters summarize filter and display preset configs', () 
       value: 'grid, 165px wide (2:3), 20px spacing, 1 shelf row, 10px radius, cover, artwork shown'
     },
     { key: 'tableSettings', label: 'Table settings', value: 'Default' },
-    { key: 'statusBar', label: 'Status bar', value: 'Shown' },
-    { key: 'moveLeadingThe', label: 'Leading "The"', value: '"Title, The"' }
+    { key: 'statusBar', label: 'Status bar', value: 'Shown' }
   ]);
   expect(presetSettings('display', defaultExplorerDisplayConfig('table'), context)).toEqual(
     tableRows
@@ -1474,9 +1512,6 @@ test('preset detail formatters summarize filter and display preset configs', () 
   expect(
     displayPresetSettings({ ...defaultExplorerDisplayConfig('table'), statusBar: false })[3]
   ).toEqual({ key: 'statusBar', label: 'Status bar', value: 'Hidden' });
-  expect(
-    displayPresetSettings({ ...defaultExplorerDisplayConfig('table'), moveLeadingThe: false })[4]
-  ).toEqual({ key: 'moveLeadingThe', label: 'Leading "The"', value: '"The Title"' });
 
   expect(
     displayPresetSettings({
@@ -1889,7 +1924,7 @@ test('queryExplorer evaluates CLI quick filters alongside title search without w
   yjItem.tracking.favourite = true;
   const duneItem = trackEntry(dune, 2);
   duneItem.tracking.tags = ['sci-fi'];
-  duneItem.tracking.notes = 'IMAX viewing';
+  duneItem.tracking.review = 'IMAX viewing';
   const matrixItem = trackEntry(matrix, 3);
   matrixItem.tracking.tags = ['sci-fi'];
 
@@ -1919,7 +1954,7 @@ test('queryExplorer evaluates CLI quick filters alongside title search without w
     )
   ).toEqual([dune.id]);
   expect(
-    queryExplorer({ context, filters: { term: 'Dune --notes=imax' } }).matches.map(
+    queryExplorer({ context, filters: { term: 'Dune --review=imax' } }).matches.map(
       (m) => m.entry.id
     )
   ).toEqual([dune.id]);
