@@ -481,6 +481,13 @@ export type ExplorerSortRule = {
   missing: 'first' | 'last';
 };
 
+export type ExplorerGroupRule = {
+  fieldId: string;
+  direction: 'asc' | 'desc';
+  bucket?: 'year' | 'month' | 'decade' | 'initial';
+  width?: number;
+};
+
 function validPredicate(predicate: ExplorerFilterPredicate, field: ExplorerField): boolean {
   const operator = field.operators.find((item) => item.id === predicate.operator);
   return (
@@ -557,6 +564,12 @@ const sortRuleSchema = z.strictObject({
   direction: z.enum(['asc', 'desc']),
   missing: z.enum(['first', 'last'])
 });
+const groupRuleSchema = z.strictObject({
+  fieldId: z.string().min(1).max(100),
+  direction: z.enum(['asc', 'desc']),
+  bucket: z.enum(['year', 'month', 'decade', 'initial']).optional(),
+  width: z.number().finite().optional()
+});
 
 export const explorerConfigV2Schema = z.strictObject({
   version: z.literal(2),
@@ -578,6 +591,7 @@ export const explorerQueryConfigSchema = z.strictObject({
   search: z.string().max(200),
   filter: boundedFilterSchema,
   sorts: z.array(sortRuleSchema).max(20),
+  groups: z.array(groupRuleSchema).max(20).optional(),
   limit: z.number().int().positive().safe().nullable().optional()
 });
 export type ExplorerQueryConfig = z.infer<typeof explorerQueryConfigSchema>;
@@ -610,7 +624,8 @@ export const explorerDisplayConfigSchema = z.strictObject({
   layout: z.enum(explorerLayoutValues),
   cardSettings: z.union([cardSettingsSchema, z.strictObject({}).transform(defaultCardSettings)]),
   tableSettings: z.strictObject({}),
-  statusBar: z.boolean().default(true)
+  statusBar: z.boolean().default(true),
+  moveLeadingThe: z.boolean().default(true)
 });
 export type ExplorerDisplayConfig = z.infer<typeof explorerDisplayConfigSchema>;
 
@@ -743,7 +758,13 @@ export const explorerWorkingSchema = z.union([
     }): ExplorerWorking => ({
       version: EXPLORER_CONFIG_VERSION,
       query: { selectedIds, search, filter, sorts },
-      display: { layout, cardSettings: defaultCardSettings(), tableSettings, statusBar: true },
+      display: {
+        layout,
+        cardSettings: defaultCardSettings(),
+        tableSettings,
+        statusBar: true,
+        moveLeadingThe: true
+      },
       ...(appliedPresetId ? { appliedPresetId } : {})
     })
   )
@@ -924,7 +945,8 @@ export function defaultExplorerDisplayConfig(
     layout,
     cardSettings: defaultCardSettings(),
     tableSettings: {},
-    statusBar: true
+    statusBar: true,
+    moveLeadingThe: true
   };
 }
 
@@ -973,6 +995,7 @@ export function explorerConfigToFilters(
     selectedIds: query.selectedIds,
     filter: query.filter,
     sorts: query.sorts,
+    groups: query.groups,
     limit: query.limit
   };
 }
@@ -987,6 +1010,7 @@ export type ExplorerFilters = {
   sort?: string;
   filter?: ExplorerFilterGroup;
   sorts?: readonly ExplorerSortRule[];
+  groups?: readonly ExplorerGroupRule[];
   limit?: number | null;
 };
 
@@ -1149,12 +1173,27 @@ function compareValues(left: Scalar | Scalar[], right: Scalar | Scalar[]): numbe
     : Number(left) - Number(right);
 }
 
+export function formatLeadingThe(title: string): string {
+  const match = title.match(/^\s*(the)\s+(.+?)\s*$/i);
+  return match ? `${match[2]}, ${match[1]}` : title;
+}
+
+export type ExplorerCandidate = { entry: CatalogEntry; tracking: Tracking | null };
+export type ExplorerResultGroup = {
+  key: string;
+  label: string;
+  count: number;
+  children: ExplorerResultGroup[];
+  matches: ExplorerCandidate[];
+};
+
 export function queryExplorer(
   options: {
     filters?: ExplorerFilters;
     scopeIds?: ReadonlySet<string>;
     library?: boolean;
     fields?: readonly ExplorerField[];
+    moveLeadingThe?: boolean;
   } & (
     | { context: ExplorerContext }
     | {
@@ -1168,7 +1207,7 @@ export function queryExplorer(
       }
   )
 ) {
-  const { filters = {}, scopeIds, library = true } = options;
+  const { filters = {}, scopeIds, library = true, moveLeadingThe = true } = options;
   const context = 'context' in options ? options.context : prepareExplorer(options);
   const {
     catalog,
@@ -1190,7 +1229,7 @@ export function queryExplorer(
       : resolveExplorerSelection(filters.selectedIds, catalog, aliases).ids;
   const explicitEntries = selection !== null || scopeIds !== undefined;
   const tracked = new Map(active.map((item) => [item.entry.id, item]));
-  type Candidate = { entry: CatalogEntry; tracking: Tracking | null };
+  type Candidate = ExplorerCandidate;
   const fieldMap = new Map(fields.map((field) => [field.id, field]));
   const validNode = (node: ExplorerFilterNode): boolean => {
     if (node.kind === 'group') return node.children.every(validNode);
@@ -1234,7 +1273,11 @@ export function queryExplorer(
     const field = fieldMap.get(node.fieldId)!;
     const context = fieldContext(candidate);
     if (field.isApplicable && !field.isApplicable(context)) return false;
-    const actual = field.getValue(context);
+    const raw = field.getValue(context);
+    const actual =
+      moveLeadingThe && field.id === 'title' && typeof raw === 'string'
+        ? formatLeadingThe(raw)
+        : raw;
     const operator = field.operators.find((item) => item.id === node.operator)!;
     if (operator.matches) return operator.matches(actual, value);
     if (actual === null) return false;
@@ -1248,11 +1291,16 @@ export function queryExplorer(
     return compare(actual, node.operator, value as Scalar);
   };
   const matches: Candidate[] = [];
+  const matchesTerm = (title: string) => {
+    if (!term) return true;
+    if (title.toLowerCase().includes(term)) return true;
+    return moveLeadingThe && formatLeadingThe(title).toLowerCase().includes(term);
+  };
   function consider(entry: CatalogEntry, item?: LibraryEntry) {
     if (
       (scopeIds && !scopeIds.has(entry.id)) ||
       (selection && !selection.has(entry.id)) ||
-      (term && !entry.title.toLowerCase().includes(term))
+      !matchesTerm(entry.title)
     )
       return;
     const candidate = item ?? { entry, tracking: null };
@@ -1275,7 +1323,14 @@ export function queryExplorer(
   if (valid && sorts.length) {
     const rules = sorts.map((sort) => {
       const field = fieldMap.get(sort.fieldId)!;
-      const read = field.getSortValue ?? field.getValue;
+      const baseRead = field.getSortValue ?? field.getValue;
+      const read =
+        moveLeadingThe && field.id === 'title'
+          ? (ctx: ExplorerFieldContext) => {
+              const raw = baseRead(ctx);
+              return typeof raw === 'string' ? formatLeadingThe(raw) : raw;
+            }
+          : baseRead;
       return { ...sort, read, isApplicable: field.isApplicable, compare: field.compareSortValues };
     });
     matches.sort((a, b) => {
@@ -1301,6 +1356,121 @@ export function queryExplorer(
     });
   }
   if (valid && filters.limit != null) matches.splice(filters.limit);
+
+  const groupRules = filters.groups ?? [];
+  const seenGroupFields = new Set<string>();
+  let groupingError: string | null = null;
+  if (groupRules.length > 20) groupingError = 'Too many grouping rules.';
+  for (const rule of groupRules) {
+    const field = fieldMap.get(rule.fieldId);
+    if (!groupRuleSchema.safeParse(rule).success || !field || seenGroupFields.has(rule.fieldId)) {
+      groupingError = `Invalid grouping field: ${rule.fieldId}.`;
+      break;
+    }
+    seenGroupFields.add(rule.fieldId);
+    if (
+      (rule.width !== undefined &&
+        (field.type !== 'number' || rule.width <= 0 || rule.bucket !== undefined)) ||
+      (rule.bucket === 'initial' && field.type !== 'string') ||
+      ((rule.bucket === 'year' || rule.bucket === 'month') && field.type !== 'date') ||
+      (rule.bucket === 'decade' && field.type !== 'date' && field.type !== 'number')
+    ) {
+      groupingError = `Invalid grouping options for ${field.label}.`;
+      break;
+    }
+  }
+
+  const buildGroups = (
+    candidates: Candidate[],
+    depth: number,
+    path: string
+  ): ExplorerResultGroup[] => {
+    if (depth >= groupRules.length) return [];
+    const rule = groupRules[depth]!;
+    const field = fieldMap.get(rule.fieldId)!;
+    const buckets = new Map<
+      string,
+      { label: string; order: Scalar; matches: Candidate[]; ids: Set<string> }
+    >();
+    for (const candidate of candidates) {
+      const context = fieldContext(candidate);
+      const applicable = field.isApplicable?.(context) ?? true;
+      const raw = applicable ? field.getValue(context) : null;
+      const value =
+        moveLeadingThe && field.id === 'title' && typeof raw === 'string'
+          ? formatLeadingThe(raw)
+          : raw;
+      const values = Array.isArray(value) ? value : value === null ? [] : [value];
+      const members = values.length ? values : [null];
+      for (const member of members) {
+        let identity: string;
+        let label: string;
+        let order: Scalar;
+        if (member === null) {
+          identity = applicable ? 'missing' : 'inapplicable';
+          label = applicable ? 'Missing' : 'Not applicable';
+          order = label;
+        } else if (rule.bucket === 'initial') {
+          label = String(member).trim().charAt(0).toLocaleUpperCase() || '#';
+          identity = `initial:${label}`;
+          order = label;
+        } else if (rule.bucket === 'year' || rule.bucket === 'month' || rule.bucket === 'decade') {
+          const text = String(member);
+          const year = Number(text.slice(0, 4));
+          if (!Number.isFinite(year)) {
+            identity = `value:${JSON.stringify(member)}`;
+            label = text;
+            order = text;
+          } else if (rule.bucket === 'decade') {
+            const decade = Math.floor(year / 10) * 10;
+            identity = `decade:${decade}`;
+            label = `${decade}s`;
+            order = decade;
+          } else {
+            label = rule.bucket === 'month' ? text.slice(0, 7) : text.slice(0, 4);
+            identity = `${rule.bucket}:${label}`;
+            order = label;
+          }
+        } else if (rule.width !== undefined) {
+          const start = Math.floor(Number(member) / rule.width) * rule.width;
+          identity = `band:${start}`;
+          label = `${start} – <${start + rule.width}`;
+          order = start;
+        } else {
+          identity = `value:${JSON.stringify(member)}`;
+          label =
+            field.options?.find((option) => option.value === String(member))?.label ??
+            String(member);
+          order = member;
+        }
+        let bucket = buckets.get(identity);
+        if (!bucket) {
+          bucket = { label, order, matches: [], ids: new Set() };
+          buckets.set(identity, bucket);
+        }
+        if (!bucket.ids.has(candidate.entry.id)) {
+          bucket.ids.add(candidate.entry.id);
+          bucket.matches.push(candidate);
+        }
+      }
+    }
+    return [...buckets.entries()]
+      .sort(([aKey, a], [bKey, b]) => {
+        const order = compareValues(a.order, b.order) || aKey.localeCompare(bKey);
+        return rule.direction === 'asc' ? order : -order;
+      })
+      .map(([identity, bucket]) => {
+        const key = `${path}/${encodeURIComponent(rule.fieldId)}:${encodeURIComponent(identity)}`;
+        return {
+          key,
+          label: bucket.label,
+          count: bucket.ids.size,
+          children: buildGroups(bucket.matches, depth + 1, key),
+          matches: bucket.matches
+        };
+      });
+  };
+  const resultGroups = groupingError || !groupRules.length ? [] : buildGroups(matches, 0, '');
   const unchanged =
     valid &&
     (fields === context.fields || fields === explorerFields) &&
@@ -1319,6 +1489,8 @@ export function queryExplorer(
     items: rows,
     groups: unchanged ? groups : groupLibrary(rows, catalog, aliases),
     rollups,
-    matches
+    matches,
+    resultGroups,
+    groupingError
   };
 }

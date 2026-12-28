@@ -59,6 +59,17 @@ export function filterPresetSettings(
           )
           .join(', ') || 'None'
     },
+    {
+      key: 'groups',
+      label: 'Grouping',
+      value:
+        config.groups
+          ?.map(
+            (group) =>
+              `${context.fields.find((field) => field.id === group.fieldId)?.label ?? group.fieldId} ${group.direction}${group.bucket ? ` (${group.bucket})` : ''}${group.width ? ` (width ${group.width})` : ''}`
+          )
+          .join(', ') || 'None'
+    },
     ...(config.limit == null
       ? []
       : [{ key: 'limit' as const, label: 'Result limit', value: String(config.limit) }])
@@ -76,7 +87,12 @@ export function displayPresetSettings(
       value: `${config.cardSettings.layout}, ${config.cardSettings.width}px wide (2:3), ${config.cardSettings.spacing}px spacing, ${config.cardSettings.shelfRows} shelf ${config.cardSettings.shelfRows === 1 ? 'row' : 'rows'}, ${config.cardSettings.radius}px radius, ${config.cardSettings.fit}, artwork ${config.cardSettings.artwork ? 'shown' : 'hidden'}`
     },
     { key: 'tableSettings', label: 'Table settings', value: 'Default' },
-    { key: 'statusBar', label: 'Status bar', value: config.statusBar ? 'Shown' : 'Hidden' }
+    { key: 'statusBar', label: 'Status bar', value: config.statusBar ? 'Shown' : 'Hidden' },
+    {
+      key: 'moveLeadingThe',
+      label: 'Leading "The"',
+      value: config.moveLeadingThe ? '"Title, The"' : '"The Title"'
+    }
   ];
 }
 
