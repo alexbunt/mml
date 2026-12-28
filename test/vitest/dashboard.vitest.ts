@@ -2411,13 +2411,19 @@ describe('Dashboard.svelte', () => {
     expect(screen.getByRole('button', { name: 'Remove tag sci-fi' })).toBeTruthy();
     await fireEvent.input(tagInput, { target: { value: 'classic,' } });
     expect(tagInput.value).toBe('');
-    expect(screen.getByRole('button', { name: 'Remove tag classic' })).toBeTruthy();
+    const classicChip = screen
+      .getByRole('button', { name: 'Remove tag classic' })
+      .closest('[data-tag-chip]') as HTMLElement;
+    expect(classicChip.hasAttribute('data-entering')).toBe(true);
+    expect(classicChip.querySelector('.tag-outline-svg')).toBeTruthy();
     const removeNoir = screen.getByRole('button', { name: 'Remove tag noir' });
     const noirSlot = removeNoir.closest('.tag-slot') as HTMLElement;
-    await fireEvent.click(removeNoir);
+    await fireEvent.click(removeNoir, { clientX: 54, clientY: 10 });
     expect(screen.queryByRole('button', { name: 'Remove tag noir' })).toBeNull();
     expect(noirSlot.hasAttribute('inert')).toBe(true);
-    // User can keep typing and deleting other tags immediately while the chip animates out.
+    expect(noirSlot.hasAttribute('data-burning')).toBe(true);
+    expect(noirSlot.querySelector('.tag-burn-fx')).toBeTruthy();
+    // User can keep typing and deleting other tags immediately while the chip burns out.
     await fireEvent.click(screen.getByRole('button', { name: 'Remove tag sci-fi' }));
     await fireEvent.input(tagInput, { target: { value: 'drama,' } });
     expect(screen.getByRole('button', { name: 'Remove tag drama' })).toBeTruthy();

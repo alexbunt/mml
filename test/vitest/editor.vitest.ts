@@ -422,7 +422,7 @@ describe('Editor.svelte', () => {
     expect(saveEntryTracking.mock.calls[1][2]?.base.version).toBe(initial.tracking.version + 1);
   });
 
-  it('animates tag additions and deletions without blocking continued typing or deleting', async () => {
+  it('draws the outline on add and burns from the clicked x on delete without blocking', async () => {
     vi.useFakeTimers();
     const { library } = makeLibrary();
     render(Editor, {
@@ -434,23 +434,34 @@ describe('Editor.svelte', () => {
     const tags = screen.getByLabelText<HTMLInputElement>('Tags');
     const removeAlpha = screen.getByRole('button', { name: 'Remove tag alpha' });
     const alphaSlot = removeAlpha.closest('.tag-slot') as HTMLElement;
+    // Pre-existing tags do not play the enter outline-draw animation.
+    expect(alphaSlot.querySelector('.tag-outline-svg')).toBeNull();
 
-    await fireEvent.click(removeAlpha);
-    // Mid-outro (before 150ms completes): exiting chip is inert/non-blocking while still animating out.
-    await vi.advanceTimersByTimeAsync(50);
+    await fireEvent.click(removeAlpha, { clientX: 68, clientY: 12 });
+    // Mid-burn (before 340ms completes): exiting chip is burning from click origin and inert.
+    await vi.advanceTimersByTimeAsync(100);
+    expect(alphaSlot.hasAttribute('data-burning')).toBe(true);
+    expect(alphaSlot.style.getPropertyValue('--burn-x')).toBe('68px');
+    expect(alphaSlot.style.getPropertyValue('--burn-y')).toBe('12px');
+    expect(alphaSlot.querySelector('.tag-burn-fx')).toBeTruthy();
     expect(alphaSlot.hasAttribute('inert')).toBe(true);
     expect(alphaSlot.getAttribute('aria-hidden')).toBe('true');
     expect(screen.queryByRole('button', { name: 'Remove tag alpha' })).toBeNull();
 
-    // User can immediately delete another tag and add a new tag while the first is still animating out.
+    // User can immediately delete another tag and add a new tag while the first is still burning.
     await fireEvent.click(screen.getByRole('button', { name: 'Remove tag beta' }));
     await fireEvent.input(tags, { target: { value: 'gamma,' } });
-    expect(screen.getByRole('button', { name: 'Remove tag gamma' })).toBeTruthy();
+    const gammaChip = screen
+      .getByRole('button', { name: 'Remove tag gamma' })
+      .closest('[data-tag-chip]') as HTMLElement;
+    expect(gammaChip.hasAttribute('data-entering')).toBe(true);
+    expect(gammaChip.querySelector('.tag-outline-svg')).toBeTruthy();
 
-    // Once transitions finish, exited nodes are removed from the DOM cleanly.
-    await vi.advanceTimersByTimeAsync(200);
+    // Once transitions finish, burned nodes unmount and enter overlay cleans up.
+    await vi.advanceTimersByTimeAsync(360);
     expect(alphaSlot.isConnected).toBe(false);
-    expect(screen.getByRole('button', { name: 'Remove tag gamma' })).toBeTruthy();
+    expect(gammaChip.hasAttribute('data-entering')).toBe(false);
+    expect(gammaChip.querySelector('.tag-outline-svg')).toBeNull();
   });
 
   it('turns typed comma-delimited tags into removable Catppuccin Mocha chips and autosaves', async () => {
