@@ -11,6 +11,8 @@
     Plus,
     ChevronUp,
     ChevronDown,
+    ChevronRight,
+    Ellipsis,
     LoaderCircle,
     RotateCcw,
     X
@@ -65,6 +67,7 @@
     type ExplorerField,
     type ExplorerFilterGroup,
     type ExplorerFilterPredicate,
+    type ExplorerGroupRule,
     type ExplorerPresetKind,
     type ExplorerQueryConfig,
     type ExplorerSortRule
@@ -437,8 +440,8 @@
         focusCellControl(target);
         return;
       }
-      if (current.rowIndex !== undefined && rows.length) {
-        const fallback = rows[Math.min(current.rowIndex, rows.length - 1)];
+      if (current.rowIndex !== undefined && visibleRows.length) {
+        const fallback = visibleRows[Math.min(current.rowIndex, visibleRows.length - 1)];
         const target = cells.find(
           (cell) => cell.dataset.rowId === fallback.id && cell.dataset.fieldId === current.fieldId
         );
@@ -452,12 +455,12 @@
     const vertical = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
     if (!offset && !vertical) return;
     event.preventDefault();
-    const rowIndex = rows.findIndex((row) => row.id === rowId);
+    const rowIndex = visibleRows.findIndex((row) => row.id === rowId);
     const fieldIndex = tableFields.findIndex((field) => field.id === fieldId);
-    const nextRow = rows[rowIndex + vertical];
+    const nextRow = visibleRows[rowIndex + vertical];
     const nextField = tableFields[fieldIndex + offset];
     if (!nextRow || !nextField) return;
-    $virtualizer.scrollToIndex(rowIndex + vertical);
+    $virtualizer.scrollToIndex(virtualIndexForRow(nextRow.id));
     void tick().then(() => {
       const target = Array.from(viewport.querySelectorAll<HTMLElement>('[data-inline-cell]')).find(
         (cell) => cell.dataset.rowId === nextRow.id && cell.dataset.fieldId === nextField.id
@@ -497,6 +500,30 @@
   const tableMinWidth = $derived(tableColumns.reduce((sum, col) => sum + col.min, 0));
   const activeFilter = $derived(controller.working.query.filter);
   const activeSorts = $derived(controller.working.query.sorts);
+  const activeGroups = $derived(controller.working.query.groups ?? []);
+  const groupFields = $derived(context.fields.filter(isEnabled));
+  const unusedGroupFields = $derived(
+    groupFields.filter((field) => !activeGroups.some((rule) => rule.fieldId === field.id))
+  );
+  let collapsedGroups = $state<Record<string, boolean>>({});
+  function updateGroups(groups: ExplorerGroupRule[]) {
+    collapsedGroups = {};
+    controller.updateQuery({ groups }, { immediate: true });
+  }
+  function defaultGroup(field: ExplorerField): ExplorerGroupRule {
+    return {
+      fieldId: field.id,
+      direction: 'asc',
+      ...(field.id === 'title' ? { bucket: 'initial' as const } : {})
+    };
+  }
+  function moveGroup(index: number, offset: number) {
+    const next = [...activeGroups];
+    const target = index + offset;
+    if (target < 0 || target >= next.length) return;
+    [next[index], next[target]] = [next[target], next[index]];
+    updateGroups(next);
+  }
   function hasInvalidCustomOption(group: ExplorerFilterGroup): boolean {
     return group.children.some((node) => {
       if (node.kind === 'group') return hasInvalidCustomOption(node);
@@ -530,6 +557,7 @@
   }
   const isGrid = $derived(controller.working.display.layout === 'cards');
   const showStatusBar = $derived(controller.working.display.statusBar);
+  const moveLeadingThe = $derived(controller.working.display.moveLeadingThe);
   const cardSettings = $derived(controller.working.display.cardSettings);
   const cardLayout = $derived(cardSettings.layout);
   const isShelf = $derived(isGrid && cardLayout === 'shelf');
@@ -567,10 +595,13 @@
   const result = $derived(
     queryExplorer({
       context,
+      moveLeadingThe,
       filters: {
         term: searchDraft,
         filter: activeFilter,
         sorts: activeSorts,
+        groups: activeGroups,
+        limit: activeGroups.length ? controller.working.query.limit : undefined,
         selectedIds: controller.working.query.selectedIds
       },
       library: true
@@ -620,6 +651,7 @@
       const ids = new Set(rows.map((row) => (row.expanded ? row.items[0].entry.id : row.root.id)));
       const ranked = queryExplorer({
         context,
+        moveLeadingThe,
         scopeIds: ids,
         filters: { sorts: activeSorts },
         library: true
@@ -632,9 +664,9 @@
       );
     }
     const limit = controller.working.query.limit;
-    return limit == null ? rows : rows.slice(0, limit);
+    return limit == null || activeGroups.length ? rows : rows.slice(0, limit);
   });
-  const visibleCount = $derived(resultRows.length);
+  const visibleCount = $derived(activeGroups.length ? result.matches.length : resultRows.length);
   const countText = $derived(
     `${visibleCount} ${
       hasNonMovies
@@ -697,6 +729,81 @@
       });
     });
   });
+  type GroupNode = (typeof result.resultGroups)[number];
+  type GroupVirtualItem = (
+    | { kind: 'heading'; group: GroupNode; depth: number; key: string }
+    | { kind: 'header'; key: string }
+    | { kind: 'rows'; rows: ResultRow[]; key: string }
+  ) & { path: GroupNode[] };
+  const groupedItems = $derived.by(() => {
+    if (!activeGroups.length) return [];
+    const byEntry = new Map<string, ResultRow[]>();
+    const rowOrder = new Map(resultRows.map((row, index) => [row, index]));
+    for (const row of resultRows) {
+      for (const item of row.items) {
+        const found = byEntry.get(item.entry.id);
+        if (found) found.push(row);
+        else byEntry.set(item.entry.id, [row]);
+      }
+    }
+    const items: GroupVirtualItem[] = [];
+    function visit(nodes: typeof result.resultGroups, path: GroupNode[]) {
+      for (const group of nodes) {
+        const groupPath = [...path, group];
+        const depth = path.length;
+        items.push({ kind: 'heading', group, depth, key: `heading:${group.key}`, path: groupPath });
+        if (collapsedGroups[group.key]) continue;
+        if (group.children.length) {
+          visit(group.children, groupPath);
+          continue;
+        }
+        const ids = new Set(group.matches.map((match) => match.entry.id));
+        const matching = new Set<ResultRow>();
+        for (const id of ids) for (const row of byEntry.get(id) ?? []) matching.add(row);
+        const groupRows = Array.from(matching)
+          .sort((a, b) => rowOrder.get(a)! - rowOrder.get(b)!)
+          .map((row) => ({
+            ...row,
+            items: row.items.filter((item) => ids.has(item.entry.id))
+          }));
+        if (!isGrid) items.push({ kind: 'header', key: `header:${group.key}`, path: groupPath });
+        const size = isGrid ? columnCount : 1;
+        for (let i = 0; i < groupRows.length; i += size) {
+          const chunk = groupRows.slice(i, i + size);
+          const first = chunk[0];
+          items.push({
+            kind: 'rows',
+            rows: chunk,
+            key: `rows:${group.key}:${first.expanded ? first.items[0].entry.id : first.root.id}`,
+            path: groupPath
+          });
+        }
+      }
+    }
+    visit(result.resultGroups, []);
+    return items;
+  });
+  const visibleRows = $derived(
+    activeGroups.length
+      ? groupedItems.flatMap((item) =>
+          item.kind === 'rows'
+            ? item.rows.map((row) => ({
+                id: row.expanded ? row.items[0].entry.id : row.root.id,
+                original: row
+              }))
+            : []
+        )
+      : rows
+  );
+  function virtualIndexForRow(id: string) {
+    return activeGroups.length
+      ? groupedItems.findIndex(
+          (item) =>
+            item.kind === 'rows' &&
+            item.rows.some((row) => (row.expanded ? row.items[0].entry.id : row.root.id) === id)
+        )
+      : Math.floor(rows.findIndex((row) => row.id === id) / columnCount);
+  }
   const columnCount = $derived(
     isShelf
       ? cardSettings.shelfRows
@@ -704,7 +811,8 @@
         ? Math.max(
             1,
             Math.floor(
-              (viewportWidth + cardSettings.spacing) / (cardSettings.width + cardSettings.spacing)
+              (Math.max(0, viewportWidth - 8) + cardSettings.spacing) /
+                (cardSettings.width + cardSettings.spacing)
             )
           )
         : 1
@@ -713,34 +821,74 @@
     count: 0,
     getScrollElement: () => viewport,
     estimateSize: () => 320,
-    overscan: 3
+    overscan: 10,
+    anchorTo: 'end'
+  });
+  const groupedItemsByKey = $derived(new Map(groupedItems.map((item) => [item.key, item])));
+  type GroupVirtualNode = {
+    group: GroupNode;
+    children: GroupVirtualNode[];
+    entries: {
+      item: GroupVirtualItem;
+      virtualRow: ReturnType<typeof $virtualizer.getVirtualItems>[number];
+    }[];
+  };
+  const virtualGroups = $derived.by(() => {
+    const roots: GroupVirtualNode[] = [];
+    const nodes = new Map<string, GroupVirtualNode>();
+    for (const virtualRow of $virtualizer.getVirtualItems()) {
+      const item = groupedItemsByKey.get(String(virtualRow.key));
+      if (!item) continue;
+      let children = roots;
+      let node: GroupVirtualNode | undefined;
+      for (const group of item.path) {
+        node = nodes.get(group.key);
+        if (!node) {
+          node = { group, children: [], entries: [] };
+          nodes.set(group.key, node);
+          children.push(node);
+        }
+        children = node.children;
+      }
+      node?.entries.push({ item, virtualRow });
+    }
+    return roots;
   });
   let focusedResult = $state<string>();
-  let measurementVersion = 0;
+  let focusedGroup = $state<string>();
   $effect(() => {
     const currentRows = rows;
     const columns = columnCount;
-    const focusedIndex = currentRows.findIndex((row) => row.id === focusedResult);
-    const count = Math.ceil(currentRows.length / columns);
+    const grouped = activeGroups.length > 0;
+    const items = groupedItems;
+    const focusedIndex = focusedResult
+      ? virtualIndexForRow(focusedResult)
+      : grouped && focusedGroup
+        ? items.findIndex((item) => item.kind === 'heading' && item.group.key === focusedGroup)
+        : -1;
+    const count = grouped ? items.length : Math.ceil(currentRows.length / columns);
     const cards = isGrid;
     const shelf = isShelf;
     const list = isList;
     const { width, spacing, artwork } = cardSettings;
-    void viewportWidth;
-    const version = ++measurementVersion;
     untrack(() => {
       $virtualizer.setOptions({
         count,
         horizontal: shelf,
-        estimateSize: () =>
-          shelf
-            ? width + spacing
-            : cards && !list
-              ? (artwork ? width * 1.5 : 0) + 80 + spacing
-              : 64 + (cards ? spacing : 0),
+        getItemKey: (index) => (grouped ? items[index].key : index),
+        estimateSize: (index) =>
+          grouped && items[index].kind !== 'rows'
+            ? shelf
+              ? width + spacing
+              : 48
+            : shelf
+              ? width + spacing
+              : cards && !list
+                ? (artwork ? width * 1.5 : 0) + 80 + spacing
+                : 64 + (cards ? spacing : 0),
         rangeExtractor: (range) => {
           const indexes = defaultRangeExtractor(range);
-          const pinned = Math.floor(focusedIndex / columns);
+          const pinned = focusedIndex;
           if (focusedIndex >= 0 && !indexes.includes(pinned)) {
             indexes.push(pinned);
             indexes.sort((a, b) => a - b);
@@ -748,6 +896,20 @@
           return indexes;
         }
       });
+    });
+  });
+  let measurementVersion = 0;
+  $effect(() => {
+    void columnCount;
+    void isGrid;
+    const shelf = isShelf;
+    void isList;
+    void cardSettings.width;
+    void cardSettings.spacing;
+    void cardSettings.artwork;
+    void viewportWidth;
+    const version = ++measurementVersion;
+    untrack(() => {
       $virtualizer.measure();
       void tick().then(() => {
         if (version !== measurementVersion) return;
@@ -828,9 +990,9 @@
           if (target) {
             restoreFocus(target);
           } else {
-            const index = rows.findIndex((row) => row.id === pending.id);
+            const index = virtualIndexForRow(pending.id);
             if (index < 0) pendingFocus = undefined;
-            else $virtualizer.scrollToIndex(Math.floor(index / columns));
+            else $virtualizer.scrollToIndex(index);
           }
         });
       });
@@ -840,6 +1002,31 @@
     previousColumns = cards ? columns : 0;
     previousCardLayout = layout;
   });
+  function fitResults(node: HTMLElement) {
+    let frame = 0;
+    const update = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const top = node.getBoundingClientRect().top;
+        if (top >= 0 && top < window.innerHeight) {
+          node.style.maxHeight = `${Math.max(120, Math.min(window.innerHeight * 0.7, window.innerHeight - top - 8))}px`;
+        }
+      });
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(document.body);
+    window.addEventListener('resize', update);
+    window.addEventListener('scroll', update, { passive: true });
+    update();
+    return {
+      destroy() {
+        cancelAnimationFrame(frame);
+        observer.disconnect();
+        window.removeEventListener('resize', update);
+        window.removeEventListener('scroll', update);
+      }
+    };
+  }
   function measureRow(node: HTMLElement) {
     $virtualizer.measureElement(node);
     return { destroy: () => $virtualizer.measureElement(null) };
@@ -1195,6 +1382,11 @@
       ></span>{/if}
   </Button>
 </div>
+{#if result.groupingError}
+  <p role="alert" class="mb-2 text-sm text-destructive">
+    {result.groupingError} Open Filters to repair or remove the rule.
+  </p>
+{/if}
 {#if activePanel === 'display'}
   <Card.Root
     class="filter-panel display-panel mb-4.5 grid gap-2.5 rounded-xl border border-border bg-card px-3.5 py-3 shadow-none ring-0"
@@ -1264,6 +1456,24 @@
         />
         <Label for="{id}-status-bar" class="cursor-pointer text-[13px] font-normal text-foreground">
           Show status bar
+        </Label>
+      </div>
+    </div>
+    <Separator />
+    <div class="filter-section">
+      <span class="section-label" aria-hidden="true">Titles</span>
+      <div class="flex min-h-8 items-center gap-2">
+        <Checkbox
+          id="{id}-move-leading-the"
+          checked={moveLeadingThe}
+          onCheckedChange={(checked) =>
+            controller.updateDisplay({ moveLeadingThe: Boolean(checked) }, { immediate: true })}
+        />
+        <Label
+          for="{id}-move-leading-the"
+          class="cursor-pointer text-[13px] font-normal text-foreground"
+        >
+          Sort, filter, and group "The Title" as "Title, The"
         </Label>
       </div>
     </div>
@@ -1505,6 +1715,181 @@
                 onclick={() => updateSorts([...activeSorts, defaultSort(sortableFields[0])])}
               >
                 <Plus class="size-3.5" aria-hidden="true" />Add sort
+              </Button>
+            </div>
+          {/each}
+        </div>
+      </div>
+    </fieldset>
+    <Separator />
+    <fieldset class="m-0 min-w-0 border-0 p-0">
+      <legend class="sr-only">Grouping</legend>
+      <div class="filter-section">
+        <span class="section-label" aria-hidden="true">Groups</span>
+        <div class="grid min-w-0 gap-2">
+          {#each activeGroups as rule, index (index)}
+            {@const field = context.fields.find((item) => item.id === rule.fieldId)}
+            <div class="flex flex-wrap items-center gap-1.5">
+              <NativeSelect
+                size="sm"
+                class="w-auto max-w-full border-border bg-background data-[size=sm]:text-[13px] max-[600px]:data-[size=sm]:text-base"
+                aria-label="Group field"
+                value={rule.fieldId}
+                onchange={(event) => {
+                  const next = context.fields.find((item) => item.id === event.currentTarget.value);
+                  if (next)
+                    updateGroups(
+                      activeGroups.map((item, i) => (i === index ? defaultGroup(next) : item))
+                    );
+                }}
+              >
+                {#if !field}<option value={rule.fieldId}>
+                    Unknown field: {rule.fieldId}
+                  </option>{/if}
+                {#if field && !isEnabled(field)}<option value={field.id}>
+                    {field.label} (hidden)
+                  </option>{/if}
+                {#each groupFields as item (item.id)}<option value={item.id}>
+                    {item.label}
+                  </option>{/each}
+              </NativeSelect>
+              <NativeSelect
+                size="sm"
+                class="w-auto max-w-full border-border bg-background data-[size=sm]:text-[13px] max-[600px]:data-[size=sm]:text-base"
+                aria-label="Group direction"
+                value={rule.direction}
+                onchange={(event) =>
+                  updateGroups(
+                    activeGroups.map((item, i) =>
+                      i === index
+                        ? { ...item, direction: event.currentTarget.value as 'asc' | 'desc' }
+                        : item
+                    )
+                  )}
+              >
+                <option value="asc">Ascending</option>
+                <option value="desc">Descending</option>
+              </NativeSelect>
+              {#if field}
+                <NativeSelect
+                  size="sm"
+                  class="w-auto max-w-full border-border bg-background data-[size=sm]:text-[13px] max-[600px]:data-[size=sm]:text-base"
+                  aria-label="Group bucket"
+                  value={rule.width != null ? 'width' : (rule.bucket ?? 'exact')}
+                  onchange={(event) => {
+                    const value = event.currentTarget.value;
+                    const base: ExplorerGroupRule = {
+                      fieldId: rule.fieldId,
+                      direction: rule.direction
+                    };
+                    const next: ExplorerGroupRule =
+                      value === 'width'
+                        ? { ...base, width: 10 }
+                        : value === 'exact'
+                          ? base
+                          : {
+                              ...base,
+                              bucket: value as 'initial' | 'year' | 'month' | 'decade'
+                            };
+                    updateGroups(activeGroups.map((item, i) => (i === index ? next : item)));
+                  }}
+                >
+                  <option value="exact">Exact values</option>
+                  {#if field.type === 'string'}<option value="initial">Initial</option>{/if}
+                  {#if field.type === 'date'}<option value="year">Year</option><option
+                      value="month"
+                    >
+                      Month
+                    </option>{/if}
+                  {#if field.type === 'date' || field.type === 'number'}<option value="decade">
+                      Decade
+                    </option>{/if}
+                  {#if field.type === 'number'}<option value="width">Numeric bands</option>{/if}
+                  {#if rule.bucket && !((rule.bucket === 'initial' && field.type === 'string') || ((rule.bucket === 'year' || rule.bucket === 'month') && field.type === 'date') || (rule.bucket === 'decade' && (field.type === 'date' || field.type === 'number')))}<option
+                      value={rule.bucket}
+                    >
+                      Invalid: {rule.bucket}
+                    </option>{/if}
+                  {#if rule.width != null && field.type !== 'number'}<option value="width">
+                      Invalid numeric bands
+                    </option>{/if}
+                </NativeSelect>
+                {#if rule.width != null && field.type === 'number'}
+                  <Input
+                    type="number"
+                    aria-label="Band width"
+                    min="0.000001"
+                    step="any"
+                    class="h-8 w-24 bg-background px-2.5 text-[13px] max-[600px]:text-base"
+                    value={rule.width}
+                    onchange={(event) => {
+                      const width = event.currentTarget.valueAsNumber;
+                      if (Number.isFinite(width) && width > 0)
+                        updateGroups(
+                          activeGroups.map((item, i) => (i === index ? { ...item, width } : item))
+                        );
+                    }}
+                  />
+                {/if}
+              {/if}
+              <div class="inline-flex items-center gap-0.5">
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  class="size-7 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                  aria-label="Move group {index + 1} up"
+                  title="Move up"
+                  disabled={index === 0}
+                  onclick={() => moveGroup(index, -1)}
+                >
+                  <ChevronUp class="size-3.75" aria-hidden="true" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  class="size-7 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                  aria-label="Move group {index + 1} down"
+                  title="Move down"
+                  disabled={index === activeGroups.length - 1}
+                  onclick={() => moveGroup(index, 1)}
+                >
+                  <ChevronDown class="size-3.75" aria-hidden="true" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  class="size-7 text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+                  aria-label="Remove group {index + 1}"
+                  title="Remove group"
+                  onclick={() => updateGroups(activeGroups.filter((_, i) => i !== index))}
+                >
+                  <X class="size-3.75" aria-hidden="true" />
+                </Button>
+              </div>
+              {#if index === 0}
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  class="ml-auto h-7.5 gap-1.5 px-2.5 text-[12.5px] font-semibold max-sm:ml-0"
+                  disabled={!unusedGroupFields.length || activeGroups.length >= 20}
+                  onclick={() =>
+                    updateGroups([...activeGroups, defaultGroup(unusedGroupFields[0])])}
+                >
+                  <Plus class="size-3.5" aria-hidden="true" />Add grouping
+                </Button>
+              {/if}
+            </div>
+          {:else}
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-[13px] leading-8 text-muted-foreground">No grouping</span>
+              <Button
+                variant="secondary"
+                size="sm"
+                class="ml-auto h-7.5 gap-1.5 px-2.5 text-[12.5px] font-semibold max-sm:ml-0"
+                disabled={!unusedGroupFields.length}
+                onclick={() => updateGroups([...activeGroups, defaultGroup(unusedGroupFields[0])])}
+              >
+                <Plus class="size-3.5" aria-hidden="true" />Add grouping
               </Button>
             </div>
           {/each}
@@ -2139,11 +2524,207 @@
   {/if}
 {/snippet}
 
+{#snippet groupedHeading(group: GroupNode, depth: number)}
+  <div class="group-section" style:--group-depth={depth}>
+    <div class="group-heading">
+      <div class="group-heading-bar">
+        <button
+          type="button"
+          class="group-toggle"
+          aria-expanded={!collapsedGroups[group.key]}
+          aria-label="{collapsedGroups[group.key]
+            ? 'Expand'
+            : 'Collapse'} {group.label}, {group.count} entries"
+          onclick={() => (collapsedGroups[group.key] = !collapsedGroups[group.key])}
+        >
+          {#if collapsedGroups[group.key]}
+            <ChevronRight class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          {:else}
+            <ChevronDown class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          {/if}
+          <span>{group.label}</span>
+          <span class="group-count">{group.count}</span>
+        </button>
+        <details class="group-menu">
+          <summary aria-label="Group options for {group.label}" title="Group options">
+            <Ellipsis class="size-4" aria-hidden="true" />
+          </summary>
+          <div>
+            <button
+              type="button"
+              onclick={(event) => {
+                event.currentTarget.closest('details')?.removeAttribute('open');
+                updateGroups(
+                  activeGroups.map((rule, i) =>
+                    i === depth
+                      ? { ...rule, direction: rule.direction === 'asc' ? 'desc' : 'asc' }
+                      : rule
+                  )
+                );
+              }}
+            >
+              Reverse direction
+            </button>
+            <button
+              type="button"
+              onclick={(event) => {
+                event.currentTarget.closest('details')?.removeAttribute('open');
+                activePanel = 'filters';
+              }}
+            >
+              Edit groups
+            </button>
+            <button
+              type="button"
+              onclick={(event) => {
+                event.currentTarget.closest('details')?.removeAttribute('open');
+                updateGroups(activeGroups.filter((_, i) => i !== depth));
+              }}
+            >
+              Remove group
+            </button>
+          </div>
+        </details>
+      </div>
+    </div>
+  </div>
+{/snippet}
+
+{#snippet groupedTable(matchingRows: ResultRow[], header: boolean)}
+  <!-- svelte-ignore a11y_no_redundant_roles -->
+  <table
+    role="table"
+    style:--table-columns={tableGridTemplate}
+    style:--table-min-width="{tableMinWidth}px"
+  >
+    <!-- svelte-ignore a11y_no_redundant_roles -->
+    {#if header}
+      <thead role="rowgroup">
+        <!-- svelte-ignore a11y_no_redundant_roles -->
+        <tr role="row">
+          {#each tableFields as field (field.id)}<th role="columnheader" scope="col">
+              {field.label}
+            </th>{/each}
+        </tr>
+      </thead>
+    {/if}
+    <!-- svelte-ignore a11y_no_redundant_roles -->
+    <tbody role="rowgroup">
+      {#each matchingRows as row (row.expanded ? row.items[0].entry.id : row.root.id)}
+        {@const rowId = row.expanded ? row.items[0].entry.id : row.root.id}
+        {@const item = row.expanded ? row.items[0] : trackedRoot(row)}
+        <!-- svelte-ignore a11y_no_redundant_roles -->
+        <tr class="group-table-row" role="row" data-result-id={rowId} use:restoreMountedResult>
+          {#each tableFields as field (field.id)}
+            {@const isEditing = editingCell?.rowId === rowId && editingCell.fieldId === field.id}
+            {@const isReadOnly =
+              field.id !== 'title' && !inlineField(field.id) && field.category !== 'custom'}
+            <td
+              role="cell"
+              class={{ editing: isEditing, 'cell-readonly': isReadOnly }}
+              tabindex="-1"
+              data-inline-cell
+              data-row-id={rowId}
+              data-field-id={field.id}
+              onkeydown={(event) => navigateCell(event, rowId, field.id)}
+            >
+              {#if field.id === 'title'}
+                {@render tableTitle(row)}
+              {:else if field.category === 'custom'}
+                {@render customFieldControl(
+                  field,
+                  item?.entry ?? row.root,
+                  rowId,
+                  visibleRows.findIndex((entry) => entry.id === rowId)
+                )}
+              {:else if inlineField(field.id)}
+                {@const target = item ?? draftFor(row.root)}
+                {@const kind = inlineField(field.id)!}
+                {@const value =
+                  kind === 'notes'
+                    ? 'Edit notes'
+                    : field.id === 'status'
+                      ? item
+                        ? itemStatus(item)
+                        : 'Untracked'
+                      : fieldValue(field, row, item)}
+                {@render inlineFieldControl(
+                  kind,
+                  field,
+                  rowId,
+                  target,
+                  item,
+                  value,
+                  visibleRows.findIndex((entry) => entry.id === rowId)
+                )}
+              {:else}
+                {@const value = fieldValue(field, row, item)}
+                <span
+                  class={['cell-value', value === '—' && 'text-muted-foreground']}
+                  title={value}
+                >
+                  {value}
+                </span>
+              {/if}
+            </td>
+          {/each}
+        </tr>
+      {/each}
+    </tbody>
+  </table>
+{/snippet}
+
+{#snippet virtualGroupedResults(nodes: GroupVirtualNode[])}
+  {#each nodes as node (node.group.key)}
+    <section
+      aria-label="{node.group.label}, {node.group.count} entries"
+      data-group-key={node.group.key}
+    >
+      {#each node.entries as entry (entry.item.key)}
+        {@const item = entry.item}
+        {@const virtualRow = entry.virtualRow}
+        <div
+          class={[
+            'virtual-row',
+            { 'shelf-column': isShelf, 'card-grid': isGrid && item.kind === 'rows' }
+          ]}
+          data-index={virtualRow.index}
+          use:measureRow
+          style:transform={isShelf
+            ? `translateX(${virtualRow.start}px)`
+            : `translateY(${virtualRow.start}px)`}
+          style:--columns={isShelf ? 1 : columnCount}
+        >
+          {#if item.kind === 'heading'}
+            {@render groupedHeading(item.group, item.depth)}
+          {:else if item.kind === 'header'}
+            {@render groupedTable([], true)}
+          {:else if isGrid}
+            {#each item.rows as row (row.expanded ? row.items[0].entry.id : row.root.id)}
+              <div
+                data-result-id={row.expanded ? row.items[0].entry.id : row.root.id}
+                use:restoreMountedResult
+              >
+                {@render cardResult(row)}
+              </div>
+            {/each}
+          {:else}
+            {@render groupedTable(item.rows, false)}
+          {/if}
+        </div>
+      {/each}
+      {@render virtualGroupedResults(node.children)}
+    </section>
+  {/each}
+{/snippet}
+
 <svelte:document
   onfocusin={(event) => {
     if (pendingFocus && event.target !== pendingFocus.active) pendingFocus = undefined;
     focusedResult = (event.target as HTMLElement).closest<HTMLElement>('[data-result-id]')?.dataset
       .resultId;
+    focusedGroup = (event.target as HTMLElement).closest<HTMLElement>('[data-group-key]')?.dataset
+      .groupKey;
   }}
   onpointerdown={() => (pendingFocus = undefined)}
 />
@@ -2153,17 +2734,25 @@
   <div
     class={[
       'results',
-      { shelf: isShelf, 'table-view': !isGrid && !showStatusBar && rows.length > 0 }
+      {
+        shelf: isShelf,
+        'cards-view': isGrid,
+        'table-view': !isGrid && !showStatusBar && rows.length > 0,
+        'table-grouped':
+          !isGrid && activeGroups.length > 0 && rows.length > 0 && !result.groupingError
+      }
     ]}
     style:--card-width="{cardSettings.width}px"
     style:--card-spacing="{cardSettings.spacing}px"
     style:--card-radius="{cardSettings.radius}px"
     style:--card-fit={cardSettings.fit}
+    style:--table-min-width={!isGrid ? `${tableMinWidth}px` : undefined}
     role="region"
     aria-label="Results"
     tabindex="0"
     bind:this={viewport}
     bind:clientWidth={viewportWidth}
+    use:fitResults
     onkeydown={(event) => {
       if (
         event.target !== viewport ||
@@ -2176,13 +2765,12 @@
         return;
       if (event.key === 'Home' || event.key === 'End') {
         event.preventDefault();
-        const index = event.key === 'Home' ? 0 : rows.length - 1;
-        const row = rows[index];
+        const index = event.key === 'Home' ? 0 : visibleRows.length - 1;
+        const row = visibleRows[index];
         pendingFocus = row
           ? { id: row.id, controlIndex: 0, active: viewport, endpoint: true }
           : undefined;
-        if (event.key === 'Home') $virtualizer.scrollToOffset(0);
-        else $virtualizer.scrollToEnd();
+        if (row) $virtualizer.scrollToIndex(virtualIndexForRow(row.id));
         if (row) {
           void tick().then(() => {
             const target = Array.from(
@@ -2194,7 +2782,9 @@
       }
     }}
   >
-    {#if !rows.length}
+    {#if result.groupingError}
+      <p class="p-4">Results unavailable until grouping is repaired.</p>
+    {:else if !rows.length}
       <div class={{ 'p-4': !isGrid && showStatusBar }}>
         <p>{hasNonMovies ? 'No matching entries.' : 'No matching movies.'}</p>
         <Button
@@ -2210,6 +2800,18 @@
           Clear search and filters
         </Button>
       </div>
+    {:else if activeGroups.length && !result.groupingError}
+      <section
+        class={['virtual-space', 'grouped-space', { shelf: isShelf }]}
+        style:height={isShelf ? undefined : `${$virtualizer.getTotalSize()}px`}
+        style:width={isShelf ? `${$virtualizer.getTotalSize()}px` : undefined}
+        style:min-height={isShelf
+          ? `${cardSettings.shelfRows * ((cardSettings.artwork ? cardSettings.width * 1.5 : 0) + 80 + cardSettings.spacing)}px`
+          : undefined}
+        aria-label="Grouped results"
+      >
+        {@render virtualGroupedResults(virtualGroups)}
+      </section>
     {:else if isGrid}
       <section
         class={['virtual-space', 'cards', { shelf: isShelf }]}
@@ -2338,6 +2940,130 @@
 </div>
 
 <style>
+  .group-section {
+    min-width: 0;
+    margin-bottom: 1.25rem;
+    padding-left: calc(var(--group-depth, 0) * 1.75rem);
+  }
+  .group-section:last-child {
+    margin-bottom: 0;
+  }
+  .group-heading {
+    margin-bottom: 0.625rem;
+  }
+  .group-heading-bar {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+  }
+  .group-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.25rem 0.5rem 0.25rem 0.25rem;
+    border-radius: 6px;
+    font-size: 13.5px;
+    font-weight: 600;
+    text-align: left;
+    transition: background-color 120ms;
+  }
+  .group-toggle:hover {
+    background: var(--secondary);
+  }
+  .group-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.25rem;
+    height: 1.25rem;
+    padding: 0 0.375rem;
+    border-radius: 999px;
+    background: var(--secondary);
+    color: var(--muted-foreground);
+    font-size: 11.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .group-menu {
+    position: relative;
+  }
+  .group-menu summary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    color: var(--muted-foreground);
+    cursor: pointer;
+    list-style: none;
+    transition:
+      background-color 120ms,
+      color 120ms;
+  }
+  .group-menu summary::-webkit-details-marker {
+    display: none;
+  }
+  .group-menu summary:hover,
+  .group-menu[open] summary {
+    background: var(--secondary);
+    color: var(--foreground);
+  }
+  .group-menu > div {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    z-index: 20;
+    display: grid;
+    gap: 2px;
+    min-width: 11rem;
+    padding: 4px;
+    background: var(--popover);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  }
+  .group-menu button {
+    padding: 6px 10px;
+    border-radius: 5px;
+    font-size: 13px;
+    text-align: left;
+    color: var(--popover-foreground);
+    transition: background-color 120ms;
+  }
+  .group-menu button:hover {
+    background: var(--ui-accent);
+    color: var(--accent-foreground);
+  }
+  .results.table-grouped .group-section {
+    min-width: var(--table-min-width);
+    margin-bottom: 0;
+  }
+  .results.cards-view .group-toggle {
+    margin-left: -4px;
+  }
+  .results.table-grouped .group-section {
+    padding-left: 0;
+  }
+  .results.table-grouped .group-heading {
+    margin-bottom: 0;
+    padding: 6px 12px 6px calc(8px + var(--group-depth, 0) * 18px);
+    background: var(--ui-muted);
+    border-bottom: 1px solid var(--border);
+  }
+  .results.table-grouped .group-heading:has(.group-menu[open]) {
+    position: relative;
+    z-index: 10;
+  }
+  .results.table-grouped .group-heading-bar {
+    position: sticky;
+    left: 8px;
+  }
+  .group-table-row {
+    display: grid;
+    grid-template-columns: var(--table-columns);
+    min-width: var(--table-min-width);
+  }
   .table-stars {
     display: inline-flex;
     align-items: center;
@@ -2427,10 +3153,17 @@
     overflow: auto;
     scroll-behavior: auto;
   }
+  .results.cards-view {
+    padding: 4px;
+    margin: -4px -4px 0;
+  }
   .virtual-space {
     display: block;
     position: relative;
     width: 100%;
+  }
+  .virtual-row:has(.group-menu[open]) {
+    z-index: 10;
   }
   .virtual-row {
     position: absolute;
@@ -2456,6 +3189,12 @@
     align-items: start;
     height: auto;
     min-height: 1px;
+    padding-right: 4px;
+    box-sizing: content-box;
+  }
+  .grouped-space.shelf .shelf-column {
+    position: absolute;
+    margin-right: 0;
   }
   .shelf-column {
     position: relative;
@@ -2494,6 +3233,8 @@
     grid-template-columns: var(--table-columns);
   }
   th {
+    display: flex;
+    align-items: center;
     min-width: 0;
     text-align: left;
     padding: 10px 12px;
@@ -2520,11 +3261,13 @@
   td.cell-readonly {
     padding: 6px 12px;
   }
-  .table-row:hover td {
+  .table-row:hover td,
+  .group-table-row:hover td {
     background: var(--ui-muted);
   }
   td.editing,
-  .table-row:hover td.editing {
+  .table-row:hover td.editing,
+  .group-table-row:hover td.editing {
     background: #25263b;
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 22%, transparent);
   }
@@ -2587,6 +3330,10 @@
     font: 800 19px/1.2 var(--display);
     padding: 0 10%;
     overflow-wrap: anywhere;
+  }
+  .card:hover,
+  .card:focus-visible {
+    z-index: 1;
   }
   .card:hover .poster {
     outline: 2px solid var(--primary);

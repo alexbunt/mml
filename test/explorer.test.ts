@@ -20,6 +20,7 @@ import {
   explorerStackSchema,
   explorerWorkingSchema,
   filterPresetStateSchema,
+  formatLeadingThe,
   prepareExplorer,
   queryExplorer,
   resolveExplorerSelection,
@@ -134,6 +135,134 @@ test('orders underlying values, breaks ties by identity and limits sorted matche
     label: 'Result limit',
     value: '2'
   });
+});
+
+test('grouping persists nested rules and groups sorted limited matches with distinct memberships', () => {
+  const a = { ...first, title: 'Alpha' };
+  const b = { ...second, title: 'Beta' };
+  const c = { ...movie, title: 'Charlie' };
+  const items = [trackEntry(a, 1), trackEntry(b, 2), trackEntry(c, 3)];
+  items[0].tracking.tags = ['Shared', 'Shared', 'Other'];
+  items[1].tracking.tags = ['Shared'];
+  items[2].tracking.tags = ['Other'];
+  const context = prepareExplorer({ catalog: [a, b, c], items });
+  const config: ExplorerQueryConfig = {
+    ...defaultExplorerQueryConfig(null),
+    sorts: [{ fieldId: 'title', direction: 'asc', missing: 'last' }],
+    groups: [
+      { fieldId: 'tag', direction: 'asc' },
+      { fieldId: 'title', direction: 'desc', bucket: 'initial' }
+    ],
+    limit: 2
+  };
+  const saved = explorerFilterPresetConfigSchema.parse(config);
+  expect(saved.groups).toEqual(config.groups);
+  expect(explorerConfigToFilters(saved).groups).toEqual(config.groups);
+  const result = queryExplorer({ context, filters: explorerConfigToFilters(saved) });
+  expect(result.groupingError).toBeNull();
+  expect(result.matches.map(({ entry }) => entry.id)).toEqual([a.id, b.id]);
+  expect(result.resultGroups.map(({ label, count }) => [label, count])).toEqual([
+    ['Other', 1],
+    ['Shared', 2]
+  ]);
+  expect(result.resultGroups[1]!.children.map(({ label, count }) => [label, count])).toEqual([
+    ['B', 1],
+    ['A', 1]
+  ]);
+  expect(result.resultGroups[0]!.children[0]!.key).not.toBe(
+    result.resultGroups[1]!.children[1]!.key
+  );
+  expect(queryExplorer({ context }).resultGroups).toEqual([]);
+});
+
+test('grouping distinguishes missing and inapplicable and buckets dates and numeric bands', () => {
+  const date: CustomFieldDefinition = {
+    id: 'b0000000-0000-4000-8000-000000000011',
+    label: 'Date',
+    type: 'date',
+    mediaTypes: null,
+    version: 1
+  };
+  const number: CustomFieldDefinition = {
+    id: 'b0000000-0000-4000-8000-000000000012',
+    label: 'Number',
+    type: 'number',
+    mediaTypes: ['episode'],
+    version: 1
+  };
+  const context = prepareExplorer({
+    catalog: [first, second, movie],
+    items: [],
+    customDefinitions: [date, number],
+    customValues: new Map([
+      [
+        first.id,
+        new Map<string, ExplorerFieldValue>([
+          [date.id, '2021-05-04'],
+          [number.id, 0]
+        ])
+      ],
+      [second.id, new Map<string, ExplorerFieldValue>([[date.id, '2021-06-01']])],
+      [
+        movie.id,
+        new Map<string, ExplorerFieldValue>([
+          [date.id, '1998-01-01'],
+          [number.id, 11]
+        ])
+      ]
+    ])
+  });
+  const scopeIds = new Set([first.id, second.id, movie.id]);
+  const group = (fieldId: string, bucket?: 'year' | 'month' | 'decade', width?: number) =>
+    queryExplorer({
+      context,
+      scopeIds,
+      filters: { groups: [{ fieldId, direction: 'asc', bucket, width }] }
+    }).resultGroups;
+  expect(
+    group(`custom.${number.id}`, undefined, 10).map(({ label, count }) => [label, count])
+  ).toEqual([
+    ['0 – <10', 1],
+    ['Missing', 1],
+    ['Not applicable', 1]
+  ]);
+  expect(group(`custom.${date.id}`, 'year').map(({ label, count }) => [label, count])).toEqual([
+    ['1998', 1],
+    ['2021', 2]
+  ]);
+  expect(group(`custom.${date.id}`, 'month').map(({ label }) => label)).toEqual([
+    '1998-01',
+    '2021-05',
+    '2021-06'
+  ]);
+  expect(group(`custom.${date.id}`, 'decade').map(({ label, count }) => [label, count])).toEqual([
+    ['1990s', 1],
+    ['2020s', 2]
+  ]);
+});
+
+test('broken grouping remains persisted and reports errors without discarding matches', () => {
+  const context = prepareExplorer({ catalog: [movie], items: [] });
+  const rules = [
+    [{ fieldId: 'deleted', direction: 'asc' as const }],
+    [{ fieldId: 'title', direction: 'asc' as const, width: 5 }],
+    [
+      { fieldId: 'title', direction: 'asc' as const },
+      { fieldId: 'title', direction: 'desc' as const }
+    ],
+    [{ fieldId: 'ownedEditions', direction: 'asc' as const, width: 0 }]
+  ];
+  for (const groups of rules) {
+    const saved = explorerFilterPresetConfigSchema.parse({
+      ...defaultExplorerQueryConfig(null),
+      groups
+    });
+    expect(saved.groups).toEqual(groups);
+    const result = queryExplorer({ context, filters: explorerConfigToFilters(saved) });
+    expect(result.groupingError).not.toBeNull();
+    expect(result.resultGroups).toEqual([]);
+    expect(result.matches.map(({ entry }) => entry.id)).toEqual([movie.id]);
+  }
 });
 
 test('custom fields distinguish missing, inapplicable, false and zero', () => {
@@ -554,7 +683,8 @@ test('explorer config and mutation schemas strictly validate versioned payloads'
     { ...defaultExplorerDisplayConfig(), layout: 'grid' },
     { ...defaultExplorerDisplayConfig(), cardSettings: { density: 'compact' } },
     { ...defaultExplorerDisplayConfig(), tableSettings: { columns: ['title'] } },
-    { ...defaultExplorerDisplayConfig(), statusBar: 'yes' }
+    { ...defaultExplorerDisplayConfig(), statusBar: 'yes' },
+    { ...defaultExplorerDisplayConfig(), moveLeadingThe: 'yes' }
   ]) {
     expect(explorerDisplayConfigSchema.safeParse(badDisplay).success).toBe(false);
   }
@@ -562,6 +692,17 @@ test('explorer config and mutation schemas strictly validate versioned payloads'
     explorerDisplayConfigSchema.parse({ ...defaultExplorerDisplayConfig(), statusBar: false })
       .statusBar
   ).toBe(false);
+  expect(
+    explorerDisplayConfigSchema.parse({ ...defaultExplorerDisplayConfig(), moveLeadingThe: false })
+      .moveLeadingThe
+  ).toBe(false);
+  expect(
+    explorerDisplayConfigSchema.parse({
+      layout: 'cards',
+      cardSettings: {},
+      tableSettings: {}
+    }).moveLeadingThe
+  ).toBe(true);
 
   const id = crypto.randomUUID();
   expect(
@@ -1260,7 +1401,8 @@ test('preset detail formatters summarize filter and display preset configs', () 
     { key: 'search', label: 'Search', value: 'No search' },
     { key: 'selectedIds', label: 'Catalog entries', value: 'All entries' },
     { key: 'filter', label: 'Filters', value: 'ALL (empty)' },
-    { key: 'sorts', label: 'Sort', value: 'None' }
+    { key: 'sorts', label: 'Sort', value: 'None' },
+    { key: 'groups', label: 'Grouping', value: 'None' }
   ]);
 
   const customFilter: ExplorerQueryConfig = {
@@ -1293,7 +1435,8 @@ test('preset detail formatters summarize filter and display preset configs', () 
       label: 'Filters',
       value: 'ALL (Tracked is true, ANY (Title contains dune))'
     },
-    { key: 'sorts', label: 'Sort', value: 'Recent desc (missing last)' }
+    { key: 'sorts', label: 'Sort', value: 'Recent desc (missing last)' },
+    { key: 'groups', label: 'Grouping', value: 'None' }
   ]);
   expect(presetSettings('filter', customFilter, context)).toEqual(filterRows);
 
@@ -1306,7 +1449,8 @@ test('preset detail formatters summarize filter and display preset configs', () 
       value: 'grid, 165px wide (2:3), 20px spacing, 1 shelf row, 10px radius, cover, artwork shown'
     },
     { key: 'tableSettings', label: 'Table settings', value: 'Default' },
-    { key: 'statusBar', label: 'Status bar', value: 'Shown' }
+    { key: 'statusBar', label: 'Status bar', value: 'Shown' },
+    { key: 'moveLeadingThe', label: 'Leading "The"', value: '"Title, The"' }
   ]);
   expect(presetSettings('display', defaultExplorerDisplayConfig('cards'), context)).toEqual(
     cardsRows
@@ -1321,7 +1465,8 @@ test('preset detail formatters summarize filter and display preset configs', () 
       value: 'grid, 165px wide (2:3), 20px spacing, 1 shelf row, 10px radius, cover, artwork shown'
     },
     { key: 'tableSettings', label: 'Table settings', value: 'Default' },
-    { key: 'statusBar', label: 'Status bar', value: 'Shown' }
+    { key: 'statusBar', label: 'Status bar', value: 'Shown' },
+    { key: 'moveLeadingThe', label: 'Leading "The"', value: '"Title, The"' }
   ]);
   expect(presetSettings('display', defaultExplorerDisplayConfig('table'), context)).toEqual(
     tableRows
@@ -1329,6 +1474,9 @@ test('preset detail formatters summarize filter and display preset configs', () 
   expect(
     displayPresetSettings({ ...defaultExplorerDisplayConfig('table'), statusBar: false })[3]
   ).toEqual({ key: 'statusBar', label: 'Status bar', value: 'Hidden' });
+  expect(
+    displayPresetSettings({ ...defaultExplorerDisplayConfig('table'), moveLeadingThe: false })[4]
+  ).toEqual({ key: 'moveLeadingThe', label: 'Leading "The"', value: '"The Title"' });
 
   expect(
     displayPresetSettings({
@@ -1806,4 +1954,152 @@ test('queryExplorer evaluates CLI quick filters alongside title search without w
       filters: { term: '--tag=sci-fi' }
     }).matches.map((m) => m.entry.id)
   ).toEqual([matrix.id]);
+});
+
+test('moveLeadingThe sorts, filters, and groups "The Title" as "Title, The" by default and can be disabled', () => {
+  expect(formatLeadingThe('The Matrix')).toBe('Matrix, The');
+  expect(formatLeadingThe('the lord of the rings')).toBe('lord of the rings, the');
+  expect(formatLeadingThe('The')).toBe('The');
+  expect(formatLeadingThe('There Will Be Blood')).toBe('There Will Be Blood');
+
+  const arrival: CatalogEntry = {
+    ...fields(60, 'Arrival'),
+    format: 'movie',
+    metadata: { runtime: null }
+  };
+  const matrix: CatalogEntry = {
+    ...fields(61, 'The Matrix'),
+    format: 'movie',
+    metadata: { runtime: null }
+  };
+  const memento: CatalogEntry = {
+    ...fields(62, 'Memento'),
+    format: 'movie',
+    metadata: { runtime: null }
+  };
+  const bareThe: CatalogEntry = {
+    ...fields(63, 'The'),
+    format: 'movie',
+    metadata: { runtime: null }
+  };
+  const there: CatalogEntry = {
+    ...fields(64, 'There Will Be Blood'),
+    format: 'movie',
+    metadata: { runtime: null }
+  };
+  const context = prepareExplorer({
+    catalog: [arrival, matrix, memento, bareThe, there],
+    items: [arrival, matrix, memento, bareThe, there].map((entry, i) => trackEntry(entry, i + 1))
+  });
+
+  // Default (moveLeadingThe = true): sort, initial/exact grouping, rule filters, and search.
+  const sortedDefault = queryExplorer({
+    context,
+    filters: { sorts: [{ fieldId: 'title', direction: 'asc', missing: 'last' }] }
+  });
+  expect(sortedDefault.matches.map((m) => m.entry.title)).toEqual([
+    'Arrival',
+    'The Matrix',
+    'Memento',
+    'The',
+    'There Will Be Blood'
+  ]);
+
+  const groupedInitial = queryExplorer({
+    context,
+    filters: { groups: [{ fieldId: 'title', direction: 'asc', bucket: 'initial' }] }
+  });
+  expect(groupedInitial.resultGroups.map(({ label, count }) => [label, count])).toEqual([
+    ['A', 1],
+    ['M', 2],
+    ['T', 2]
+  ]);
+
+  const groupedExact = queryExplorer({
+    context,
+    filters: { groups: [{ fieldId: 'title', direction: 'asc' }] }
+  });
+  expect(groupedExact.resultGroups.map((group) => group.label)).toEqual([
+    'Arrival',
+    'Matrix, The',
+    'Memento',
+    'The',
+    'There Will Be Blood'
+  ]);
+
+  expect(
+    queryExplorer({
+      context,
+      filters: {
+        filter: {
+          kind: 'group',
+          op: 'all',
+          children: [{ kind: 'predicate', fieldId: 'title', operator: 'eq', value: 'Matrix, The' }]
+        }
+      }
+    }).matches.map((m) => m.entry.title)
+  ).toEqual(['The Matrix']);
+  expect(
+    queryExplorer({
+      context,
+      filters: {
+        filter: {
+          kind: 'group',
+          op: 'all',
+          children: [{ kind: 'predicate', fieldId: 'title', operator: 'contains', value: ', The' }]
+        }
+      }
+    }).matches.map((m) => m.entry.title)
+  ).toEqual(['The Matrix']);
+  expect(
+    queryExplorer({ context, filters: { term: 'matrix, the' } }).matches.map((m) => m.entry.title)
+  ).toEqual(['The Matrix']);
+  expect(
+    queryExplorer({ context, filters: { term: 'the matrix' } }).matches.map((m) => m.entry.title)
+  ).toEqual(['The Matrix']);
+
+  // Disabled (moveLeadingThe = false): raw titles are used everywhere.
+  const sortedRaw = queryExplorer({
+    context,
+    moveLeadingThe: false,
+    filters: { sorts: [{ fieldId: 'title', direction: 'asc', missing: 'last' }] }
+  });
+  expect(sortedRaw.matches.map((m) => m.entry.title)).toEqual([
+    'Arrival',
+    'Memento',
+    'The',
+    'The Matrix',
+    'There Will Be Blood'
+  ]);
+
+  const groupedRaw = queryExplorer({
+    context,
+    moveLeadingThe: false,
+    filters: { groups: [{ fieldId: 'title', direction: 'asc', bucket: 'initial' }] }
+  });
+  expect(groupedRaw.resultGroups.map(({ label, count }) => [label, count])).toEqual([
+    ['A', 1],
+    ['M', 1],
+    ['T', 3]
+  ]);
+  expect(
+    queryExplorer({
+      context,
+      moveLeadingThe: false,
+      filters: {
+        filter: {
+          kind: 'group',
+          op: 'all',
+          children: [{ kind: 'predicate', fieldId: 'title', operator: 'eq', value: 'The Matrix' }]
+        }
+      }
+    }).matches.map((m) => m.entry.title)
+  ).toEqual(['The Matrix']);
+  expect(
+    queryExplorer({
+      context,
+      moveLeadingThe: false,
+      filters: { term: 'matrix, the' }
+    }).matches
+  ).toEqual([]);
 });

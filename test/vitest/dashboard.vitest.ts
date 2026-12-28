@@ -886,7 +886,11 @@ describe('Dashboard.svelte', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
     const trackingSelect = screen.getByLabelText('Filter by tracked');
     await fireEvent.change(trackingSelect, { target: { value: '' } });
-    expect(getCardTitles(container).sort()).toEqual(['Example Show', 'Untracked Film', 'Untracked Show']);
+    expect(getCardTitles(container).sort()).toEqual([
+      'Example Show',
+      'Untracked Film',
+      'Untracked Show'
+    ]);
     expect(screen.queryByText(first.title)).toBeNull();
     expect(screen.queryByText(second.title)).toBeNull();
     expect(screen.queryByText(otherEpisode.title)).toBeNull();
@@ -2407,7 +2411,7 @@ describe('Dashboard.svelte', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
     const displayPanel = screen.getByRole('region', { name: 'Display settings' });
-    expect(displayPanel.querySelectorAll('[data-slot="separator"]').length).toBe(5);
+    expect(displayPanel.querySelectorAll('[data-slot="separator"]').length).toBe(6);
 
     await setLayout('Table');
     const tagsButton = screen.getByRole('button', { name: 'Edit Tag for Chip Movie' });
@@ -2633,6 +2637,53 @@ describe('Dashboard.svelte', () => {
     // Toggling back on restores the status bar.
     await fireEvent.click(toggle);
     expect(screen.getByRole('region', { name: 'Explorer status' })).toBeTruthy();
+  });
+
+  it('hosts Grouping inside Filters and toggles leading "The" title handling from Display', async () => {
+    const items = [
+      makeLibraryEntry({ title: 'Arrival', year: 2016 }),
+      makeLibraryEntry({ title: 'The Matrix', year: 1999 }),
+      makeLibraryEntry({ title: 'Zodiac', year: 2007 })
+    ];
+
+    const savedDisplays: Array<Record<string, unknown>> = [];
+    renderDashboard(items, undefined, undefined, (path, init) => {
+      if (path === '/api/explorers' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as {
+          working: { display: Record<string, unknown> };
+        };
+        savedDisplays.push(body.working.display);
+      }
+      return undefined;
+    });
+
+    await screen.findByText('3 movies');
+
+    // No standalone Groups button in the Explorer toolbar; grouping controls live inside Filters.
+    expect(screen.queryByRole('button', { name: /^Groups/ })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add grouping' }));
+
+    const results = screen.getByRole('region', { name: 'Results' });
+    // Default grouping field is Title with Initial bucket, and leading "The" moves to suffix by default.
+    expect(within(results).getByRole('button', { name: 'Collapse M, 1 entries' })).toBeTruthy();
+    expect(within(results).queryByRole('button', { name: 'Collapse T, 1 entries' })).toBeNull();
+
+    // Toggling the Display option off restores raw "T" grouping and persists.
+    await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
+    const displayPanel = within(screen.getByRole('region', { name: 'Display settings' }));
+    const leadingTheToggle = displayPanel.getByRole('checkbox', {
+      name: 'Sort, filter, and group "The Title" as "Title, The"'
+    });
+    expect(leadingTheToggle.getAttribute('aria-checked')).toBe('true');
+
+    await fireEvent.click(leadingTheToggle);
+    expect(leadingTheToggle.getAttribute('aria-checked')).toBe('false');
+    expect(within(results).getByRole('button', { name: 'Collapse T, 1 entries' })).toBeTruthy();
+    expect(within(results).queryByRole('button', { name: 'Collapse M, 1 entries' })).toBeNull();
+    await vi.waitFor(() =>
+      expect(savedDisplays.some((display) => display.moveLeadingThe === false)).toBe(true)
+    );
   });
 });
 
