@@ -464,6 +464,7 @@ test('adding to the Catalog creates no Tracking and users track the same UUID in
     rating: null,
     favourite: false,
     notes: '',
+    review: '',
     tags: [],
     progress: { format: 'movie', minutes: 0 },
     queueOrder: 100,
@@ -546,6 +547,7 @@ test('generalized statuses map #37 watching to in-progress without changing hist
   };
 
   const converted = fromMovie(legacy);
+  expect(converted.tracking.review).toBe('');
   expect(converted).toEqual({
     entry: fromMovieEntry({
       id: legacy.id,
@@ -565,6 +567,7 @@ test('generalized statuses map #37 watching to in-progress without changing hist
       rating: 8.5,
       favourite: true,
       notes: 'Halfway through',
+      review: '',
       tags: ['sci-fi', 'classic'],
       progress: { format: 'movie', minutes: 45 },
       queueOrder: 512,

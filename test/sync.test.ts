@@ -246,6 +246,75 @@ async function save(account: Account, entry: CatalogEntry, track = false) {
   return json<CatalogResult>(await mutate('catalog', account, { entry, track }));
 }
 
+test.skipIf(!integration)('Reviews are isolated, retained and conflict-safe', async () => {
+  const alice = await registerUser();
+  const bob = await registerUser();
+  const { entry: movie } = await save(alice, entry('Review isolation', 2026));
+  const initialNotes = { entryId: movie.id, notes: 'Private Alice', version: 0 };
+  await json<Notes>(await putNotes(alice, initialNotes));
+
+  const aliceTracked = (await save(alice, movie, true)).library!.tracking;
+  const bobTracked = (await save(bob, movie, true)).library!.tracking;
+  expect(aliceTracked.review).toBe('');
+  expect(aliceTracked.notes).toBe('Private Alice');
+  const draft = { ...aliceTracked, review: 'Alice review' };
+  const key = crypto.randomUUID();
+  const lost = await mutate('tracking', alice, draft, key);
+  expect(lost.status).toBe(200);
+  await lost.body?.cancel();
+  const saved = await json<LibraryEntry>(await mutate('tracking', alice, draft, key));
+  expect(saved.tracking).toMatchObject({ review: 'Alice review', notes: 'Private Alice' });
+  expect(saved.tracking.version).toBe(aliceTracked.version + 1);
+  expect((await mutate('tracking', alice, { ...draft, review: 'stale' })).status).toBe(409);
+  expect((await mutate('tracking', alice, { ...draft, review: 'reused' }, key)).status).toBe(409);
+
+  const bobSaved = await json<LibraryEntry>(
+    await mutate('tracking', bob, { ...bobTracked, review: 'Bob review' })
+  );
+  expect(bobSaved.tracking).toMatchObject({ review: 'Bob review', notes: '' });
+  const [fresh] = await json<LibraryEntry[]>(await get('tracking', alice));
+  expect(fresh.tracking.review).toBe('Alice review');
+  const cleared = await json<LibraryEntry>(
+    await mutate('tracking', alice, { ...fresh.tracking, review: '' })
+  );
+  expect(cleared.tracking.notes).toBe('Private Alice');
+  expect(
+    (await json<LibraryEntry>(await mutate('tracking', alice, draft, key))).tracking.review
+  ).toBe('');
+  const restoredReview = await json<LibraryEntry>(
+    await mutate('tracking', alice, { ...cleared.tracking, review: 'Retained review' })
+  );
+  const removed = await json<LibraryEntry>(
+    await mutate('tracking', alice, { ...restoredReview.tracking, deleted: true })
+  );
+  expect(
+    (await mutate('tracking', alice, { ...removed.tracking, review: 'No membership' })).status
+  ).toBe(400);
+  expect(
+    (
+      await json<Notes>(
+        await putNotes(alice, { ...initialNotes, version: 1, notes: 'Untracked notes' })
+      )
+    ).notes
+  ).toBe('Untracked notes');
+  const restored = (await save(alice, movie, true)).library!.tracking;
+  expect(restored).toMatchObject({
+    review: 'Retained review',
+    notes: 'Untracked notes',
+    deleted: false
+  });
+  expect((await json<LibraryEntry[]>(await get('tracking', bob)))[0].tracking.review).toBe(
+    'Bob review'
+  );
+  const shared = JSON.stringify(await json<CatalogEntry[]>(await get('catalog', bob)));
+  expect(shared).not.toContain('Retained review');
+  expect(shared).not.toContain('Bob review');
+  expect(shared).not.toContain('Untracked notes');
+  expect((await mutate('tracking', { id: bob.id, cookie: alice.cookie }, restored)).status).toBe(
+    401
+  );
+});
+
 test.skipIf(!integration)(
   'private Notes are independent of Tracking, isolated, replay-safe, retained and cascaded',
   async () => {

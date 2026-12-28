@@ -157,6 +157,7 @@ export const tracking = pgTable(
     priority: text().$type<Priority>().notNull(),
     rating: doublePrecision(),
     favourite: boolean().notNull(),
+    review: text().notNull().default(''),
     tags: text().array().notNull(),
     progress: jsonb().$type<Progress>().notNull(),
     queueOrder: doublePrecision('queue_order').notNull(),

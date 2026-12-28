@@ -218,6 +218,7 @@ test.skipIf(!integration)(
         await execMigrationFile(sql, 'drizzle/0012_remove_explorer_collapse.sql');
         await execMigrationFile(sql, 'drizzle/0013_explorer_presets.sql');
         await execMigrationFile(sql, 'drizzle/0014_separate_tracking_and_consumption.sql');
+        await execMigrationFile(sql, 'drizzle/0018_quick_spectrum.sql');
         const legacyReceipts = await sql`
           SELECT "payload" FROM "tracking_mutations" WHERE "user_id" = ${aliceId} AND "id" = ${keyA}
         `;
@@ -293,6 +294,7 @@ test.skipIf(!integration)(
           rating: 8.5,
           favourite: true,
           notes: 'edit A',
+          review: '',
           tags: ['anime', 'thriller'],
           progress: { format: 'movie', minutes: 35 },
           queueOrder: 1024.5,

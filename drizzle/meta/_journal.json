@@ -127,6 +127,13 @@
       "when": 1797892280840,
       "tag": "0017_custom_fields",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798487479021,
+      "tag": "0018_quick_spectrum",
+      "breakpoints": true
     }
   ]
 }

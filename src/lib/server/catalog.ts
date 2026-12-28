@@ -96,6 +96,7 @@ export const trackingColumns = {
   priority: tracking.priority,
   rating: tracking.rating,
   favourite: tracking.favourite,
+  review: tracking.review,
   notes: sql<string>`coalesce((select ${privateNotes.notes} from ${privateNotes}
     where ${privateNotes.userId} = ${tracking}."user_id"
       and ${privateNotes.entryId} = ${tracking}."entry_id"
@@ -115,6 +116,7 @@ export function trackingValues(item: Tracking) {
     priority: item.priority,
     rating: item.rating,
     favourite: item.favourite,
+    review: item.review,
     tags: item.tags,
     progress: item.progress,
     queueOrder: item.queueOrder,

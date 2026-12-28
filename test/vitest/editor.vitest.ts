@@ -302,6 +302,27 @@ describe('Editor.svelte', () => {
     });
   });
 
+  it('saves and clears review independently of private notes', async () => {
+    const initial = makeLibraryEntry({}, { notes: 'Private', review: 'Original review' });
+    const { library, saveEntryTracking } = makeLibrary();
+    render(Editor, { library, initial, close: vi.fn() });
+
+    await fireEvent.input(screen.getByLabelText('Review'), { target: { value: 'New review' } });
+    await screen.findByText('Changes saved');
+    expect(saveEntryTracking.mock.lastCall?.[1]).toMatchObject({
+      notes: 'Private',
+      review: 'New review'
+    });
+
+    await fireEvent.input(screen.getByLabelText('Review'), { target: { value: '' } });
+    await screen.findByText('Changes saved');
+    expect(saveEntryTracking.mock.lastCall?.[1]).toMatchObject({ notes: 'Private', review: '' });
+
+    await fireEvent.input(screen.getByLabelText('Private notes'), { target: { value: '' } });
+    await screen.findByText('Changes saved');
+    expect(saveEntryTracking.mock.lastCall?.[1]).toMatchObject({ notes: '', review: '' });
+  });
+
   it('automatically saves trimmed, deduplicated tags without a Save button', async () => {
     const initial = makeLibraryEntry({}, { tags: ['old'] });
     const { library, saveEntryTracking } = makeLibrary();

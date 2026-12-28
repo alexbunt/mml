@@ -13,7 +13,6 @@
     ChevronDown,
     ChevronRight,
     Ellipsis,
-    LoaderCircle,
     RotateCcw,
     X
   } from '@lucide/svelte';
@@ -41,6 +40,8 @@
   import ExplorerSearchInput from './ExplorerSearchInput.svelte';
   import ExplorerStatusBar from './ExplorerStatusBar.svelte';
   import InlineEditor from './InlineEditor.svelte';
+  import FavouriteIcon from './FavouriteIcon.svelte';
+  import RatingStar from './RatingStar.svelte';
   import TagChip from './TagChip.svelte';
   import {
     flipSortDirection,
@@ -400,10 +401,6 @@
     if (field.id === 'tracked' || field.id === 'format')
       return { min: 100, track: 'minmax(100px, 0.75fr)' };
     return { min: 128, track: 'minmax(128px, 1fr)' };
-  }
-  function starFill(star: number, rating: number | null): number {
-    if (rating === null) return 0;
-    return Math.max(0, Math.min(1, rating / 2 - (star - 1))) * 100;
   }
   function starLabel(score: number): string {
     const stars = score / 2;
@@ -2196,6 +2193,25 @@
   {/if}
 {/snippet}
 
+{#snippet revertButton(
+  kind: InlineField,
+  field: ExplorerField,
+  target: LibraryEntry,
+  busy: boolean
+)}
+  <Button
+    variant="ghost"
+    size="icon-xs"
+    class="size-6 shrink-0 rounded-full text-muted-foreground/75 hover:bg-secondary hover:text-foreground motion-safe:animate-in motion-safe:fade-in-0 duration-150"
+    aria-label="Revert {field.label} for {target.entry.title}"
+    title="Revert"
+    disabled={busy}
+    onclick={() => void revertCell(target.entry.id, kind)}
+  >
+    <RotateCcw class="size-3.5" aria-hidden="true" />
+  </Button>
+{/snippet}
+
 {#snippet inlineFieldControl(
   kind: InlineField,
   field: ExplorerField,
@@ -2212,10 +2228,10 @@
   {@const cellError = cellErrors[key]}
   {#if kind === 'favourite'}
     {@const loved = !!tracked?.favourite}
-    <div class="flex w-full min-w-0 items-center gap-1">
+    <div class="flex w-full min-w-0 items-center gap-0.5">
       <Button
         variant="ghost"
-        size="icon-xs"
+        size="icon-sm"
         class={[
           'heart-toggle size-7.5 shrink-0 rounded-md border border-transparent hover:border-input hover:bg-secondary',
           loved && 'hover:border-destructive/35 hover:bg-destructive/10'
@@ -2227,33 +2243,11 @@
         title={loved ? 'Favourite' : 'Not favourite'}
         onclick={() => void saveDirectField(target.entry, 'favourite', !loved)}
       >
-        {#if busy}
-          <LoaderCircle
-            class="size-3.5 text-muted-foreground motion-safe:animate-spin"
-            aria-hidden="true"
-          />
-        {:else}
-          <Heart
-            class="size-3.75"
-            fill={loved ? 'var(--destructive)' : 'none'}
-            color={loved ? 'var(--destructive)' : '#585b70'}
-            aria-hidden="true"
-          />
-        {/if}
+        <FavouriteIcon active={loved} size={18} />
         <span class="sr-only">{loved ? 'Yes' : 'No'}</span>
       </Button>
       {#if revertable}
-        <Button
-          variant="secondary"
-          size="icon-xs"
-          class="size-6 shrink-0 rounded-md text-muted-foreground hover:bg-input hover:text-foreground"
-          aria-label="Revert {field.label} for {target.entry.title}"
-          title="Revert"
-          disabled={busy}
-          onclick={() => void revertCell(target.entry.id, kind)}
-        >
-          <RotateCcw class="size-3.25" aria-hidden="true" />
-        </Button>
+        {@render revertButton(kind, field, target, busy)}
       {/if}
     </div>
     {#if cellError}<span class="mt-0.5 text-xs leading-snug text-destructive" role="alert">
@@ -2276,22 +2270,10 @@
         onkeydown={(event) => ratingCellKeyboard(event, target.entry, rating)}
       >
         {#each [1, 2, 3, 4, 5] as star (star)}
-          {@const fill = starFill(star, preview)}
           {@const halfScore = star * 2 - 1}
           {@const fullScore = star * 2}
           <span class="table-star">
-            <span class="table-star-empty" aria-hidden="true">
-              <Star size={15} />
-            </span>
-            {#if fill > 0}
-              <span
-                class="table-star-fill"
-                style:clip-path={`inset(0 ${100 - fill}% 0 0)`}
-                aria-hidden="true"
-              >
-                <Star size={15} fill="currentColor" />
-              </span>
-            {/if}
+            <RatingStar {star} rating={preview} />
             <button
               type="button"
               role="radio"
@@ -2331,17 +2313,7 @@
         <span class="sr-only">{rating !== null ? `${rating / 2} / 5` : 'Unrated'}</span>
       </div>
       {#if revertable}
-        <Button
-          variant="secondary"
-          size="icon-xs"
-          class="size-6 shrink-0 rounded-md text-muted-foreground hover:bg-input hover:text-foreground"
-          aria-label="Revert {field.label} for {target.entry.title}"
-          title="Revert"
-          disabled={busy}
-          onclick={() => void revertCell(target.entry.id, kind)}
-        >
-          <RotateCcw class="size-3.25" aria-hidden="true" />
-        </Button>
+        {@render revertButton(kind, field, target, busy)}
       {/if}
     </div>
     {#if cellError}<span class="mt-0.5 text-xs leading-snug text-destructive" role="alert">
@@ -2387,17 +2359,7 @@
         {/if}
       </Button>
       {#if revertable}
-        <Button
-          variant="secondary"
-          size="icon-xs"
-          class="size-6 shrink-0 rounded-md text-muted-foreground hover:bg-input hover:text-foreground"
-          aria-label="Revert {field.label} for {target.entry.title}"
-          title="Revert"
-          disabled={busy}
-          onclick={() => void revertCell(target.entry.id, kind)}
-        >
-          <RotateCcw class="size-3.25" aria-hidden="true" />
-        </Button>
+        {@render revertButton(kind, field, target, busy)}
       {/if}
     </div>
     {#if cellError}<span class="mt-0.5 text-xs leading-snug text-destructive" role="alert">
@@ -3082,24 +3044,6 @@
     width: 17px;
     height: 17px;
     flex-shrink: 0;
-  }
-  .table-star-empty,
-  .table-star-fill {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    pointer-events: none;
-  }
-  .table-star-empty {
-    color: var(--input);
-  }
-  .table-stars:hover .table-star-empty {
-    color: #585b70;
-  }
-  .table-star-fill {
-    color: #f9e2af;
   }
   .table-star-half {
     position: absolute;

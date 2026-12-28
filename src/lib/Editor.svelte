@@ -3,9 +3,7 @@
   import { SvelteSet } from 'svelte/reactivity';
   import {
     ArrowLeft,
-    Heart,
     ChevronDown,
-    Star,
     X,
     Plus,
     Trash2,
@@ -23,6 +21,8 @@
   import { NativeSelect } from './components/ui/native-select/index.js';
   import { Textarea } from './components/ui/textarea/index.js';
   import { Toggle } from './components/ui/toggle/index.js';
+  import FavouriteIcon from './FavouriteIcon.svelte';
+  import RatingStar from './RatingStar.svelte';
   import * as Alert from './components/ui/alert/index.js';
   import * as Dialog from './components/ui/dialog/index.js';
   import * as Tabs from './components/ui/tabs/index.js';
@@ -271,11 +271,6 @@
   let autoProgress = $state(false);
   let hoverRating = $state<number | null>(null);
   let displayRating = $derived(hoverRating ?? item?.tracking.rating ?? null);
-
-  function starFill(star: number, rating: number | null): number {
-    if (rating === null) return 0;
-    return Math.max(0, Math.min(1, rating / 2 - (star - 1))) * 100;
-  }
 
   function starLabel(score: number): string {
     const stars = score / 2;
@@ -1015,11 +1010,12 @@
         {#if item && !confirmDelete && !notesEntry && !customEntry}
           <Toggle
             size="sm"
+            aria-label="Favourite"
             class={[
-              'h-8 gap-1.5 rounded-full px-3 text-xs',
+              'size-9 rounded-md bg-transparent p-0 aria-pressed:bg-transparent',
               item.tracking.favourite
-                ? 'bg-destructive/15 text-destructive hover:bg-destructive/20 hover:text-destructive aria-pressed:bg-destructive/15'
-                : 'bg-secondary text-muted-foreground hover:bg-secondary/80 hover:text-foreground'
+                ? 'text-destructive hover:bg-destructive/10 hover:text-destructive'
+                : 'text-muted-foreground hover:bg-muted hover:text-foreground'
             ]}
             disabled={busy}
             pressed={item.tracking.favourite}
@@ -1027,10 +1023,7 @@
               if (item) item.tracking.favourite = pressed;
             }}
           >
-            <Heart
-              class="size-3.5"
-              fill={item.tracking.favourite ? 'currentColor' : 'none'}
-            />Favourite
+            <FavouriteIcon active={item.tracking.favourite} size={18} />
           </Toggle>
         {/if}
         <Button
@@ -1509,6 +1502,8 @@
                   />
                 </Label>
               {/if}
+            </div>
+            <section class="grid gap-3" aria-label="Rating and review">
               <div class="grid min-w-0 gap-1.5">
                 <span class="text-sm font-medium text-foreground" id="rating-label">Rating</span>
                 <div class="flex min-h-9 flex-wrap items-center gap-2">
@@ -1520,25 +1515,14 @@
                     onmouseleave={() => (hoverRating = null)}
                   >
                     {#each [1, 2, 3, 4, 5] as star (star)}
-                      {@const fill = starFill(star, displayRating)}
                       {@const halfScore = star * 2 - 1}
                       {@const fullScore = star * 2}
                       <span class="relative size-6 shrink-0">
                         <span
-                          class="pointer-events-none absolute inset-0 flex items-center justify-center text-input"
-                          aria-hidden="true"
+                          class="pointer-events-none absolute inset-0 flex items-center justify-center"
                         >
-                          <Star class="size-5.5" />
+                          <RatingStar {star} rating={displayRating} size={22} />
                         </span>
-                        {#if fill > 0}
-                          <span
-                            class="pointer-events-none absolute inset-0 flex items-center justify-center text-amber-200"
-                            style:clip-path={`inset(0 ${100 - fill}% 0 0)`}
-                            aria-hidden="true"
-                          >
-                            <Star class="size-5.5" fill="currentColor" />
-                          </span>
-                        {/if}
                         <button
                           type="button"
                           role="radio"
@@ -1573,7 +1557,7 @@
                     {/each}
                   </div>
                   <span class="text-xs text-muted-foreground tabular-nums">
-                    {displayRating !== null ? `${displayRating / 2} / 5` : 'Unrated'}
+                    {item.tracking.rating !== null ? `${item.tracking.rating / 2} / 5` : 'Unrated'}
                   </span>
                   {#if item.tracking.rating !== null}
                     <Button
@@ -1592,7 +1576,22 @@
                   {/if}
                 </div>
               </div>
-            </div>
+              <div class="grid gap-1.5">
+                <Label for={`${uid}-review`}>Review</Label>
+                <p class="text-xs text-muted-foreground">
+                  Your review may be shared on your profile in the future. Private notes remain
+                  separate.
+                </p>
+                <Textarea
+                  id={`${uid}-review`}
+                  bind:value={item.tracking.review}
+                  disabled={busy || isUntracked}
+                />
+                {#if isUntracked}<p class="text-xs text-muted-foreground">
+                    Add to your library to write a review.
+                  </p>{/if}
+              </div>
+            </section>
             {#if (item.entry.format === 'movie' && item.tracking.status === 'completed' && originalStatus === 'completed') || (item.entry.format === 'episode' && item.tracking.status === 'completed')}
               <div class="flex items-center justify-between gap-3">
                 {#if item.entry.format === 'movie' && item.tracking.status === 'completed' && originalStatus === 'completed'}

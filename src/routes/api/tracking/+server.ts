@@ -159,6 +159,8 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
     const [current] = await currentRows(tx, userId, [next.entryId]);
     if ((!current && next.version !== 0) || (current && current.tracking.version !== next.version))
       return current ? Response.json(current, { status: 409 }) : error('Tracking changed.', 409);
+    if (next.deleted && next.review !== (current?.tracking.review ?? ''))
+      return error('Review requires Library membership.', 400);
     const progressError = validateProgress(next.progress, entry as CatalogEntry);
     if (progressError) return error(progressError, 400);
     const values = trackingValues(next);
@@ -298,6 +300,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         const old = current.get(next.entryId);
         if ((!old && next.version !== 0) || (old && old.tracking.version !== next.version))
           return error('Tracking changed. Reload and retry.', 409);
+        if (next.deleted && next.review !== (old?.tracking.review ?? ''))
+          return error('Review requires Library membership.', 400);
         const progressError = validateProgress(next.progress, target);
         if (progressError) return error(progressError, 400);
       }
@@ -382,6 +386,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       const old = current.get(item.entryId);
       if ((!old && item.version !== 0) || (old && old.tracking.version !== item.version))
         return error('Tracking changed. Reload and retry.', 409);
+      if (item.deleted && item.review !== (old?.tracking.review ?? ''))
+        return error('Review requires Library membership.', 400);
       const progressError = validateProgress(item.progress, entry);
       if (progressError) return error(progressError, 400);
     }
