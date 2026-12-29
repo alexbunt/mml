@@ -1,7 +1,7 @@
 import { appendFileSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { extname, join, relative } from 'node:path';
 
-async function publishPrArtifact(markdown: string) {
+function publishPrArtifact(markdown: string) {
   if (process.env.PR_CAN_PUBLISH !== 'true') return;
   const token = process.env.GITHUB_TOKEN;
   const repo = process.env.GITHUB_REPOSITORY;
@@ -9,27 +9,33 @@ async function publishPrArtifact(markdown: string) {
   const commitOid = process.env.PR_HEAD_SHA;
   const name = process.env.PR_ARTIFACT_NAME;
   if (!token || !repo || !prNumber || !commitOid || !name) return;
+  if (
+    !/^[\w.-]+\/[\w.-]+$/.test(repo) ||
+    !/^\d+$/.test(prNumber) ||
+    !/^[0-9a-f]{40}$/i.test(commitOid)
+  ) {
+    console.warn(`::warning::Skipping PR artifact "${name}": invalid GitHub context env`);
+    return;
+  }
 
-  const url = `https://api.github.com/repos/${repo}/pulls/${prNumber}/artifacts/${encodeURIComponent(name)}`;
+  const endpoint = `repos/${repo}/pulls/${prNumber}/artifacts/${encodeURIComponent(name)}`;
+  const payload = JSON.stringify({
+    type: 'generic',
+    body: markdown.trimEnd(),
+    commit_oid: commitOid
+  });
+
   try {
-    const response = await fetch(url, {
-      method: 'PUT',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        type: 'generic',
-        body: markdown.trimEnd(),
-        commit_oid: commitOid
-      })
+    const result = Bun.spawnSync(['gh', 'api', '-X', 'PUT', endpoint, '--input', '-'], {
+      stdin: Buffer.from(payload),
+      stdout: 'ignore',
+      stderr: 'pipe',
+      env: { ...process.env, GH_TOKEN: token }
     });
-    if (!response.ok) {
-      const detail = (await response.text()).slice(0, 300);
+    if (result.exitCode !== 0) {
+      const detail = result.stderr.toString('utf8').trim().slice(0, 300);
       console.warn(
-        `::warning::Failed to publish PR artifact "${name}" (${response.status}): ${detail}`
+        `::warning::Failed to publish PR artifact "${name}" (exit ${result.exitCode}): ${detail}`
       );
     }
   } catch (error) {
@@ -38,14 +44,14 @@ async function publishPrArtifact(markdown: string) {
   }
 }
 
-async function writeSummary(markdown: string) {
+function writeSummary(markdown: string) {
   const target = process.env.GITHUB_STEP_SUMMARY;
   if (target) {
     appendFileSync(target, `${markdown.trimEnd()}\n\n`);
   } else {
     process.stdout.write(`${markdown.trimEnd()}\n`);
   }
-  await publishPrArtifact(markdown);
+  publishPrArtifact(markdown);
 }
 
 function formatBytes(bytes: number): string {
@@ -72,7 +78,7 @@ function walkFiles(dir: string, root = dir): string[] {
   return out;
 }
 
-async function summarizeBundle(clientDir = 'build/client', jsonOut = 'bundle-stats.json') {
+function summarizeBundle(clientDir = 'build/client', jsonOut = 'bundle-stats.json') {
   const files = walkFiles(clientDir)
     .map((file) => {
       const data = readFileSync(join(clientDir, file));
@@ -134,7 +140,7 @@ async function summarizeBundle(clientDir = 'build/client', jsonOut = 'bundle-sta
     .slice(0, 15)
     .map((f) => `| \`${f.file}\` | ${formatBytes(f.raw)} | ${formatBytes(f.gzip)} |`);
 
-  await writeSummary(
+  writeSummary(
     [
       '## SPA Bundle Size',
       '',
@@ -155,7 +161,7 @@ async function summarizeBundle(clientDir = 'build/client', jsonOut = 'bundle-sta
 
 type LcovFile = { file: string; lf: number; lh: number; fnf: number; fnh: number };
 
-async function summarizeLcov(lcovPath = 'coverage/lcov.info', title = 'Test Coverage') {
+function summarizeLcov(lcovPath = 'coverage/lcov.info', title = 'Test Coverage') {
   const records: LcovFile[] = [];
   let current: (LcovFile & { daFound: number; daHit: number; hasLf: boolean }) | null = null;
 
@@ -212,7 +218,7 @@ async function summarizeLcov(lcovPath = 'coverage/lcov.info', title = 'Test Cove
         `| \`${r.file}\` | ${pct(r.lh, r.lf)} (${r.lh}/${r.lf}) | ${pct(r.fnh, r.fnf)} (${r.fnh}/${r.fnf}) |`
     );
 
-  await writeSummary(
+  writeSummary(
     [
       `## ${title}`,
       '',
@@ -248,7 +254,7 @@ type VitestJson = {
   }>;
 };
 
-async function summarizeVitest(jsonPath = 'vitest-results.json') {
+function summarizeVitest(jsonPath = 'vitest-results.json') {
   const report = JSON.parse(readFileSync(jsonPath, 'utf8')) as VitestJson;
   const totalFiles = report.testResults.length;
   const passedFiles = report.testResults.filter((r) => r.status === 'passed').length;
@@ -272,7 +278,7 @@ async function summarizeVitest(jsonPath = 'vitest-results.json') {
     lines.push('', '### Failed tests', '', ...failed);
   }
 
-  await writeSummary(lines.join('\n'));
+  writeSummary(lines.join('\n'));
 }
 
 type PlaywrightSuite = {
@@ -294,7 +300,7 @@ type PlaywrightJson = {
   suites?: PlaywrightSuite[];
 };
 
-async function summarizePlaywright(jsonPath = 'playwright-results.json') {
+function summarizePlaywright(jsonPath = 'playwright-results.json') {
   const report = JSON.parse(readFileSync(jsonPath, 'utf8')) as PlaywrightJson;
   const byProject = new Map<
     string,
@@ -379,22 +385,22 @@ async function summarizePlaywright(jsonPath = 'playwright-results.json') {
     lines.push('', '### Failed tests', '', ...failures);
   }
 
-  await writeSummary(lines.join('\n'));
+  writeSummary(lines.join('\n'));
 }
 
 const [command, ...args] = process.argv.slice(2);
 switch (command) {
   case 'bundle':
-    await summarizeBundle(args[0], args[1]);
+    summarizeBundle(args[0], args[1]);
     break;
   case 'lcov':
-    await summarizeLcov(args[0], args[1]);
+    summarizeLcov(args[0], args[1]);
     break;
   case 'vitest':
-    await summarizeVitest(args[0]);
+    summarizeVitest(args[0]);
     break;
   case 'playwright':
-    await summarizePlaywright(args[0]);
+    summarizePlaywright(args[0]);
     break;
   default:
     console.error('Usage: bun scripts/ci-summary.ts <bundle|lcov|vitest|playwright> [args...]');
