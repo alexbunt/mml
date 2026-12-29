@@ -276,7 +276,9 @@ test('refreshes changed provider metadata without changing episode tracking', as
   const before = (await (
     await page.request.get(`http://127.0.0.1:${controlPort}/${id}`)
   ).json()) as string[];
+  await editor.getByRole('tab', { name: 'Details' }).click();
   await editor.getByRole('button', { name: 'Refresh from TMDB' }).click();
+  await editor.getByRole('tab', { name: /^Seasons/ }).click();
   await expect(editor.getByRole('button', { name: /E3: First 3 revised/ })).toBeVisible();
   await expect(
     editor.getByRole('checkbox', { name: 'Mark First 3 revised watched' })
@@ -385,6 +387,7 @@ test('TV edits retry after a lost connection and preserve stale drafts across fo
   await editor.getByRole('button', { name: /^Manual season/ }).click();
   await editor.getByRole('button', { name: /E1: Manual episode/ }).click();
   const episode = page.getByRole('dialog', { name: 'Edit episode' });
+  await episode.getByRole('tab', { name: 'Tracking' }).click();
   await page.route('**/api/tracking', async (route) => {
     if (route.request().method() === 'PUT') await route.abort('failed');
     else await route.continue();

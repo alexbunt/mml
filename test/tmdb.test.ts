@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { catalogCandidateSchema, catalogEntrySchema, partId } from '../src/lib/catalog';
+import { parseTmdbMetadata } from '../src/lib/server/tmdb-metadata';
 import {
   reconcileTmdbEpisode,
   reconcileTmdbSeason,
@@ -12,6 +13,81 @@ import {
   tvSeasonDetail,
   tvSeriesDetail
 } from '../src/lib/server/tmdb';
+
+test('TMDB metadata retains scoped identities, aliases and multiple credit roles', () => {
+  const sources = parseTmdbMetadata(
+    {
+      id: 1,
+      genres: [{ id: 28, name: 'Action' }],
+      production_companies: [{ id: 7, name: 'Studio' }],
+      belongs_to_collection: { id: 8, name: 'Saga' },
+      credits: {
+        cast: [
+          { id: 4, name: 'Actor', original_name: 'Original', character: 'Hero' },
+          { id: 4, name: 'Actor', character: 'Villain' }
+        ],
+        crew: [{ id: 4, name: 'Actor', job: 'Director' }]
+      }
+    },
+    'movie'
+  );
+
+  expect(sources).toContainEqual({
+    type: 'person',
+    provider: 'tmdb',
+    scope: 'person',
+    externalId: '4',
+    name: 'Actor',
+    aliases: ['Original'],
+    relationships: [
+      { role: 'cast', detail: 'Hero' },
+      { role: 'cast', detail: 'Villain' },
+      { role: 'crew', detail: 'Director' }
+    ]
+  });
+  expect(sources).toContainEqual({
+    type: 'classification',
+    provider: 'tmdb',
+    scope: 'movie-genre',
+    externalId: '28',
+    name: 'Action',
+    aliases: [],
+    relationships: [{ role: 'genre' }]
+  });
+  expect(sources).toContainEqual({
+    type: 'franchise',
+    provider: 'tmdb',
+    scope: 'collection',
+    externalId: '8',
+    name: 'Saga',
+    aliases: [],
+    relationships: [{ role: 'franchise' }]
+  });
+});
+
+test('TV metadata does not require a movie collection', () => {
+  expect(
+    parseTmdbMetadata(
+      {
+        id: 2,
+        genres: [{ id: 28, name: 'Action' }],
+        production_companies: [],
+        credits: { cast: [], crew: [] }
+      },
+      'tv'
+    )
+  ).toEqual([
+    {
+      type: 'classification',
+      provider: 'tmdb',
+      scope: 'tv-genre',
+      externalId: '28',
+      name: 'Action',
+      aliases: [],
+      relationships: [{ role: 'genre' }]
+    }
+  ]);
+});
 
 test('maps TMDB TV statuses to canonical seriesStatus values', () => {
   expect(mapTmdbSeriesStatus('Returning Series')).toBe('ongoing');

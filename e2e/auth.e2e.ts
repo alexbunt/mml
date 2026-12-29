@@ -133,6 +133,10 @@ test.describe('Auth & session lifecycle', () => {
         freshPage.locator('section.cards button.card', { hasText: title })
       ).toBeVisible();
       await freshPage.locator('section.cards button.card', { hasText: title }).click();
+      await freshPage
+        .getByRole('dialog', { name: 'Edit movie' })
+        .getByRole('tab', { name: 'Reviews' })
+        .click();
       await expect(freshPage.getByLabel('Review', { exact: true })).toHaveValue(
         'Alice private review'
       );

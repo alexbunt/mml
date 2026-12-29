@@ -12,6 +12,7 @@
   import RatingInput from './RatingInput.svelte';
   import ViewingHistoryEditor from './ViewingHistoryEditor.svelte';
   import CatalogSearchAdd from './CatalogSearchAdd.svelte';
+  import SharedMetadata from './SharedMetadata.svelte';
   import * as Alert from './components/ui/alert/index.js';
   import * as Dialog from './components/ui/dialog/index.js';
   import * as Tabs from './components/ui/tabs/index.js';
@@ -145,7 +146,8 @@
     untracked = null,
     close,
     openCustomFields,
-    customFieldsOpen = false
+    customFieldsOpen = false,
+    administrator = false
   }: {
     library: Pick<
       Library,
@@ -180,6 +182,7 @@
     close: () => void;
     openCustomFields?: () => void;
     customFieldsOpen?: boolean;
+    administrator?: boolean;
   } = $props();
 
   let dialogOpen = $state(false);
@@ -232,7 +235,7 @@
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   let saving: Promise<boolean> | undefined;
 
-  let seriesTab = $state<'details' | 'seasons'>('seasons');
+  let editorTab = $state<'details' | 'tracking' | 'reviews' | 'seasons'>('details');
   let refreshingCatalog = $state(false);
   let refreshError = $state('');
 
@@ -348,6 +351,7 @@
     sourceItem = structuredClone(target);
     item = structuredClone(target);
     isUntracked = targetUntracked;
+    editorTab = 'details';
     tags = [...target.tracking.tags];
     tagDraft = '';
     originalStatus = target.tracking.status;
@@ -430,6 +434,7 @@
     clearTransientState();
     item = structuredClone(saved.item);
     sourceItem = structuredClone(saved.sourceItem);
+    editorTab = 'seasons';
     isUntracked = saved.isUntracked;
     tags = [...saved.tags];
     tagDraft = saved.tagDraft;
@@ -814,14 +819,11 @@
             .join(' · ')}
         </p>
       {/if}
-      {#if data.overview}<p class="mt-2 line-clamp-4 text-sm text-muted-foreground">
-          {data.overview}
-        </p>{/if}
     </div>
   </div>
 {/snippet}
 
-{#snippet detailsPanel()}
+{#snippet trackingPanel()}
   {#if item}
     <div class="grid grid-cols-2 gap-4">
       <Label class="grid gap-1.5 text-sm font-medium text-foreground">
@@ -876,30 +878,6 @@
         </Label>
       {/if}
     </div>
-    <section class="grid gap-3" aria-label="Rating and review">
-      <RatingInput
-        value={item.tracking.rating}
-        disabled={busy}
-        resetKey={item.entry.id}
-        onchange={(next) => {
-          if (item) item.tracking.rating = next;
-        }}
-      />
-      <div class="grid gap-1.5">
-        <Label for={`${uid}-review`}>Review</Label>
-        <p class="text-xs text-muted-foreground">
-          Your review may be shared on your profile in the future.
-        </p>
-        <Textarea
-          id={`${uid}-review`}
-          bind:value={item.tracking.review}
-          disabled={busy || isUntracked}
-        />
-        {#if isUntracked}<p class="text-xs text-muted-foreground">
-            Add to your library to write a review.
-          </p>{/if}
-      </div>
-    </section>
     {#if (item.entry.format === 'movie' && item.tracking.status === 'completed' && originalStatus === 'completed') || (item.entry.format === 'episode' && item.tracking.status === 'completed')}
       <div class="flex items-center justify-between gap-3">
         {#if item.entry.format === 'movie' && item.tracking.status === 'completed' && originalStatus === 'completed'}
@@ -950,6 +928,37 @@
       onstate={(state) => (customState = state)}
       onmanage={openCustomFields ? () => void manageCustomFields() : undefined}
     />
+  {/if}
+{/snippet}
+
+{#snippet reviewsPanel()}
+  {#if item}
+    <section class="grid gap-3" aria-label="Rating and review">
+      <RatingInput
+        value={item.tracking.rating}
+        disabled={busy}
+        resetKey={item.entry.id}
+        onchange={(next) => {
+          if (item) item.tracking.rating = next;
+        }}
+      />
+      <div class="grid gap-1.5">
+        <Label for={`${uid}-review`}>Review</Label>
+        <Textarea
+          id={`${uid}-review`}
+          bind:value={item.tracking.review}
+          disabled={busy || isUntracked}
+        />
+        {#if isUntracked}<p class="text-xs text-muted-foreground">
+            Add to your library to write a review.
+          </p>{/if}
+      </div>
+    </section>
+  {/if}
+{/snippet}
+
+{#snippet editorFooter()}
+  {#if item}
     <div
       class="sticky -bottom-4.5 -mb-3 flex min-h-15 items-center justify-between gap-3 border-t border-border bg-popover py-3 sm:-bottom-6"
     >
@@ -1155,108 +1164,151 @@
             </Button>
           {/if}
           {@render entryPreview(item.entry)}
-          {#if refreshTarget && hasRefreshableReference(refreshTarget)}
-            <Button
-              variant="link"
-              class="h-auto justify-self-start px-0"
-              disabled={refreshingCatalog}
-              aria-busy={refreshingCatalog}
-              onclick={async () => {
-                refreshingCatalog = true;
-                refreshError = '';
-                try {
-                  if (refreshTarget) await library.refreshMedia(refreshTarget, true);
-                } catch (error) {
-                  refreshError =
-                    error instanceof Error ? error.message : 'Could not refresh metadata.';
-                } finally {
-                  refreshingCatalog = false;
-                }
-              }}
+          <Tabs.Root
+            value={editorTab}
+            activationMode="manual"
+            onValueChange={(value) => {
+              if (
+                value !== 'details' &&
+                value !== 'tracking' &&
+                value !== 'reviews' &&
+                value !== 'seasons'
+              )
+                return;
+              if (value === 'seasons' && !canonicalSeries) return;
+              if (editorTab === 'seasons') syncAutoTrackedSeries();
+              editorTab = value;
+            }}
+            class="grid min-w-0 gap-5"
+          >
+            <div
+              class="w-fit max-w-full overflow-x-auto"
+              {@attach slidingThumb(
+                '[data-state="active"], [aria-selected="true"]',
+                `${editorTab}:${seriesSeasonCount}`
+              )}
             >
-              <RefreshCw class={['size-4', { 'motion-safe:animate-spin': refreshingCatalog }]} />
-              {refreshingCatalog ? 'Refreshing from TMDB…' : 'Refresh from TMDB'}
-            </Button>
-            {#if refreshError}
-              <Alert.Root variant="destructive">
-                <Alert.Description>{refreshError}</Alert.Description>
-              </Alert.Root>
-            {/if}
-          {/if}
-          {#if canonicalSeries}
-            <Tabs.Root
-              value={seriesTab}
-              activationMode="manual"
-              onValueChange={(value) => {
-                if (value !== 'details' && value !== 'seasons') return;
-                if (
-                  seriesTab === 'details' &&
-                  value === 'seasons' &&
-                  customFieldEditor?.needsFlush()
-                ) {
-                  void customFieldEditor.flush().then((ok) => {
-                    if (ok) seriesTab = value;
-                  });
-                  return;
-                }
-                if (value === 'details') syncAutoTrackedSeries();
-                seriesTab = value;
-              }}
-              class="grid min-w-0 gap-5"
-            >
-              <div
-                class="w-fit"
-                {@attach slidingThumb(
-                  '[data-state="active"], [aria-selected="true"]',
-                  `${seriesTab}:${seriesSeasonCount}`
-                )}
-              >
-                <Tabs.List aria-label="TV series sections" class="relative w-fit bg-secondary">
-                  <span
-                    data-seg-thumb
-                    aria-hidden="true"
-                    class="seg-thumb pointer-events-none absolute top-0 left-0 z-0 rounded-md bg-background opacity-0 shadow-sm"
-                  ></span>
+              <Tabs.List aria-label="Media sections" class="relative w-fit bg-secondary">
+                <span
+                  data-seg-thumb
+                  aria-hidden="true"
+                  class="seg-thumb pointer-events-none absolute top-0 left-0 z-0 rounded-md bg-background opacity-0 shadow-sm"
+                ></span>
+                {#each ['details', 'tracking', 'reviews'] as tab (tab)}
                   <Tabs.Trigger
-                    value="details"
+                    id={`${uid}-tab-${tab}`}
+                    aria-controls={`${uid}-panel-${tab}`}
+                    value={tab}
                     disabled={busy}
                     class="relative z-10 data-active:bg-transparent group-data-[variant=default]/tabs-list:data-active:shadow-none data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none dark:data-active:border-transparent dark:data-active:bg-transparent"
                   >
-                    Details
+                    {tab === 'details' ? 'Details' : tab === 'tracking' ? 'Tracking' : 'Reviews'}
                   </Tabs.Trigger>
+                {/each}
+                {#if canonicalSeries}
                   <Tabs.Trigger
+                    id={`${uid}-tab-seasons`}
+                    aria-controls={`${uid}-panel-seasons`}
                     value="seasons"
                     disabled={busy}
                     class="relative z-10 data-active:bg-transparent group-data-[variant=default]/tabs-list:data-active:shadow-none data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none dark:data-active:border-transparent dark:data-active:bg-transparent"
                   >
                     Seasons ({seriesSeasonCount})
                   </Tabs.Trigger>
-                </Tabs.List>
-              </div>
-              <Tabs.Content value="details" class="grid min-w-0 gap-5">
-                {#if seriesTab === 'details'}
-                  {@render detailsPanel()}
                 {/if}
-              </Tabs.Content>
-              <Tabs.Content value="seasons" class="grid min-w-0 gap-5">
-                {#if seriesTab === 'seasons'}
-                  <SeasonBrowser
-                    {library}
-                    series={canonicalSeries}
-                    {busy}
-                    expanded={expandedSeasons}
-                    onEditEntry={(part) => void openPartEditor(part)}
-                    onError={(err) => {
-                      message = err;
-                      retryAction = err && library.retryableWrite ? 'part' : undefined;
-                    }}
+              </Tabs.List>
+            </div>
+            <div
+              id={`${uid}-panel-details`}
+              role="tabpanel"
+              aria-labelledby={`${uid}-tab-details`}
+              hidden={editorTab !== 'details'}
+              style:display={editorTab === 'details' ? undefined : 'none'}
+              class="grid min-w-0 gap-5"
+            >
+              {#if item.entry.overview}
+                <p class="text-sm text-muted-foreground">{item.entry.overview}</p>
+              {/if}
+              {#key item.entry.id}
+                <SharedMetadata
+                  entryId={item.entry.id}
+                  request={(path, init) => library.request(path, init)}
+                  {administrator}
+                  classifications={item.entry.classifications}
+                />
+              {/key}
+              {#if refreshTarget && hasRefreshableReference(refreshTarget)}
+                <Button
+                  variant="link"
+                  class="h-auto justify-self-start px-0"
+                  disabled={refreshingCatalog}
+                  aria-busy={refreshingCatalog}
+                  onclick={async () => {
+                    refreshingCatalog = true;
+                    refreshError = '';
+                    try {
+                      if (refreshTarget) await library.refreshMedia(refreshTarget, true);
+                    } catch (error) {
+                      refreshError =
+                        error instanceof Error ? error.message : 'Could not refresh metadata.';
+                    } finally {
+                      refreshingCatalog = false;
+                    }
+                  }}
+                >
+                  <RefreshCw
+                    class={['size-4', { 'motion-safe:animate-spin': refreshingCatalog }]}
                   />
+                  {refreshingCatalog ? 'Refreshing from TMDB…' : 'Refresh from TMDB'}
+                </Button>
+                {#if refreshError}
+                  <Alert.Root variant="destructive">
+                    <Alert.Description>{refreshError}</Alert.Description>
+                  </Alert.Root>
                 {/if}
-              </Tabs.Content>
-            </Tabs.Root>
-          {:else}
-            {@render detailsPanel()}
-          {/if}
+              {/if}
+            </div>
+            <div
+              id={`${uid}-panel-tracking`}
+              role="tabpanel"
+              aria-labelledby={`${uid}-tab-tracking`}
+              hidden={editorTab !== 'tracking'}
+              style:display={editorTab === 'tracking' ? undefined : 'none'}
+              class="grid min-w-0 gap-5"
+            >
+              {@render trackingPanel()}
+            </div>
+            <div
+              id={`${uid}-panel-reviews`}
+              role="tabpanel"
+              aria-labelledby={`${uid}-tab-reviews`}
+              hidden={editorTab !== 'reviews'}
+              style:display={editorTab === 'reviews' ? undefined : 'none'}
+              class="grid min-w-0 gap-5"
+            >
+              {@render reviewsPanel()}
+            </div>
+            {#if canonicalSeries && editorTab === 'seasons'}
+              <div
+                id={`${uid}-panel-seasons`}
+                role="tabpanel"
+                aria-labelledby={`${uid}-tab-seasons`}
+              >
+                <SeasonBrowser
+                  {library}
+                  series={canonicalSeries}
+                  {busy}
+                  expanded={expandedSeasons}
+                  onEditEntry={(part) => void openPartEditor(part)}
+                  onError={(err) => {
+                    message = err;
+                    retryAction = err && library.retryableWrite ? 'part' : undefined;
+                  }}
+                />
+              </div>
+            {/if}
+          </Tabs.Root>
+          {@render editorFooter()}
         </fieldset>
       </form>
     {/if}

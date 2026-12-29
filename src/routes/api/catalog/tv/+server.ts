@@ -23,6 +23,7 @@ import {
 } from '#lib/server/catalog.ts';
 import { db, lockAdvisory } from '#lib/server/db.ts';
 import { catalog, catalogMutations } from '#lib/server/movie-schema.ts';
+import { enqueueTmdbMetadata } from '#lib/server/tmdb-metadata.ts';
 import {
   tmdb,
   tmdbSeasonSchemaFor,
@@ -372,5 +373,15 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 
   if (result instanceof ImportConflict)
     return Response.json({ message: result.message }, { status: result.status });
+  try {
+    await enqueueTmdbMetadata(db, {
+      entryId: result.entry.id,
+      format: 'tv',
+      tmdbId: inputData.tmdbId,
+      label: result.entry.title
+    });
+  } catch (error) {
+    console.error('Could not schedule TMDB metadata import:', error);
+  }
   return Response.json(result);
 };

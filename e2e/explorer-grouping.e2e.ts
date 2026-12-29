@@ -80,9 +80,11 @@ test('nested groups collapse and reopen in cards and table without changing entr
     await expect(firstInitial.getByText('Alpha grouping', { exact: true }).first()).toBeVisible();
 
     const alpha = await openEntry(page, results, layout, 'Alpha grouping');
+    await alpha.getByRole('tab', { name: 'Tracking' }).click();
     await expect(alpha.getByLabel('Status')).toHaveValue('completed');
     await closeEditor(alpha);
     const beta = await openEntry(page, results, layout, 'Beta grouping');
+    await beta.getByRole('tab', { name: 'Tracking' }).click();
     await expect(beta.getByLabel('Status')).toHaveValue('queued');
     await closeEditor(beta);
   }
@@ -141,6 +143,7 @@ test('grouped shelf results remain usable while scrolling and collapsing', async
   });
   await expect(last).toBeInViewport();
   const editor = await openEntry(page, results, 'Cards', 'Zulu shelf 39');
+  await editor.getByRole('tab', { name: 'Tracking' }).click();
   await expect(editor.getByLabel('Status')).toHaveValue('queued');
   await closeEditor(editor);
 

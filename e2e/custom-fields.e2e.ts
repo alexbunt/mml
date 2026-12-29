@@ -51,7 +51,9 @@ test('manages custom fields and retains entry values without tracking', async ({
     .click();
 
   let editor = await openMovie(page, tracked);
+  await editor.getByRole('tab', { name: 'Reviews' }).click();
   await expect(editor.getByLabel('Review', { exact: true })).toHaveValue('Built-in review');
+  await editor.getByRole('tab', { name: 'Tracking' }).click();
   await editor.getByLabel('Personal score', { exact: true }).fill('0');
   await editor.getByLabel('Personal remark', { exact: true }).fill('Keep after untracking');
   const flagCheckbox = editor.getByRole('checkbox', { name: 'Personal flag', exact: true });
@@ -65,7 +67,9 @@ test('manages custom fields and retains entry values without tracking', async ({
 
   await page.reload();
   editor = await openMovie(page, tracked);
+  await editor.getByRole('tab', { name: 'Reviews' }).click();
   await expect(editor.getByLabel('Review', { exact: true })).toHaveValue('Built-in review');
+  await editor.getByRole('tab', { name: 'Tracking' }).click();
   await expect(editor.getByLabel('Personal score', { exact: true })).toHaveValue('0');
   await expect(editor.getByLabel('Personal remark', { exact: true })).toHaveValue(
     'Keep after untracking'
@@ -82,6 +86,7 @@ test('manages custom fields and retains entry values without tracking', async ({
   await expect(library.getByText(tracked, { exact: true })).toBeVisible();
   await expect(library.getByText(untracked, { exact: true })).toBeVisible();
   editor = await openMovie(page, tracked);
+  await editor.getByRole('tab', { name: 'Tracking' }).click();
   await expect(editor.getByLabel('Personal score', { exact: true })).toHaveValue('0');
   await expect(editor.getByLabel('Personal remark', { exact: true })).toHaveValue(
     'Keep after untracking'
@@ -95,6 +100,7 @@ test('manages custom fields and retains entry values without tracking', async ({
     }
   });
   editor = await openMovie(page, untracked);
+  await editor.getByRole('tab', { name: 'Tracking' }).click();
   await editor.getByLabel('Personal remark', { exact: true }).fill('Never tracked');
   await expect(editor.getByRole('status')).toHaveText('Changes saved');
   await closeEditor(editor);
@@ -105,6 +111,7 @@ test('manages custom fields and retains entry values without tracking', async ({
   await library.getByLabel('Filter by tracked').selectOption('false');
   await expect(library.getByText(untracked, { exact: true })).toBeVisible();
   editor = await openMovie(page, untracked);
+  await editor.getByRole('tab', { name: 'Tracking' }).click();
   await expect(editor.getByLabel('Personal remark', { exact: true })).toHaveValue('Never tracked');
   await editor.getByRole('button', { name: 'Manage custom fields', exact: true }).click();
   const settings = page.getByRole('dialog', { name: 'Custom fields' });

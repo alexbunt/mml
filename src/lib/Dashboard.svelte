@@ -872,6 +872,7 @@
   {:then { default: Editor }}
     <Editor
       {library}
+      administrator={user.admin === true}
       initial={editing ?? null}
       untracked={editingUntracked}
       close={closeEditor}

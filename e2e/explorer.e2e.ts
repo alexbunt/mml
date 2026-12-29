@@ -259,6 +259,7 @@ test('confirmed tracking changes update every Explorer without changing their se
   await expect(completedMovie).toHaveCount(0);
   await backlogMovie.click();
   const editor = page.getByRole('dialog', { name: 'Edit movie' });
+  await editor.getByRole('tab', { name: 'Tracking' }).click();
   await editor.getByLabel('Status').selectOption('completed');
   await expect(editor.getByText('Changes saved')).toBeVisible();
   await closeEditor(editor);

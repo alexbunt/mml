@@ -23,6 +23,7 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await expect(editDialog.getByLabel('Title', { exact: true })).toHaveCount(0);
     await expect(editDialog.getByLabel('Year', { exact: true })).toHaveCount(0);
     await expect(editDialog.getByLabel('Runtime (min)', { exact: true })).toHaveCount(0);
+    await editDialog.getByRole('tab', { name: 'Tracking' }).click();
     await editDialog.getByLabel('Status').selectOption('in-progress');
     await editDialog.getByLabel('Progress (min)').fill('60');
     const watchingCard = page.locator('.watching button', { hasText: 'Inception' });
@@ -38,6 +39,7 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     // Mark as Watched -> auto-fills progress to runtime and disables progress field.
     await watchingCard.click();
     await expect(editDialog).toBeVisible();
+    await editDialog.getByRole('tab', { name: 'Tracking' }).click();
     await editDialog.getByLabel('Status').selectOption('completed');
     const progressInput = editDialog.getByLabel('Progress (min)');
     await expect(progressInput).toHaveValue('148');
@@ -60,6 +62,7 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     // Click Rewatch -> resets progress to 0 and adds a second viewing entry.
     await historyRows.first().click();
     await expect(editDialog).toBeVisible();
+    await editDialog.getByRole('tab', { name: 'Tracking' }).click();
     await expect(editDialog.getByText('Viewing history (1)')).toBeVisible();
     await editDialog.getByRole('button', { name: 'Rewatch' }).click();
 
@@ -360,6 +363,7 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await page.locator('section.cards button.card', { hasText: 'Disposable Film' }).click();
     const editDialog = page.getByRole('dialog', { name: 'Edit movie' });
     await expect(editDialog).toBeVisible();
+    await editDialog.getByRole('tab', { name: 'Tracking' }).click();
     await editDialog.getByLabel('Status').selectOption('completed');
     await expect(editDialog.getByText('Changes saved')).toBeVisible();
 

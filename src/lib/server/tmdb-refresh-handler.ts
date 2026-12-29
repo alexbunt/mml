@@ -16,6 +16,7 @@ import {
   type FetchHandlerResult
 } from './fetch-queue';
 import { catalog } from './movie-schema';
+import { enqueueTmdbMetadata } from './tmdb-metadata';
 import {
   tmdbMovieSchemaFor,
   tmdbSafe,
@@ -84,7 +85,7 @@ export async function refreshTmdbSeries(
         seasons.push(result.data);
       }
     }
-    return await database.transaction(async (tx): Promise<FetchHandlerResult> => {
+    const result = await database.transaction(async (tx): Promise<FetchHandlerResult> => {
       if (!(await lockJobLease(tx, job)))
         return { kind: 'retryable', message: 'Refresh lease expired.' };
       const ids = [seriesId];
@@ -150,6 +151,19 @@ export async function refreshTmdbSeries(
         ? { kind: 'retryable', message: 'TMDB season inventory is incomplete.' }
         : { kind: 'ok' };
     });
+    if (result.kind === 'ok') {
+      try {
+        await enqueueTmdbMetadata(database, {
+          entryId: seriesId,
+          format: 'tv',
+          tmdbId: tmdbSeriesId,
+          label: detail.data.series.title
+        });
+      } catch (error) {
+        console.error('Failed to enqueue TMDB metadata:', error);
+      }
+    }
+    return result;
   } catch (error) {
     if (error instanceof PermanentRefreshError) {
       return { kind: 'permanent', message: error.message };
@@ -178,13 +192,26 @@ export async function refreshTmdbMovie(
       endpoint: 'movie-detail'
     });
     if (!detail.ok) return upstreamFailureToHandlerResult(detail);
-    return await database.transaction(async (tx): Promise<FetchHandlerResult> => {
+    const result = await database.transaction(async (tx): Promise<FetchHandlerResult> => {
       if (!(await lockJobLease(tx, job)))
         return { kind: 'retryable', message: 'Refresh lease expired.' };
       const saved = await refreshTmdbMovieInDb(tx, movieId, detail.data, new Date().toISOString());
       if ('status' in saved) throw new PermanentRefreshError('TMDB movie identity conflict.');
       return { kind: 'ok' };
     });
+    if (result.kind === 'ok') {
+      try {
+        await enqueueTmdbMetadata(database, {
+          entryId: movieId,
+          format: 'movie',
+          tmdbId: tmdbMovieId,
+          label: detail.data.title
+        });
+      } catch (error) {
+        console.error('Failed to enqueue TMDB metadata:', error);
+      }
+    }
+    return result;
   } catch (error) {
     if (error instanceof PermanentRefreshError) {
       return { kind: 'permanent', message: error.message };

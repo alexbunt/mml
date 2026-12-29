@@ -17,6 +17,8 @@ import {
 import { unblockedCatalogCondition } from '#lib/server/catalog-visibility.ts';
 import { db, lockAdvisory } from '#lib/server/db.ts';
 import { catalog, catalogMutations } from '#lib/server/movie-schema.ts';
+import { enqueueTmdbMetadata } from '#lib/server/tmdb-metadata.ts';
+import { tmdbMovieId, tmdbSeriesId } from '#lib/tv.ts';
 
 const additionSchema = z.strictObject({ entry: catalogEntrySchema, track: z.boolean() });
 
@@ -99,7 +101,19 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     });
     return { entry, library: await createCatalogMembership(tx, userId, entry, track) };
   });
-  return 'message' in result && result.message !== undefined
-    ? jsonError(result.message, result.status)
-    : Response.json(result);
+  if ('message' in result && result.message !== undefined)
+    return jsonError(result.message, result.status);
+
+  const entry = result.entry;
+  const format = entry.format === 'movie' ? 'movie' : entry.format === 'series' ? 'tv' : null;
+  const tmdbId =
+    format === 'movie' ? tmdbMovieId(entry) : format === 'tv' ? tmdbSeriesId(entry) : null;
+  if (format && tmdbId) {
+    try {
+      await enqueueTmdbMetadata(db, { entryId: entry.id, format, tmdbId, label: entry.title });
+    } catch (error) {
+      console.error('Could not schedule TMDB metadata import:', error);
+    }
+  }
+  return Response.json(result);
 };

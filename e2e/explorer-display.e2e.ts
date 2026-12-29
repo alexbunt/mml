@@ -99,6 +99,7 @@ test('empty and small results remain usable across display changes and reset', a
   await expect(page.getByRole('columnheader', { name: 'Rating' })).toBeVisible();
   await page.getByRole('button', { name: 'Open Display Alpha' }).click();
   const editor = page.getByRole('dialog', { name: 'Edit movie' });
+  await editor.getByRole('tab', { name: 'Tracking' }).click();
   await expect(editor.getByLabel('Status')).toHaveValue('completed');
   await closeEditor(editor);
 
