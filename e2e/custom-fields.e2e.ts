@@ -131,6 +131,7 @@ test('manages custom fields and retains entry values without tracking', async ({
   await settings.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(editor.getByLabel('Renamed score', { exact: true })).toBeVisible();
   await closeEditor(editor);
+  if ((await filters.getAttribute('aria-expanded')) !== 'true') await filters.click();
   await library.getByLabel('Filter by tracked').selectOption('true');
   await expect(library.getByText(untracked, { exact: true })).toHaveCount(0);
 });

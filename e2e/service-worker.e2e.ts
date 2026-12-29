@@ -87,6 +87,13 @@ test('a fresh load cannot present cached library data when the instance is unrea
   await seedMovies(page, [{ title }]);
   await expect(page.locator('section.cards button.card', { hasText: title })).toBeVisible();
 
+  // Firefox can still reach localhost while offline. Abort requests to the instance
+  // so the navigation cannot succeed through the network in any browser.
+  const origin = new URL(page.url()).origin;
+  await context.route(
+    (url) => url.origin === origin,
+    (route) => route.abort('internetdisconnected')
+  );
   await context.setOffline(true);
   await expect(page.reload()).rejects.toThrow();
   await expect(page.locator('section.cards button.card', { hasText: title })).toHaveCount(0);

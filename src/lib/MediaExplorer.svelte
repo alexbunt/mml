@@ -1493,6 +1493,8 @@
       : controls[pendingItem.controlIndex];
     pendingFocus = undefined;
     control?.focus();
+    if (control && pendingItem.endpoint)
+      node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
   const restoreMountedResult: Attachment<HTMLElement> = (node) => {
     if (pendingFocus?.id === node.dataset.resultId) {
