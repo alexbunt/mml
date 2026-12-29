@@ -51,7 +51,8 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
       .getByRole('navigation', { name: 'Library views' })
       .getByRole('button', { name: 'History' })
       .click();
-    const historyRows = page.locator('main > button.row');
+    const history = page.getByRole('region', { name: 'History', exact: true });
+    const historyRows = history.getByRole('button');
     await expect(historyRows).toHaveCount(1);
     await expect(historyRows.first()).toContainText('Inception');
     await expect(historyRows.first()).toContainText('Watched');
@@ -74,8 +75,8 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
 
     // History retains both viewings, and Continue watching shows 0 / 148 min.
     await expect(historyRows).toHaveCount(2);
-    await expect(page.locator('main')).toContainText('Started');
-    await expect(page.locator('main')).toContainText('Watched');
+    await expect(history).toContainText('Started');
+    await expect(history).toContainText('Watched');
 
     await page
       .getByRole('navigation', { name: 'Library views' })
