@@ -565,8 +565,8 @@ describe('POST /api/tracking batch writes', () => {
 
     expect(response.status).toBe(200);
     expect(trackingUpdates).not.toHaveBeenCalled();
-    // 1: lockCatalogClaims, 2: lockTrackingOwner, 3: single bulk UPDATE tracking ... FROM unnest
-    expect(executeCount).toBe(3);
+    // Removal lock, catalog claims lock, tracking owner lock, then one bulk UPDATE.
+    expect(executeCount).toBe(4);
   });
 
   it('batches season mark-watched upserts into a single insert(onConflictDoUpdate) and preserves appendQueueOrder', async () => {

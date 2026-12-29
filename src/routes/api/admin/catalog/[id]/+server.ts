@@ -1,5 +1,5 @@
 import type { RequestHandler } from '@sveltejs/kit';
-import { eq, inArray, or, sql } from 'drizzle-orm';
+import { inArray, or, sql } from 'drizzle-orm';
 import { withAdministrator } from '#lib/server/admin.ts';
 import { jsonError, uuidSchema } from '#lib/server/api.ts';
 import { lockCatalogClaims } from '#lib/server/catalog.ts';

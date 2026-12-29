@@ -21,6 +21,7 @@ type DbRow = { entry: CatalogEntry; revision: number };
 
 function mockCatalogDb(getRows: () => DbRow[]) {
   const selects: Array<Record<string, unknown>> = [];
+  vi.spyOn(db, 'execute').mockResolvedValue([{ seenAt: '2026-01-01T00:00:00.000000Z' }] as never);
   vi.spyOn(db, 'select').mockImplementation(((fields?: Record<string, unknown>) => {
     selects.push(fields ?? {});
     const isMetaOnly = fields !== undefined && 'id' in fields && !('entry' in fields);
@@ -96,6 +97,7 @@ describe('GET /api/catalog ETag pre-check', () => {
     const response = await getCatalog(catalogRequest());
 
     expect(response.status).toBe(200);
+    expect(response.headers.get('x-mml-catalog-seen-at')).toBe('2026-01-01T00:00:00.000000Z');
     expect(response.headers.get('etag')).toMatch(/^W\/"catalog-[0-9a-f]{64}"$/);
     expect(await response.json()).toEqual([movie]);
     expect(selects).toHaveLength(3);
@@ -112,6 +114,7 @@ describe('GET /api/catalog ETag pre-check', () => {
     const cached = await getCatalog(catalogRequest(etag));
 
     expect(cached.status).toBe(304);
+    expect(cached.headers.get('x-mml-catalog-seen-at')).toBe('2026-01-01T00:00:00.000000Z');
     expect(cached.headers.get('etag')).toBe(etag);
     expect(await cached.text()).toBe('');
     expect(selects).toHaveLength(1);

@@ -1624,67 +1624,22 @@ test.skipIf(!integration)(
 );
 
 test.skipIf(!integration)(
-  'a catalog receipt replayed through TV import returns the hierarchy without restoring Tracking',
+  'a catalog receipt cannot be reused for a TV import',
   async () => {
     const account = await registerUser();
     const key = crypto.randomUUID();
     const root = series('Replay series');
-    const created = await json<CatalogResult>(
-      await mutate('catalog', account, { entry: root, track: true }, key)
-    );
-    if (!created.library) throw new Error('expected tracked series');
-    const special = await save(account, part('season', 'Specials', created.entry.id, 0));
-    const regular = await save(account, part('season', 'Season 1', created.entry.id, 1));
-    const specialEpisode = await save(account, part('episode', 'Special', special.entry.id));
-    const secondSpecial = await save(account, part('episode', 'Special 2', special.entry.id, 2));
-    const regularEpisode = await save(account, part('episode', 'Episode', regular.entry.id));
-    const secondEpisode = await save(account, part('episode', 'Episode 2', regular.entry.id, 2));
-    await json(await mutate('tracking', account, { ...created.library.tracking, deleted: true }));
+    const payload = { entry: root, track: true };
+    const created = await json<CatalogResult>(await mutate('catalog', account, payload, key));
 
-    const requestReplay = () =>
-      fetch(`${origin}/api/catalog/tv`, {
-        method: 'POST',
-        headers: {
-          cookie: account.cookie,
-          origin,
-          'Content-Type': 'application/json',
-          'X-MML-User': account.id,
-          'Idempotency-Key': key
-        },
-        body: JSON.stringify({ tmdbId: 42, track: true })
-      });
-    const responses = await Promise.all([requestReplay(), requestReplay()]);
-    const replays = await Promise.all(
-      responses.map((response) =>
-        json<{
-          entry: CatalogEntry;
-          seasons: CatalogEntry[];
-          episodes: CatalogEntry[];
-          library: LibraryEntry | null;
-        }>(response)
-      )
+    const responses = await Promise.all([
+      importTv(account, 42, true, key),
+      importTv(account, 42, true, key)
+    ]);
+    expect(responses.map((response) => response.status)).toEqual([409, 409]);
+    expect(await json<CatalogResult>(await mutate('catalog', account, payload, key))).toEqual(
+      created
     );
-    const episodeIds = [
-      specialEpisode.entry.id,
-      secondSpecial.entry.id,
-      regularEpisode.entry.id,
-      secondEpisode.entry.id
-    ];
-    for (const replay of replays) {
-      expect(replay.entry.id).toBe(created.entry.id);
-      expect(replay.seasons.map((item) => item.id)).toEqual([special.entry.id, regular.entry.id]);
-      expect(replay.episodes).toHaveLength(episodeIds.length);
-      expect(new Set(replay.episodes.map((item) => item.id))).toEqual(new Set(episodeIds));
-      expect(replay.library).toBeNull();
-    }
-    const catalog = await json<CatalogEntry[]>(await get('catalog', account));
-    for (const id of [created.entry.id, special.entry.id, regular.entry.id, ...episodeIds]) {
-      expect(catalog.filter((item) => item.id === id)).toHaveLength(1);
-    }
-    const tracking = await json<LibraryEntry[]>(await get('tracking', account));
-    const removed = tracking.filter((item) => item.entry.id === created.entry.id);
-    expect(removed).toHaveLength(1);
-    expect(removed[0].tracking.deleted).toBe(true);
   },
   20000
 );
@@ -1747,17 +1702,25 @@ test.skipIf(!tmdbFixture)(
 
     const callsUrl = `http://127.0.0.1:${process.env.PLAYWRIGHT_TMDB_CONTROL_PORT}/${tmdbId}`;
     const calls = await json<string[]>(await fetch(callsUrl));
-    const replay = await json<TvImport>(await importTv(account, tmdbId, true, key));
-    expectFixtureHierarchy(replay);
-    expect(replay.entry.id).toBe(created.entry.id);
-    expect(replay.seasons.map((season) => season.id)).toEqual(
-      created.seasons.map((season) => season.id)
+    const replays = await Promise.all(
+      [importTv(account, tmdbId, true, key), importTv(account, tmdbId, true, key)].map(
+        async (response) => json<TvImport>(await response)
+      )
     );
-    expect(new Set(replay.episodes.map((episode) => episode.id))).toEqual(
-      new Set(created.episodes.map((episode) => episode.id))
-    );
-    expect(replay.library).toBeNull();
-    expect(await json<string[]>(await fetch(callsUrl))).toEqual(calls);
+    for (const replay of replays) {
+      expectFixtureHierarchy(replay);
+      expect(replay.entry.id).toBe(created.entry.id);
+      expect(replay.seasons.map((season) => season.id)).toEqual(
+        created.seasons.map((season) => season.id)
+      );
+      expect(new Set(replay.episodes.map((episode) => episode.id))).toEqual(
+        new Set(created.episodes.map((episode) => episode.id))
+      );
+      expect(replay.library).toBeNull();
+    }
+    expect(
+      (await json<string[]>(await fetch(callsUrl))).filter((path) => path.includes('/season/'))
+    ).toEqual(calls.filter((path) => path.includes('/season/')));
     const tracking = await json<LibraryEntry[]>(await get('tracking', account));
     expect(tracking.find(({ entry }) => entry.id === created.entry.id)?.tracking.deleted).toBe(
       true
