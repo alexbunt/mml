@@ -12,11 +12,29 @@ The shared set of media known to an instance, including entries added manually. 
 **Catalog entry**:
 The shared record of a distinct creative work or one of its structural parts (such as a season, episode, volume, chapter, or issue) in the **Catalog**. Entries can form hierarchies—including parts that belong to a series while also grouped into a volume—and any entry can belong to a **Library** or **Collection** directly.
 
+**Game**:
+A video game tracked as one **Catalog entry** across platforms, ports and remasters. A remake is a distinct **Game**.
+
 **Edition**:
 A specific release, cut, printing, platform, or audio recording of a **Catalog entry** (such as a director’s cut, paperback, audiobook, or remaster), rather than a separate **Catalog entry**.
 
+**Release**:
+The availability of an **Edition** in a particular region, with a release status and a date that may be approximate or unknown.
+
+**Franchise**:
+A family of works sharing an intellectual property, potentially across formats. A **Catalog entry** can belong to several **Franchises**.
+
+**Media series**:
+A sequence of related works, potentially across formats. Unlike a TV series with seasons and episodes, membership in a **Media series** does not make a work a structural part of another work.
+
+**Credit**:
+A person’s or company’s role in a **Catalog entry**, such as developer, publisher, actor or production studio. The same person or company can have several roles across works and formats.
+
+**Classification**:
+A shared concept describing a work, such as science fiction. Different works can use the same **Classification** as a genre or a theme.
+
 **Candidate**:
-A search result not yet in the **Catalog**. Searching alone adds nothing.
+A work found through search or a known relationship that is not yet a **Catalog entry**. Searching alone adds nothing.
 
 **Merge**:
 An administrator’s consolidation of duplicate **Catalog entries** for the same work into one, preserving each user’s **Tracking**. Conflicting personal values remain private and available until their owner resolves them.
@@ -24,7 +42,7 @@ An administrator’s consolidation of duplicate **Catalog entries** for the same
 ### Library & Tracking
 
 **Ownership**:
-The set of **Editions** a user owns, independent of their **Library** and **Collections**. A user can own several **Editions** of the same **Catalog entry**.
+The **Editions** a user owns directly or through an owned bundle or **Edition**, independent of their **Library** and **Collections**. A user can own the same content through several sources at once.
 
 **Library**:
 A user’s personal selection of tracked **Catalog entries**, independent of **Ownership**. By default, **Library** and **Explorer** views display top-level works (plus any containers explicitly tracked), with part-level **Consumption** rolled up at read time.
@@ -33,11 +51,20 @@ A user’s personal selection of tracked **Catalog entries**, independent of **O
 A user’s Library membership and planning state (`status`, `priority`, `queueOrder`) for a **Catalog entry**, alongside personal annotations (`rating`, `review`, `tags`, `favourite`). Recording **Consumption** or personal annotations on a work or its parts automatically tracks the work/container so it appears in the user’s **Library**, while remaining one click to **Untrack**. All **Editions** share that record.
 
 **Consumption**:
-A user’s recorded progress and viewing/reading history for a **Catalog entry** (such as watched episodes, read chapters/issues, or minutes/pages). **Consumption** persists independently of whether the entry or its parent work is currently tracked in the **Library**, feeding read-time roll-ups and **History** even after an entry is untracked.
+A user’s recorded progress and history of watching, reading or playing a **Catalog entry**. **Consumption** persists independently of whether the entry or its parent work is currently tracked in the **Library**, feeding read-time roll-ups and **History** even after an entry is untracked.
+
+**Playthrough**:
+One attempt to play a **Game**, whether ongoing, finished or abandoned. It may record dates, platform or **Edition**, duration and completion percentage without implying **Ownership**.
+
+**Playtime**:
+The cumulative time a user has spent playing a **Game** across its **Editions**. **Playtime** and completion percentage are independent, optional measures of **Consumption**; finishing a **Game** does not imply 100% completion.
 
 **Untrack**:
 Remove a **Catalog entry** from a **Library** without erasing its **Consumption**, **History**, or personal annotations (ratings, reviews, tags). The retained record stays private and readable in roll-ups and **History**, and restores cleanly if the user tracks the entry again.
 _Avoid_: Uncollect
+
+**Follow**:
+A user’s explicit subscription to updates about a work or a shared subject such as a **Franchise** or company. Following does not add works to the user’s **Library** and is distinct from release suggestions based on **Tracking**.
 
 **Backlog**:
 The default status of a **Catalog entry** when first added to a **Library**.
