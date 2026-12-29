@@ -429,6 +429,7 @@
     const confirmed = library.itemFor(saved.canonicalSeries.id);
     if (saved.isUntracked && confirmed && isSeriesItem(confirmed)) {
       loadEditable(confirmed, false);
+      editorTab = 'seasons';
       return;
     }
     clearTransientState();
@@ -1112,6 +1113,7 @@
           bind:searchInputRef={searchInputEl}
           onOpenEntry={(candidate) => {
             loadCatalogEntry(candidate);
+            if (candidate.format === 'series') editorTab = 'seasons';
             if (hasRefreshableReference(candidate)) {
               void library.refreshMedia(candidate).catch(() => {});
             }
