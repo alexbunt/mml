@@ -13,6 +13,7 @@ import {
   type CatalogCandidate,
   type CatalogEntry,
   type Edition,
+  type PartEntry,
   type ProviderReference
 } from '../catalog';
 import type { Tracking } from '../tracking';
@@ -474,7 +475,7 @@ export async function refreshTmdbMovieInDb(
     overview: candidate.overview,
     metadata: { ...match.entry.metadata, runtime: candidate.metadata.runtime, refreshedAt }
   });
-  await persistTmdbEntry(tx, { kind: 'update', entry });
+  await persistCatalogEntry(tx, { kind: 'update', entry });
   return { entry };
 }
 
@@ -542,11 +543,20 @@ export function indexCatalogClaims(claims: readonly CatalogEntry[]): CatalogClai
   return { byId, byRefKey };
 }
 
-function reconcileTmdbPart<Entry extends SeasonEntry | EpisodeEntry>(
+export type CatalogPartCandidate = {
+  number: number;
+  title: string;
+  year: number | null;
+  overview: string;
+  poster: string | null;
+  references: readonly ProviderReference[];
+};
+
+export function reconcileCatalogPart<Entry extends PartEntry>(
   format: Entry['format'],
   parentId: string,
   entryId: string,
-  part: TmdbSeasonDetail | TmdbEpisodeDetail,
+  part: CatalogPartCandidate,
   claims: readonly CatalogEntry[] | CatalogClaimsIndex,
   mergeMetadata: (existing?: Entry['metadata']) => Entry['metadata']
 ) {
@@ -591,10 +601,10 @@ function reconcileTmdbPart<Entry extends SeasonEntry | EpisodeEntry>(
     poster: part.poster,
     overview: part.overview,
     classifications: [],
-    references: part.references,
+    references: [...part.references],
     metadata: mergeMetadata(undefined)
   }) as Entry;
-  return { kind: 'create', entry, addedReferences: part.references } as const;
+  return { kind: 'create', entry, addedReferences: [...part.references] } as const;
 }
 
 export function reconcileTmdbSeason(
@@ -604,7 +614,7 @@ export function reconcileTmdbSeason(
   claims: readonly CatalogEntry[] | CatalogClaimsIndex
 ) {
   const parentId = seriesId.toLowerCase();
-  return reconcileTmdbPart<SeasonEntry>(
+  return reconcileCatalogPart<SeasonEntry>(
     'season',
     parentId,
     seasonId,
@@ -626,11 +636,11 @@ export function reconcileTmdbSeason(
   );
 }
 
-type TmdbPersistPlan =
+export type CatalogPersistPlan =
   | { kind: 'create'; entry: CatalogEntry; addedReferences?: readonly ProviderReference[] }
   | { kind: 'update'; entry: CatalogEntry; addedReferences?: readonly ProviderReference[] };
 
-async function persistTmdbEntry(tx: DbExecutor, plan: TmdbPersistPlan) {
+export async function persistCatalogEntry(tx: DbExecutor, plan: CatalogPersistPlan) {
   const { id, format, title, year, poster, overview, classifications, metadata, references } =
     plan.entry;
   if (plan.kind === 'create') {
@@ -655,7 +665,7 @@ async function persistTmdbEntry(tx: DbExecutor, plan: TmdbPersistPlan) {
   }
 }
 
-export async function persistTmdbEntries(tx: DbExecutor, plans: readonly TmdbPersistPlan[]) {
+export async function persistCatalogEntries(tx: DbExecutor, plans: readonly CatalogPersistPlan[]) {
   const creates = plans.filter((plan) => plan.kind === 'create');
   if (creates.length) {
     await tx.insert(catalog).values(
@@ -772,8 +782,8 @@ export async function importTmdbTvSeries(
     seasonPlans.push(seasonPlan);
   }
 
-  await persistTmdbEntry(tx, seriesPlan);
-  await persistTmdbEntries(tx, seasonPlans);
+  await persistCatalogEntry(tx, seriesPlan);
+  await persistCatalogEntries(tx, seasonPlans);
 
   const [savedSeries] = await tx
     .select(catalogEntryColumns)
@@ -870,7 +880,7 @@ export function reconcileTmdbEpisode(
   claims: readonly CatalogEntry[] | CatalogClaimsIndex
 ) {
   const parentId = seasonId.toLowerCase();
-  return reconcileTmdbPart<EpisodeEntry>(
+  return reconcileCatalogPart<EpisodeEntry>(
     'episode',
     parentId,
     episodeId,
@@ -981,7 +991,7 @@ export async function persistTmdbTvSeason(
       }
     }
   }
-  await persistTmdbEntries(tx, episodePlans);
+  await persistCatalogEntries(tx, episodePlans);
 
   // Only a successful import can establish completeness, including an empty season.
   const updatedSeason = catalogEntrySchema.parse({

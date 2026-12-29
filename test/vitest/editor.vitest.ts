@@ -949,8 +949,8 @@ describe('Editor.svelte', () => {
         expect(screen.queryByLabelText(field)).toBeNull();
       }
       expect(request).toHaveBeenNthCalledWith(1, 'search?q=Alien');
-      expect(request).toHaveBeenNthCalledWith(2, 'search/679');
-      expect(request).toHaveBeenNthCalledWith(3, 'search/679');
+      expect(request).toHaveBeenNthCalledWith(2, 'search/679?provider=tmdb');
+      expect(request).toHaveBeenNthCalledWith(3, 'search/679?provider=tmdb');
 
       await fireEvent.click(screen.getByRole('button', { name: label }));
       expect(add).toHaveBeenCalledExactlyOnceWith(
@@ -1196,7 +1196,7 @@ describe('Editor.svelte', () => {
     expect(await screen.findByRole('heading', { name: 'Severance' })).toBeTruthy();
     expect(screen.getByText(/TV series · 2022 · Ongoing · 2 seasons/)).toBeTruthy();
     expect(request).toHaveBeenNthCalledWith(1, 'search?q=Severance&format=tv');
-    expect(request).toHaveBeenNthCalledWith(2, 'search/95396?format=tv');
+    expect(request).toHaveBeenNthCalledWith(2, 'search/95396?format=tv&provider=tmdb');
 
     await fireEvent.click(screen.getByRole('button', { name: 'Add to library' }));
     await vi.waitFor(() => expect(importTmdbSeries).toHaveBeenCalledExactlyOnceWith(95396, true));

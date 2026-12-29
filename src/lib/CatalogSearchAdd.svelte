@@ -153,8 +153,9 @@
       return {
         candidate,
         key: providerReferenceKey(ref),
+        provider: ref.provider,
         externalId: ref.externalId,
-        reqKey: `${candidate.format}:${ref.externalId}`
+        reqKey: `${ref.provider}:${candidate.format}:${ref.externalId}`
       };
     })
   );
@@ -214,24 +215,35 @@
     canRetryAdd = false;
   }
 
-  async function search(target?: { externalId: string; format: 'movie' | 'series' }) {
+  async function search(target?: {
+    externalId: string;
+    format: 'movie' | 'series';
+    provider?: string;
+  }) {
     if (busy) return;
     const title = query.trim();
     if (target === undefined && !title) return;
     searchError = '';
     canRetryAdd = false;
-    const requestKey = target ? `${target.format}:${target.externalId}` : 'search';
+    const requestKey = target
+      ? `${target.provider ?? 'tmdb'}:${target.format}:${target.externalId}`
+      : 'search';
     pending = requestKey;
     onBusy?.(true);
     try {
-      const path =
-        target === undefined
-          ? 'search?q=' +
-            encodeURIComponent(title) +
-            (searchFormat === 'all' ? '' : '&format=' + searchFormat)
-          : 'search/' +
-            encodeURIComponent(target.externalId) +
-            (target.format === 'series' ? '?format=tv' : '');
+      let path: string;
+      if (target === undefined) {
+        path =
+          'search?q=' +
+          encodeURIComponent(title) +
+          (searchFormat === 'all' ? '' : '&format=' + searchFormat);
+      } else {
+        const params = new URLSearchParams();
+        if (target.format === 'series') params.set('format', 'tv');
+        if (target.provider) params.set('provider', target.provider);
+        const qs = params.toString();
+        path = 'search/' + encodeURIComponent(target.externalId) + (qs ? '?' + qs : '');
+      }
       const res = await library.request(path);
       const data = await res.json().catch(() => null);
       if (!res.ok) throw new Error(data?.message || 'Search failed.');
@@ -475,7 +487,12 @@
           class="flex w-full items-center gap-3.5 rounded-lg p-2 text-left transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-60"
           disabled={busy}
           aria-busy={pending === row.reqKey}
-          onclick={() => void search({ externalId: row.externalId, format: row.candidate.format })}
+          onclick={() =>
+            void search({
+              externalId: row.externalId,
+              format: row.candidate.format,
+              provider: row.provider
+            })}
         >
           {@render resultLabel(row.candidate)}
           {#if pending === row.reqKey}

@@ -67,12 +67,44 @@ export function tmdbSeriesId(entry: Pick<CatalogEntry, 'format' | 'references'>)
   return tmdbExternalId(entry, 'series', 'tv');
 }
 
+export type RefreshableReferenceRule = {
+  format: CatalogEntry['format'];
+  provider: string;
+  mediaType: string;
+  validId?: (externalId: string) => boolean;
+};
+
+const positiveIntId = (externalId: string) => {
+  const id = Number(externalId);
+  return Number.isInteger(id) && id > 0;
+};
+
+export const refreshableReferenceRules: readonly RefreshableReferenceRule[] = [
+  { format: 'movie', provider: 'tmdb', mediaType: 'movie', validId: positiveIntId },
+  { format: 'series', provider: 'tmdb', mediaType: 'tv', validId: positiveIntId }
+];
+
+export function hasRefreshableReference(
+  entry: Pick<CatalogEntry, 'format' | 'references'>
+): boolean {
+  return refreshableReferenceRules.some(
+    (rule) =>
+      rule.format === entry.format &&
+      entry.references.some(
+        (ref) =>
+          ref.provider === rule.provider &&
+          ref.mediaType === rule.mediaType &&
+          (rule.validId ? rule.validId(ref.externalId) : ref.externalId.length > 0)
+      )
+  );
+}
+
 export function hasTmdbMediaReference(entry: MediaEntry): boolean {
   return (entry.format === 'movie' ? tmdbMovieId(entry) : tmdbSeriesId(entry)) !== null;
 }
 
 export function isMediaRefreshStale(entry: MediaEntry, now = Date.now()): boolean {
-  if (!hasTmdbMediaReference(entry)) return false;
+  if (!hasRefreshableReference(entry)) return false;
   const refreshed = entry.metadata.refreshedAt ? Date.parse(entry.metadata.refreshedAt) : NaN;
   const days =
     entry.format === 'series' &&

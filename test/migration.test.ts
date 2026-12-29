@@ -17,7 +17,7 @@ import {
   catalogBaseColumns,
   catalogEntryColumns,
   hydrateCatalogEntries,
-  persistTmdbEntries,
+  persistCatalogEntries,
   trackingColumns
 } from '../src/lib/server/catalog';
 import { countAffectedEntries, removeChoiceValues } from '../src/lib/server/custom-fields';
@@ -931,8 +931,8 @@ test.skipIf(!integration)(
         expect(hydratedFull[1].references).toEqual([]);
         expect(hydratedFull[1].editions).toEqual([]);
 
-        // 3. Verify bulk persistTmdbEntries updates rows, handles NULLs, bumps revision, adds refs.
-        await persistTmdbEntries(db, [
+        // 3. Verify bulk persistCatalogEntries updates rows, handles NULLs, bumps revision, adds refs.
+        await persistCatalogEntries(db, [
           {
             kind: 'update',
             entry: {

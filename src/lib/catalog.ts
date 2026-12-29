@@ -1,11 +1,16 @@
 import { z } from 'zod';
 
 export const posterPattern = /^https:\/\/image\.tmdb\.org\/t\/p\/w500\/[\w-]+\.[\w-]+$/;
+export const posterPatterns: readonly RegExp[] = [posterPattern];
+
+export function isAllowedPosterUrl(url: string): boolean {
+  return posterPatterns.some((pattern) => pattern.test(url));
+}
 
 export const catalogUuid = z.uuid().toLowerCase();
 export const catalogTitle = z.string().trim().min(1).max(500);
 export const catalogYear = z.int().min(1800).max(9999).nullable();
-export const catalogPoster = z.string().regex(posterPattern).nullable();
+export const catalogPoster = z.string().refine(isAllowedPosterUrl, 'Invalid poster URL.').nullable();
 export const catalogOverview = z.string().max(20000);
 export const catalogRuntime = z.int32().positive().nullable();
 

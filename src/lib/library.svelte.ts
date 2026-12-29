@@ -501,10 +501,10 @@ export class Library {
 
   refreshMedia(entry: MediaEntry, force = false): Promise<void> {
     if (!force && !isMediaRefreshStale(entry)) return Promise.resolve();
-    return this.refreshCatalogEntry(entry.id, entry.format === 'series' ? 'tv' : 'movie');
+    return this.refreshCatalogEntry(entry.id);
   }
 
-  private refreshCatalogEntry(id: string, format: 'tv' | 'movie'): Promise<void> {
+  private refreshCatalogEntry(id: string): Promise<void> {
     const existing = this.catalogRefreshes.get(id);
     if (existing) return existing;
     const sessionGen = this.sessionGeneration;
@@ -519,7 +519,7 @@ export class Library {
 
       let completed: boolean;
       try {
-        completed = await this.pollCatalogEntry(`catalog/${format}/${id}/refresh`, sessionGen);
+        completed = await this.pollCatalogEntry(`catalog/${id}/refresh`, sessionGen);
       } finally {
         const next = this.mediaRefreshWaiters.shift();
         if (next) next();
@@ -540,7 +540,7 @@ export class Library {
     type Status = { status: string; message?: string };
     const job = await this.response<Status & { jobId: string }>(
       await this.request(path, { method: 'POST' }),
-      'Could not refresh from TMDB.'
+      'Could not refresh metadata.'
     );
     let result: Status = job;
     const deadline = Date.now() + REFRESH_POLL_TIMEOUT_MS;
@@ -554,11 +554,11 @@ export class Library {
       if (!this.active || sessionGen !== this.sessionGeneration) return false;
       result = await this.response<Status>(
         await this.request(statusPath),
-        'Could not check TMDB refresh.'
+        'Could not check metadata refresh.'
       );
     }
     if (result.status === 'failed')
-      throw new Error(result.message || 'Could not refresh from TMDB.');
+      throw new Error(result.message || 'Could not refresh metadata.');
     return result.status === 'completed';
   }
 

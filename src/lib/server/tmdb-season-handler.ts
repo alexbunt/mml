@@ -18,7 +18,7 @@ import {
   type TmdbFetchResult,
   type TmdbSeasonEpisodesDetail
 } from './tmdb';
-import { fetchFailure } from './tmdb-fetch-result';
+import { upstreamFailureToHandlerResult } from './upstream-fetch';
 import type { RequestLane } from './upstream-limiter';
 
 export const TMDB_TV_SEASON_KIND = 'tmdb.tv_season';
@@ -176,7 +176,7 @@ export function seasonOutcomeToFetchResult(outcome: SeasonImportOutcome): FetchH
   if (outcome.ok) {
     return { kind: 'ok', detail: `${outcome.episodes.length} episodes` };
   }
-  return fetchFailure(outcome);
+  return upstreamFailureToHandlerResult(outcome);
 }
 
 registerFetchHandler(TMDB_TV_SEASON_KIND, {

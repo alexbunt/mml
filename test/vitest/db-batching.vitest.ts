@@ -4,7 +4,7 @@ import type { CustomFieldDefinition } from '../../src/lib/custom-fields';
 import {
   hydrateCatalogEntries,
   indexCatalogClaims,
-  persistTmdbEntries,
+  persistCatalogEntries,
   reconcileTmdbEpisode,
   reconcileTmdbSeason,
   type CatalogBaseRow
@@ -405,7 +405,7 @@ describe('enqueueFetchJobs', () => {
   });
 });
 
-describe('persistTmdbEntries', () => {
+describe('persistCatalogEntries', () => {
   it('batches N catalog updates into a single execute(unnest) and 1 reference insert', async () => {
     const update = vi.fn();
     const execute = vi.fn(async () => []);
@@ -433,7 +433,7 @@ describe('persistTmdbEntries', () => {
       metadata: { runtime: 100 }
     });
 
-    await persistTmdbEntries(tx, [
+    await persistCatalogEntries(tx, [
       {
         kind: 'update',
         entry: makeMovie('11111111-1111-4111-8111-111111111111', 'One'),

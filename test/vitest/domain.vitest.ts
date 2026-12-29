@@ -14,6 +14,10 @@ vi.mock('$app/env/private', () => ({
 
 import { GET as searchMovies } from '../../src/routes/api/search/+server';
 import { GET as getMovieDetails } from '../../src/routes/api/search/[id]/+server';
+import {
+  registerMediaProvider,
+  unregisterMediaProvider
+} from '../../src/lib/server/media-providers';
 
 const makeMovie = (overrides: Partial<ReturnType<typeof newMovie>> = {}) => ({
   ...newMovie(
@@ -453,5 +457,59 @@ describe('server search handlers & TMDB error handling', () => {
       caughtShape = e;
     }
     expectHttpError(caughtShape, 502, 'Unexpected TMDB data.');
+  });
+
+  it('dispatches /api/search and /api/search/[id] to additional registered providers and tolerates partial failures', async () => {
+    registerMediaProvider({
+      id: 'openlibrary',
+      supportedFormats: ['book'],
+      async search(query) {
+        return [
+          {
+            format: 'volume',
+            title: `${query} (Book)`,
+            year: 1965,
+            poster: null,
+            overview: '',
+            classifications: [],
+            references: [{ provider: 'openlibrary', mediaType: 'work', externalId: 'OL123W' }],
+            metadata: { parentId: '11111111-1111-4111-8111-111111111111', number: 1 }
+          }
+        ];
+      },
+      async fetchDetail(externalId) {
+        return { externalId, title: 'Dune' };
+      }
+    });
+    try {
+      const bookRes = await searchMovies({
+        url: new URL('http://localhost/api/search?q=Dune&format=book')
+      } as RequestEvent);
+      expect(bookRes.status).toBe(200);
+      expect(await bookRes.json()).toMatchObject([{ title: 'Dune (Book)' }]);
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // When TMDB is unconfigured during format=all, openlibrary results still return.
+      envState.TMDB_TOKEN = '';
+      const allRes = await searchMovies({
+        url: new URL('http://localhost/api/search?q=Dune')
+      } as RequestEvent);
+      expect(allRes.status).toBe(200);
+      expect(await allRes.json()).toMatchObject([{ title: 'Dune (Book)' }]);
+
+      const detailRes = await getMovieDetails({
+        params: { id: 'OL123W' },
+        url: new URL('http://localhost/api/search/OL123W?format=book')
+      } as unknown as RequestEvent);
+      expect(detailRes.status).toBe(200);
+      expect(await detailRes.json()).toEqual({ externalId: 'OL123W', title: 'Dune' });
+
+      const unknownProvider = await searchMovies({
+        url: new URL('http://localhost/api/search?q=Dune&provider=unknown')
+      } as RequestEvent);
+      expect(unknownProvider.status).toBe(400);
+    } finally {
+      unregisterMediaProvider('openlibrary');
+    }
   });
 });

@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { partId } from '../catalog';
 import { isReleased } from '../tv';
@@ -8,9 +8,14 @@ import {
   persistTmdbTvSeason,
   refreshTmdbMovieInDb
 } from './catalog';
-import type { DbTransaction } from './db';
-import { registerFetchHandler, type FetchHandler, type FetchHandlerResult } from './fetch-queue';
-import { catalog, fetchJobs } from './movie-schema';
+import {
+  lockJobLease,
+  registerFetchHandler,
+  renewJobLease,
+  type FetchHandler,
+  type FetchHandlerResult
+} from './fetch-queue';
+import { catalog } from './movie-schema';
 import {
   tmdbMovieSchemaFor,
   tmdbSafe,
@@ -18,48 +23,12 @@ import {
   tmdbSeriesSchemaFor,
   type TmdbSeasonEpisodesDetail
 } from './tmdb';
-import { fetchFailure } from './tmdb-fetch-result';
+import { upstreamFailureToHandlerResult } from './upstream-fetch';
 
 export const TMDB_TV_REFRESH_KIND = 'tmdb.tv_refresh';
 export const TMDB_MOVIE_REFRESH_KIND = 'tmdb.movie_refresh';
 
-type RefreshContext = Parameters<FetchHandler['run']>[1];
-
 class PermanentRefreshError extends Error {}
-
-function renewRefreshLease({ database, job }: RefreshContext) {
-  // A refresh may span many rate-limited requests. Renew only while this worker owns the lease.
-  const timer = setInterval(() => {
-    void database
-      .update(fetchJobs)
-      .set({ leasedUntil: new Date(Date.now() + 60_000) })
-      .where(and(eq(fetchJobs.id, job.id), eq(fetchJobs.leaseToken, job.leaseToken!)))
-      .catch(() => {});
-  }, 20_000);
-  timer.unref?.();
-  return timer;
-}
-
-async function lockRefreshLease(tx: DbTransaction, job: RefreshContext['job']) {
-  // Lock the lease through all catalog writes; expired owners must never publish.
-  const [lease] = await tx
-    .select({ id: fetchJobs.id })
-    .from(fetchJobs)
-    .where(
-      and(
-        eq(fetchJobs.id, job.id),
-        eq(fetchJobs.leaseToken, job.leaseToken!),
-        gt(fetchJobs.leasedUntil, new Date())
-      )
-    )
-    .for('update');
-  if (!lease) return false;
-  await tx
-    .update(fetchJobs)
-    .set({ leasedUntil: new Date(Date.now() + 60_000) })
-    .where(eq(fetchJobs.id, job.id));
-  return true;
-}
 
 const payloadSchema = z.strictObject({
   seriesId: z.uuid().toLowerCase(),
@@ -72,7 +41,7 @@ export async function refreshTmdbSeries(
   { database, job }: Parameters<FetchHandler<Payload>['run']>[1],
   fetcher: typeof tmdbSafe = tmdbSafe
 ): Promise<FetchHandlerResult> {
-  const renew = renewRefreshLease({ database, job });
+  const renew = renewJobLease({ database, job });
   try {
     const [snapshot] = await database
       .select({ revision: catalog.revision })
@@ -87,7 +56,7 @@ export async function refreshTmdbSeries(
       lane: 'background',
       endpoint: 'tv-detail'
     });
-    if (!detail.ok) return fetchFailure(detail);
+    if (!detail.ok) return upstreamFailureToHandlerResult(detail);
     const seasons: TmdbSeasonEpisodesDetail[] = [];
     const shortSeasons = new Set<number>();
     let incomplete = false;
@@ -103,7 +72,7 @@ export async function refreshTmdbSeries(
         )
       );
       for (const [index, result] of results.entries()) {
-        if (!result.ok) return fetchFailure(result);
+        if (!result.ok) return upstreamFailureToHandlerResult(result);
         const season = batch[index];
         if (
           season.episodeCount !== undefined &&
@@ -116,7 +85,7 @@ export async function refreshTmdbSeries(
       }
     }
     return await database.transaction(async (tx): Promise<FetchHandlerResult> => {
-      if (!(await lockRefreshLease(tx, job)))
+      if (!(await lockJobLease(tx, job)))
         return { kind: 'retryable', message: 'Refresh lease expired.' };
       const ids = [seriesId];
       const seasonIds: string[] = [];
@@ -202,15 +171,15 @@ export async function refreshTmdbMovie(
   { database, job }: Parameters<FetchHandler<MoviePayload>['run']>[1],
   fetcher: typeof tmdbSafe = tmdbSafe
 ): Promise<FetchHandlerResult> {
-  const renew = renewRefreshLease({ database, job });
+  const renew = renewJobLease({ database, job });
   try {
     const detail = await fetcher(`movie/${tmdbMovieId}`, tmdbMovieSchemaFor(tmdbMovieId), {
       lane: 'background',
       endpoint: 'movie-detail'
     });
-    if (!detail.ok) return fetchFailure(detail);
+    if (!detail.ok) return upstreamFailureToHandlerResult(detail);
     return await database.transaction(async (tx): Promise<FetchHandlerResult> => {
-      if (!(await lockRefreshLease(tx, job)))
+      if (!(await lockJobLease(tx, job)))
         return { kind: 'retryable', message: 'Refresh lease expired.' };
       const saved = await refreshTmdbMovieInDb(tx, movieId, detail.data, new Date().toISOString());
       if ('status' in saved) throw new PermanentRefreshError('TMDB movie identity conflict.');

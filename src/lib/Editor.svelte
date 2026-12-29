@@ -44,7 +44,7 @@
   import {
     seasonEpisodesLoaded,
     isTmdbSeason,
-    hasTmdbMediaReference,
+    hasRefreshableReference,
     tmdbSeriesId,
     type EpisodeEntry,
     type SeasonEntry,
@@ -451,7 +451,7 @@
       loadCatalogEntry(untracked, recordFor(untracked.id));
     }
     dialogOpen = true;
-    if (refreshTarget && hasTmdbMediaReference(refreshTarget)) {
+    if (refreshTarget && hasRefreshableReference(refreshTarget)) {
       void library.refreshMedia(refreshTarget).catch(() => {});
     }
     return () => {
@@ -1103,7 +1103,7 @@
           bind:searchInputRef={searchInputEl}
           onOpenEntry={(candidate) => {
             loadCatalogEntry(candidate);
-            if (hasTmdbMediaReference(candidate)) {
+            if (hasRefreshableReference(candidate)) {
               void library.refreshMedia(candidate).catch(() => {});
             }
           }}
@@ -1155,7 +1155,7 @@
             </Button>
           {/if}
           {@render entryPreview(item.entry)}
-          {#if refreshTarget && hasTmdbMediaReference(refreshTarget)}
+          {#if refreshTarget && hasRefreshableReference(refreshTarget)}
             <Button
               variant="link"
               class="h-auto justify-self-start px-0"
@@ -1168,7 +1168,7 @@
                   if (refreshTarget) await library.refreshMedia(refreshTarget, true);
                 } catch (error) {
                   refreshError =
-                    error instanceof Error ? error.message : 'Could not refresh from TMDB.';
+                    error instanceof Error ? error.message : 'Could not refresh metadata.';
                 } finally {
                   refreshingCatalog = false;
                 }
