@@ -154,15 +154,15 @@ export function loadAndImportTmdbSeason(
       const saved = await database.transaction((tx) =>
         importTmdbTvSeason(tx, normalizedId, fetched.data.episodes, state.revision)
       );
-      if ('status' in saved && saved.status !== undefined) {
+      if ('status' in saved) {
         return {
           ok: false,
           status: saved.status,
           kind: 'kind' in saved ? saved.kind : saved.status === 409 ? 'conflict' : 'not_found',
-          message: saved.message ?? 'Could not import season.'
+          message: saved.message
         };
       }
-      return { ok: true, season: saved.season!, episodes: saved.episodes! };
+      return { ok: true, season: saved.season, episodes: saved.episodes };
     } finally {
       inFlightSeasons.delete(normalizedId);
     }

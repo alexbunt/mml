@@ -888,6 +888,24 @@ export async function importTmdbTvSeason(
   episodes: readonly TmdbEpisodeDetail[],
   expectedRevision?: number
 ) {
+  const saved = await persistTmdbTvSeason(tx, seasonId, episodes, expectedRevision);
+  if (saved.status !== undefined) return saved;
+
+  const savedEpisodeRows = await tx
+    .select(catalogBaseColumns)
+    .from(catalog)
+    .where(and(eq(catalog.parentId, saved.season.id), eq(catalog.format, 'episode')));
+  const savedEpisodes = (await hydrateCatalogEntries(tx, savedEpisodeRows)) as EpisodeEntry[];
+  savedEpisodes.sort((a, b) => a.metadata.number - b.metadata.number);
+  return { season: saved.season, episodes: savedEpisodes };
+}
+
+export async function persistTmdbTvSeason(
+  tx: DbExecutor,
+  seasonId: string,
+  episodes: readonly TmdbEpisodeDetail[],
+  expectedRevision?: number
+) {
   const normalizedSeasonId = seasonId.toLowerCase();
   const episodeIds = await Promise.all(
     episodes.map((episode) => partId(normalizedSeasonId, 'episode', episode.number))
@@ -982,11 +1000,5 @@ export async function importTmdbTvSeason(
       )
     );
 
-  const savedEpisodeRows = await tx
-    .select(catalogBaseColumns)
-    .from(catalog)
-    .where(and(eq(catalog.parentId, normalizedSeasonId), eq(catalog.format, 'episode')));
-  const savedEpisodes = (await hydrateCatalogEntries(tx, savedEpisodeRows)) as EpisodeEntry[];
-  savedEpisodes.sort((a, b) => a.metadata.number - b.metadata.number);
-  return { season: updatedSeason, episodes: savedEpisodes };
+  return { season: updatedSeason };
 }

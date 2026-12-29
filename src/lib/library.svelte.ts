@@ -69,7 +69,16 @@ type LayoutAction =
   | { kind: 'remove'; id: string }
   | { kind: 'reorder'; ids: string[] };
 
-const MAX_REFRESH_POLL_ATTEMPTS = 120;
+const MAX_MEDIA_REFRESHES = 4;
+const REFRESH_POLL_TIMEOUT_MS = 120_000;
+const REFRESH_POLL_DELAYS_MS = [1000, 2000, 5000] as const;
+const REFRESH_RELOAD_DELAY_MS = 50;
+
+function wait(ms: number): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setTimeout(resolve, ms);
+  return promise;
+}
 
 class RequestError extends Error {
   constructor(
@@ -93,6 +102,9 @@ export class Library {
   private failedWriteKey?: string;
   private seasonLoads = new Map<string, Promise<EpisodeEntry[]>>();
   private catalogRefreshes = new Map<string, Promise<void>>();
+  private mediaRefreshSlots = 0;
+  private mediaRefreshWaiters: (() => void)[] = [];
+  private pendingMediaReload: Promise<void> | null = null;
   private explorerMap = new Map<string, ExplorerController>();
   private layoutRevision = -1;
   private failedLayout?: { key: string; body: LayoutAction & { revision: number } };
@@ -195,6 +207,8 @@ export class Library {
       this.active = false;
       ++this.sessionGeneration;
       ++this.generation;
+      this.catalogRefreshes.clear();
+      this.pendingMediaReload = null;
       this.activeRefresh = null;
       this.catalogEtag = null;
       this.trackingEtag = null;
@@ -204,6 +218,8 @@ export class Library {
   }
 
   private clearState() {
+    this.catalogRefreshes.clear();
+    this.pendingMediaReload = null;
     this.activeRefresh = null;
     this.catalogEtag = null;
     this.trackingEtag = null;
@@ -489,37 +505,69 @@ export class Library {
     if (existing) return existing;
     const sessionGen = this.sessionGeneration;
     const run = async () => {
-      const path = `catalog/${format}/${id}/refresh`;
-      const job = await this.response<{ jobId: string; status: string }>(
-        await this.request(path, { method: 'POST' }),
-        'Could not refresh from TMDB.'
-      );
-      let status = job.status;
-      let attempts = 0;
-      while (
-        this.active &&
-        sessionGen === this.sessionGeneration &&
-        (status === 'queued' || status === 'running') &&
-        attempts < MAX_REFRESH_POLL_ATTEMPTS
-      ) {
-        attempts += 1;
+      if (this.mediaRefreshSlots >= MAX_MEDIA_REFRESHES) {
         const { promise, resolve } = Promise.withResolvers<void>();
-        setTimeout(resolve, 1000);
+        this.mediaRefreshWaiters.push(resolve);
         await promise;
-        if (!this.active || sessionGen !== this.sessionGeneration) return;
-        const result = await this.response<{ status: string; message?: string }>(
-          await this.request(`${path}?jobId=${encodeURIComponent(job.jobId)}`),
-          'Could not check TMDB refresh.'
-        );
-        status = result.status;
-        if (status === 'failed') throw new Error(result.message || 'Could not refresh from TMDB.');
+      } else {
+        this.mediaRefreshSlots++;
       }
-      if (this.active && sessionGen === this.sessionGeneration && status === 'completed')
-        await this.refresh(false);
+
+      let completed: boolean;
+      try {
+        completed = await this.pollCatalogEntry(`catalog/${format}/${id}/refresh`, sessionGen);
+      } finally {
+        const next = this.mediaRefreshWaiters.shift();
+        if (next) next();
+        else this.mediaRefreshSlots--;
+      }
+      if (completed && this.active && sessionGen === this.sessionGeneration)
+        await this.reloadAfterMediaRefresh(sessionGen);
     };
-    const promise = run().finally(() => this.catalogRefreshes.delete(id));
+    const promise = run().finally(() => {
+      if (this.catalogRefreshes.get(id) === promise) this.catalogRefreshes.delete(id);
+    });
     this.catalogRefreshes.set(id, promise);
     return promise;
+  }
+
+  private async pollCatalogEntry(path: string, sessionGen: number): Promise<boolean> {
+    if (!this.active || sessionGen !== this.sessionGeneration) return false;
+    type Status = { status: string; message?: string };
+    const job = await this.response<Status & { jobId: string }>(
+      await this.request(path, { method: 'POST' }),
+      'Could not refresh from TMDB.'
+    );
+    let result: Status = job;
+    const deadline = Date.now() + REFRESH_POLL_TIMEOUT_MS;
+    const statusPath = `${path}?jobId=${encodeURIComponent(job.jobId)}`;
+    for (let i = 0; result.status === 'queued' || result.status === 'running'; i++) {
+      if (!this.active || sessionGen !== this.sessionGeneration) return false;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return false;
+      const delay = REFRESH_POLL_DELAYS_MS[Math.min(i, REFRESH_POLL_DELAYS_MS.length - 1)];
+      await wait(Math.min(delay, remaining));
+      if (!this.active || sessionGen !== this.sessionGeneration) return false;
+      result = await this.response<Status>(
+        await this.request(statusPath),
+        'Could not check TMDB refresh.'
+      );
+    }
+    if (result.status === 'failed')
+      throw new Error(result.message || 'Could not refresh from TMDB.');
+    return result.status === 'completed';
+  }
+
+  private reloadAfterMediaRefresh(sessionGen: number): Promise<void> {
+    return (this.pendingMediaReload ??= (async () => {
+      await wait(REFRESH_RELOAD_DELAY_MS);
+      while (this.active && sessionGen === this.sessionGeneration && this.activeRefresh)
+        await this.activeRefresh;
+      if (!this.active || sessionGen !== this.sessionGeneration) return;
+      // Completions after this read starts must schedule a trailing read.
+      this.pendingMediaReload = null;
+      await this.refresh(false);
+    })());
   }
 
   async retry(): Promise<unknown> {

@@ -331,8 +331,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
           const season = seasons.find((item) => item.metadata.number === seasonDetail.seasonNumber);
           if (!season) throw new Error('TMDB season identity conflict.');
           const saved = await importTmdbTvSeason(tx, season.id, seasonDetail.episodes);
-          if (saved.status !== undefined)
-            throw new ImportConflict(saved.message ?? 'Season import failed.', saved.status);
+          if ('status' in saved) throw new ImportConflict(saved.message, saved.status);
           Object.assign(season, saved.season);
           episodes.push(...saved.episodes);
         }

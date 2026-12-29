@@ -101,7 +101,7 @@ describe('Movie refresh', () => {
         ([path, init]) => String(path).includes('/refresh') && init?.method === 'POST'
       )
     ).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(1050);
     await joined;
     expect(library.catalog[0]?.title).toBe('Updated movie');
     expect(library.items[0]?.tracking).toEqual(tracked.tracking);
@@ -240,6 +240,68 @@ describe('TV refresh staleness', () => {
 });
 
 describe('TV refresh', () => {
+  it('bounds polling, backs off, and batches reloads without losing late completions', async () => {
+    vi.useFakeTimers();
+    const startedAt = Date.now();
+    const entries = Array.from({ length: 5 }, (_, i) => ({
+      ...series,
+      id: `00000000-0000-4000-8000-00000000000${i}`,
+      title: `Series ${i}`
+    }));
+    const started: string[] = [];
+    const polls = new Map<string, number[]>();
+    const complete = new Set<string>();
+    const firstReload = Promise.withResolvers<Response>();
+    let reads = 0;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path.includes('/refresh')) {
+        const id = path.split('/')[4];
+        if (init?.method === 'POST') {
+          started.push(id);
+          return Response.json({ jobId: id, status: 'queued' });
+        }
+        let times = polls.get(id);
+        if (!times) polls.set(id, (times = []));
+        times.push(Date.now() - startedAt);
+        if (id !== entries[4].id && times.length < 3) return Response.json({ status: 'running' });
+        complete.add(id);
+        return Response.json({ status: 'completed' });
+      }
+      if (path === '/api/catalog' || path === '/api/tracking') {
+        const current = entries.map((entry) =>
+          complete.has(entry.id) ? { ...entry, title: 'Updated' } : entry
+        );
+        if (path === '/api/tracking')
+          return Response.json(current.map((entry, i) => trackEntry(entry, (i + 1) * 1024)));
+        if (++reads === 2) return firstReload.promise;
+        return Response.json(current);
+      }
+      if (path === '/api/explorers/layout') return Response.json({ revision: 1, explorers: [] });
+      return Response.json([]);
+    });
+    const library = new Library('user-a');
+    await library.refresh();
+    const joined = Promise.all(entries.map((entry) => library.refreshMedia(entry, true)));
+    expect(started).toEqual(entries.slice(0, 4).map((entry) => entry.id));
+
+    await vi.advanceTimersByTimeAsync(7999);
+    expect(started).toHaveLength(4);
+    expect([...polls.values()]).toEqual(Array.from({ length: 4 }, () => [1000, 3000]));
+    await vi.advanceTimersByTimeAsync(51);
+    expect(started).toEqual(entries.map((entry) => entry.id));
+    expect(polls.get(entries[0].id)).toEqual([1000, 3000, 8000]);
+    expect(reads).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(polls.get(entries[4].id)).toEqual([9000]);
+    expect(reads).toBe(2);
+    firstReload.resolve(Response.json(entries));
+    await joined;
+    expect(reads).toBe(3);
+    expect(library.catalog.map((entry) => entry.title)).toEqual(Array(5).fill('Updated'));
+  });
+
   it('joins in-flight work and reloads confirmed catalog when the job completes', async () => {
     vi.useFakeTimers();
     let updated = false;
@@ -274,7 +336,7 @@ describe('TV refresh', () => {
       `/api/catalog/tv/${series.id}/refresh`,
       expect.objectContaining({ method: 'POST' })
     );
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(1050);
     await joined;
     expect(library.catalog[0]?.title).toBe('Updated series');
     expect(library.items[0]?.tracking).toEqual(tracked.tracking);
