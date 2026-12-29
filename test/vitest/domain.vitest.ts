@@ -12,6 +12,11 @@ vi.mock('$app/env/private', () => ({
   }
 }));
 
+vi.mock('../../src/lib/server/candidate-blocks', () => ({
+  filterBlockedCandidates: async (_db: unknown, candidates: unknown[]) => candidates,
+  isReferenceBlocked: async () => false
+}));
+
 import { GET as searchMovies } from '../../src/routes/api/search/+server';
 import { GET as getMovieDetails } from '../../src/routes/api/search/[id]/+server';
 import {

@@ -55,7 +55,10 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         )
       );
     if (existing)
-      return jsonError('This result is already in the Catalog. Block it in Catalog management.', 409);
+      return jsonError(
+        'This result is already in the Catalog. Block it in Catalog management.',
+        409
+      );
     await tx
       .insert(candidateBlocks)
       .values({ ...parsed.data, normalizedTitle: normalizeCandidateTitle(parsed.data.title) })
