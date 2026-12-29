@@ -6,11 +6,11 @@
   import { Label } from './components/ui/label/index.js';
   import { Separator } from './components/ui/separator/index.js';
   import ExplorerCardSettings from './ExplorerCardSettings.svelte';
-  import ExplorerFields from './ExplorerFields.svelte';
+  import ExplorerDisplayFields from './ExplorerDisplayFields.svelte';
   import ExplorerPresetBar from './ExplorerPresetBar.svelte';
   import { slidingThumb } from './motion';
   import type { PresetDialogMode } from './ExplorerPresets.svelte';
-  import type { ExplorerContext, ExplorerDisplayConfig } from './explorer';
+  import { defaultTableFields, type ExplorerContext, type ExplorerDisplayConfig } from './explorer';
   import type { ExplorerFieldPreferences } from './explorer-field-preferences.svelte';
   import type { ExplorerPresets } from './explorer-presets.svelte';
   import type { ExplorerController } from './explorer-store.svelte';
@@ -22,7 +22,8 @@
     fieldPreferences,
     displayModified,
     onReset,
-    onOpenPresets
+    onOpenPresets,
+    onOpenFieldAvailability
   }: {
     controller: ExplorerController;
     context: ExplorerContext;
@@ -35,14 +36,44 @@
       trigger: HTMLButtonElement,
       fallback?: HTMLElement
     ) => void;
+    onOpenFieldAvailability?: () => void;
   } = $props();
 
   const id = $props.id();
   const isGrid = $derived(controller.working.display.layout === 'cards');
   const showStatusBar = $derived(controller.working.display.statusBar);
+  const defaultColumnIds = $derived(
+    defaultTableFields(context.fields, (field) =>
+      fieldPreferences ? fieldPreferences.isEnabled(field) : Boolean(field.present)
+    ).map((field) => field.id)
+  );
 
   function setLayout(cards: boolean) {
     controller.updateDisplay({ layout: cards ? 'cards' : 'table' }, { immediate: true });
+  }
+
+  function updateTableColumns(columns: string[] | undefined) {
+    const next = { ...controller.working.display.tableSettings };
+    if (columns === undefined) delete next.columns;
+    else next.columns = columns;
+    controller.updateDisplay({ tableSettings: next }, { immediate: true });
+  }
+
+  const resizedWidthCount = $derived(
+    Object.keys(controller.working.display.tableSettings.widths ?? {}).length
+  );
+
+  function resetTableWidths() {
+    const next = { ...controller.working.display.tableSettings };
+    delete next.widths;
+    controller.updateDisplay({ tableSettings: next }, { immediate: true });
+  }
+
+  function updateCardFields(fields: string[] | undefined) {
+    const next = { ...controller.working.display.cardSettings };
+    if (fields === undefined) delete next.fields;
+    else next.fields = fields;
+    controller.updateDisplay({ cardSettings: next }, { immediate: true });
   }
 </script>
 
@@ -111,6 +142,44 @@
       settings={controller.working.display.cardSettings}
       onchange={(cardSettings) => controller.updateDisplay({ cardSettings }, { immediate: true })}
     />
+    <Separator />
+    <div class="display-section">
+      <span class="section-label" aria-hidden="true">Fields</span>
+      <ExplorerDisplayFields
+        mode="cards"
+        fields={context.fields}
+        configuredIds={controller.working.display.cardSettings.fields}
+        {fieldPreferences}
+        onchange={updateCardFields}
+        onOpenGlobalFields={onOpenFieldAvailability}
+      />
+    </div>
+  {:else}
+    <Separator />
+    <div class="display-section">
+      <span class="section-label" aria-hidden="true">Columns</span>
+      <div class="min-w-0 space-y-2">
+        <ExplorerDisplayFields
+          mode="table"
+          fields={context.fields}
+          configuredIds={controller.working.display.tableSettings.columns}
+          defaultIds={defaultColumnIds}
+          {fieldPreferences}
+          onchange={updateTableColumns}
+          onOpenGlobalFields={onOpenFieldAvailability}
+        />
+        {#if resizedWidthCount > 0}
+          <Button
+            variant="ghost"
+            size="sm"
+            class="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+            onclick={resetTableWidths}
+          >
+            Reset column widths ({resizedWidthCount})
+          </Button>
+        {/if}
+      </div>
+    </div>
   {/if}
   <Separator />
   <div class="display-section">
@@ -127,13 +196,6 @@
       </Label>
     </div>
   </div>
-  {#if fieldPreferences}
-    <Separator />
-    <div class="display-section">
-      <span class="section-label" aria-hidden="true">Fields</span>
-      <ExplorerFields fields={context.fields} preferences={fieldPreferences} />
-    </div>
-  {/if}
 </Card.Root>
 
 <style>

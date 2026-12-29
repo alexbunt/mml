@@ -145,8 +145,11 @@ test('edits, filters and sorts custom columns in an Explorer', async ({ page }) 
     .getByRole('group', { name: 'Layout' })
     .getByRole('button', { name: 'Table' })
     .click();
-  await library.getByRole('button', { name: 'Configure fields' }).click();
-  await library.getByRole('checkbox', { name: 'Personal score', exact: true }).check();
+  await page.getByRole('button', { name: 'Account menu', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Explorer fields', exact: true }).click();
+  const fieldsDialog = page.getByRole('dialog', { name: 'Explorer fields' });
+  await fieldsDialog.getByRole('checkbox', { name: 'Personal score', exact: true }).check();
+  await fieldsDialog.getByRole('button', { name: 'Close', exact: true }).click();
   for (const [title, value] of [
     [alpha, '0'],
     [beta, '5']

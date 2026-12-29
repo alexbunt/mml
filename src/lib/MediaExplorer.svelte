@@ -1,5 +1,8 @@
 <script lang="ts">
   import {
+    ArrowDown,
+    ArrowUp,
+    Filter,
     Heart,
     Star,
     SlidersHorizontal,
@@ -21,6 +24,7 @@
   import type { LibraryEntry, Tracking } from './tracking';
   import { groupLibrary } from './tracking';
   import ExplorerCardItem, { type ExplorerResultRow } from './ExplorerCardItem.svelte';
+  import ExplorerColumnFilterPopover from './ExplorerColumnFilterPopover.svelte';
   import ExplorerCustomFieldCell, { type CustomDraft } from './ExplorerCustomFieldCell.svelte';
   import ExplorerDisplayPanel from './ExplorerDisplayPanel.svelte';
   import ExplorerFilterPanel from './ExplorerFilterPanel.svelte';
@@ -29,7 +33,13 @@
   import InlineEditor from './InlineEditor.svelte';
   import FavouriteIcon from './FavouriteIcon.svelte';
   import RatingStar from './RatingStar.svelte';
-  import { playResultTransition, prefersReducedMotion, snapshotResultPositions } from './motion';
+  import {
+    playResultTransition,
+    playTableColumnTransition,
+    prefersReducedMotion,
+    snapshotResultPositions,
+    snapshotTableColumns
+  } from './motion';
   import TagChip from './TagChip.svelte';
   import {
     flipSortDirection,
@@ -37,6 +47,14 @@
     removeSortRule,
     reorderSorts
   } from './explorer-status';
+  import {
+    clampColumnWidth,
+    clearColumnFilter,
+    cycleHeaderSort,
+    hasColumnFilter,
+    reorderTableColumn,
+    upsertColumnFilter
+  } from './explorer-table-header';
   import { isCustomFieldValueRecord, type Library } from './library.svelte';
   import {
     customFieldApplies,
@@ -50,6 +68,8 @@
   import type { ExplorerPresets } from './explorer-presets.svelte';
   import {
     queryExplorer,
+    resolveCardFields,
+    resolveTableFields,
     sortExplorerRows,
     validateExplorerFilter,
     type ExplorerContext,
@@ -73,6 +93,7 @@
     displayPresets,
     fieldPreferences,
     openPresets,
+    openFieldAvailability,
     pending = false,
     seriesWithNonTvParts,
     displayStatus,
@@ -96,6 +117,7 @@
       trigger: HTMLButtonElement,
       fallback?: HTMLElement
     ) => void;
+    openFieldAvailability?: () => void;
     pending?: boolean;
     seriesWithNonTvParts: Set<string>;
     displayStatus: (item: LibraryEntry) => string;
@@ -344,7 +366,11 @@
     );
   }
 
+  let cleanupHeaderGesture: (() => void) | null = null;
+
   onDestroy(() => {
+    cleanupHeaderGesture?.();
+    cleanupHeaderGesture = null;
     for (const entry of Object.values(reverts)) clearTimeout(entry.timer);
     for (const timer of pulseTimers.values()) clearTimeout(timer);
     pulseTimers.clear();
@@ -581,13 +607,17 @@
   );
 
   const isEnabled = (field: ExplorerField) => fieldPreferences?.isEnabled(field) ?? true;
-  const tableFields = $derived.by(() => {
-    const visible = context.fields.filter((field) =>
-      fieldPreferences ? isEnabled(field) : field.present
-    );
-    const rank = (field: ExplorerField) => (field.id === 'title' ? 0 : field.quick ? 1 : 2);
-    return visible.sort((a, b) => rank(a) - rank(b));
-  });
+  const tableFields = $derived(
+    resolveTableFields(
+      context.fields,
+      controller.working.display.tableSettings.columns,
+      isEnabled,
+      (field) => (fieldPreferences ? isEnabled(field) : Boolean(field.present))
+    )
+  );
+  const cardFields = $derived(
+    resolveCardFields(context.fields, controller.working.display.cardSettings.fields, isEnabled)
+  );
   const tableFieldIndexById = $derived(
     new Map(tableFields.map((field, index) => [field.id, index]))
   );
@@ -598,16 +628,246 @@
         field,
         colIndex,
         kind,
-        isReadOnly: field.id !== 'title' && !kind && field.category !== 'custom'
+        isReadOnly: field.id !== 'title' && !kind && field.category !== 'custom',
+        sortInfo: sortInfoByField.get(field.id),
+        filtered: activeFilterFields.has(field.id),
+        baseMin: columnTrack(field).min,
+        currentWidth: activeColumnWidths?.[field.id]
       };
     })
   );
-  const tableColumns = $derived(tableFields.map(columnTrack));
+  let resizingColumn = $state.raw<{ fieldId: string; width: number } | null>(null);
+  let draggingColumn = $state<string | null>(null);
+  let dragOffsetX = $state(0);
+  let columnDropTarget = $state.raw<{ fieldId: string; position: 'before' | 'after' } | null>(null);
+  let columnFilterPopover = $state.raw<{ field: ExplorerField; anchor: HTMLElement } | null>(null);
+  let suppressHeaderClick = false;
+  let previousTableFieldIds: string[] | null = null;
+  let columnAnimVersion = 0;
+
+  const activeColumnWidths = $derived.by(() => {
+    const saved = controller.working.display.tableSettings.widths;
+    if (!resizingColumn) return saved;
+    return { ...saved, [resizingColumn.fieldId]: resizingColumn.width };
+  });
+  const tableColumns = $derived(
+    tableFields.map((field) => {
+      const base = columnTrack(field);
+      const custom = activeColumnWidths?.[field.id];
+      if (custom === undefined) return base;
+      const clamped = clampColumnWidth(custom, base.min);
+      return { min: clamped, track: `${clamped}px` };
+    })
+  );
   const tableGridTemplate = $derived(tableColumns.map((col) => col.track).join(' '));
   const tableMinWidth = $derived(tableColumns.reduce((sum, col) => sum + col.min, 0));
   const activeFilter = $derived(controller.working.query.filter);
   const activeSorts = $derived(controller.working.query.sorts);
   const activeGroups = $derived(controller.working.query.groups ?? []);
+  const sortInfoByField = $derived(
+    new Map(
+      activeSorts.map((rule, index) => [
+        rule.fieldId,
+        { direction: rule.direction, rank: index + 1 }
+      ])
+    )
+  );
+  const activeFilterFields = $derived(
+    new Set(
+      tableFields
+        .filter((field) => hasColumnFilter(activeFilter, field.id))
+        .map((field) => field.id)
+    )
+  );
+
+  function updateTableSettings(patch: {
+    columns?: string[] | undefined;
+    widths?: Record<string, number> | undefined;
+  }) {
+    const current = controller.working.display.tableSettings;
+    const columns = 'columns' in patch ? patch.columns : current.columns;
+    const widths = 'widths' in patch ? patch.widths : current.widths;
+    const next: { columns?: string[]; widths?: Record<string, number> } = {};
+    if (columns !== undefined) next.columns = columns;
+    if (widths && Object.keys(widths).length > 0) next.widths = widths;
+    controller.updateDisplay({ tableSettings: next }, { immediate: true });
+  }
+
+  function handleColumnSort(field: ExplorerField, multi: boolean) {
+    if (!field.sortable) return;
+    updateSorts(cycleHeaderSort(activeSorts, field, multi));
+  }
+
+  function toggleColumnFilter(field: ExplorerField, anchor: HTMLElement) {
+    if (columnFilterPopover?.field.id === field.id) {
+      columnFilterPopover = null;
+      return;
+    }
+    columnFilterPopover = { field, anchor };
+  }
+
+  function resetColumnWidth(fieldId: string) {
+    const saved = controller.working.display.tableSettings.widths;
+    if (!saved || !(fieldId in saved)) return;
+    const next = { ...saved };
+    delete next[fieldId];
+    updateTableSettings({ widths: next });
+  }
+
+  function startColumnResize(event: PointerEvent, field: ExplorerField) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    cleanupHeaderGesture?.();
+    const th = (event.currentTarget as HTMLElement | null)?.closest('th');
+    const base = columnTrack(field);
+    const measured = th?.getBoundingClientRect().width ?? 0;
+    const startWidth = measured > 0 ? measured : (activeColumnWidths?.[field.id] ?? base.min);
+    const startX = event.clientX;
+    let latestWidth = clampColumnWidth(startWidth, base.min);
+    let moved = false;
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX;
+      if (Math.abs(dx) > 0) moved = true;
+      latestWidth = clampColumnWidth(startWidth + dx, base.min);
+      resizingColumn = { fieldId: field.id, width: latestWidth };
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      cleanupHeaderGesture = null;
+    };
+    const onUp = () => {
+      cleanup();
+      resizingColumn = null;
+      if (moved) {
+        updateTableSettings({
+          widths: {
+            ...(controller.working.display.tableSettings.widths ?? {}),
+            [field.id]: latestWidth
+          }
+        });
+      }
+    };
+    const onCancel = () => {
+      cleanup();
+      resizingColumn = null;
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    cleanupHeaderGesture = cleanup;
+  }
+
+  function startColumnDrag(event: PointerEvent, field: ExplorerField) {
+    if (field.id === 'title' || event.button !== 0) return;
+    const targetEl = event.target instanceof Element ? event.target : null;
+    if (targetEl?.closest('.th-resize, .th-filter')) return;
+    const th = event.currentTarget as HTMLElement;
+    const thead = th.closest('thead');
+    if (!thead) return;
+    cleanupHeaderGesture?.();
+    const startX = event.clientX;
+    const startScrollLeft = viewport?.scrollLeft ?? 0;
+    const initialHeaders = Array.from(thead.querySelectorAll<HTMLElement>('th[data-col-id]'))
+      .filter((node) => node.dataset.colId && node.dataset.colId !== 'title')
+      .map((node) => {
+        const rect = node.getBoundingClientRect();
+        return {
+          id: node.dataset.colId!,
+          left: rect.left,
+          right: rect.right,
+          width: rect.width
+        };
+      });
+    let active = false;
+
+    const hitTarget = (
+      clientX: number
+    ): { fieldId: string; position: 'before' | 'after' } | null => {
+      if (!initialHeaders.length) return null;
+      const x = clientX + ((viewport?.scrollLeft ?? 0) - startScrollLeft);
+      for (const col of initialHeaders) {
+        if (x >= col.left && x <= col.right) {
+          if (col.id === field.id) return null;
+          return { fieldId: col.id, position: x < col.left + col.width / 2 ? 'before' : 'after' };
+        }
+      }
+      const first = initialHeaders[0];
+      const last = initialHeaders[initialHeaders.length - 1];
+      if (x < first.left) {
+        return first.id === field.id ? null : { fieldId: first.id, position: 'before' };
+      }
+      if (x > last.right) {
+        return last.id === field.id ? null : { fieldId: last.id, position: 'after' };
+      }
+      return null;
+    };
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX;
+      if (!active && Math.abs(dx) < 5) return;
+      if (!active) {
+        active = true;
+        draggingColumn = field.id;
+        suppressHeaderClick = true;
+      }
+      dragOffsetX = dx;
+      columnDropTarget = hitTarget(moveEvent.clientX);
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      cleanupHeaderGesture = null;
+    };
+    const finish = (commit: boolean) => {
+      cleanup();
+      const fromId = draggingColumn;
+      const drop = columnDropTarget;
+      const releasedOffset = dragOffsetX;
+      const next =
+        commit && fromId && drop
+          ? reorderTableColumn(
+              controller.working.display.tableSettings.columns ??
+                tableFields.map((item) => item.id),
+              fromId,
+              drop.fieldId,
+              drop.position,
+              fieldById.has('title')
+            )
+          : null;
+      draggingColumn = null;
+      dragOffsetX = 0;
+      columnDropTarget = null;
+      if (active) {
+        setTimeout(() => {
+          suppressHeaderClick = false;
+        }, 0);
+      }
+      if (next) {
+        updateTableSettings({ columns: next });
+      } else if (active && fromId && Math.abs(releasedOffset) > 1 && !prefersReducedMotion()) {
+        const selector = `th[data-col-id="${CSS.escape(fromId)}"], td[data-field-id="${CSS.escape(fromId)}"]`;
+        for (const el of viewport?.querySelectorAll<HTMLElement>(selector) ?? []) {
+          if (typeof el.animate === 'function') {
+            el.animate([{ translate: `${releasedOffset}px 0px` }, { translate: '0px 0px' }], {
+              duration: 150,
+              easing: 'cubic-bezier(0.22, 1, 0.36, 1)'
+            });
+          }
+        }
+      }
+    };
+    const onUp = () => finish(true);
+    const onCancel = () => finish(false);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    cleanupHeaderGesture = cleanup;
+  }
   const collapsedGroups = new SvelteMap<string, boolean>();
   function updateGroups(groups: ExplorerGroupRule[]) {
     collapsedGroups.clear();
@@ -629,6 +889,23 @@
   const filtersModified = $derived(controller.changedFromFilterPreset);
   const displayModified = $derived(controller.changedFromDisplayPreset);
   const isGrid = $derived(controller.working.display.layout === 'cards');
+  $effect.pre(() => {
+    const nextIds = isGrid ? null : tableFields.map((field) => field.id);
+    const prevIds = previousTableFieldIds;
+    previousTableFieldIds = nextIds;
+    if (!nextIds || !prevIds) return;
+    if (nextIds.length === prevIds.length && nextIds.every((id, i) => id === prevIds[i])) return;
+    untrack(() => {
+      const snapshot = snapshotTableColumns(viewport, prevIds, nextIds);
+      if (!snapshot) return;
+      const version = ++columnAnimVersion;
+      void tick().then(() => {
+        if (version === columnAnimVersion && !isGrid) {
+          playTableColumnTransition(viewport, snapshot);
+        }
+      });
+    });
+  });
   const showStatusBar = $derived(controller.working.display.statusBar);
   const moveLeadingThe = $derived(controller.working.query.moveLeadingThe);
   const cardSettings = $derived(controller.working.display.cardSettings);
@@ -977,6 +1254,7 @@
     void cardSettings.width;
     void cardSettings.spacing;
     void cardSettings.artwork;
+    void cardSettings.fields;
     void viewportWidth;
     const shelf = isShelf;
     const version = ++measurementVersion;
@@ -1172,6 +1450,10 @@
   ): string {
     if (field.id === 'status') return item ? itemStatus(item) : 'Untracked';
     return fieldValue(field, row, item);
+  }
+  function formatCardField(field: ExplorerField, item: LibraryEntry, grouped: boolean): string {
+    if (field.id === 'status') return grouped ? displayStatus(item) : itemStatus(item);
+    return fieldValue(field, { root: item.entry, items: [item] }, item);
   }
   function describeTableTitle(row: ResultRow) {
     const { root, items, expanded } = row;
@@ -1702,10 +1984,12 @@
       class={{
         editing: editingCell?.rowId === rowId && editingCell.fieldId === field.id,
         'cell-readonly': isReadOnly,
+        'cell-col-dragging': draggingColumn === field.id,
         'cell-pulse-saved': cellPulseFor(kind, (item ?? draftFor(row.root)).entry.id) === 'saved',
         'cell-pulse-reverted':
           cellPulseFor(kind, (item ?? draftFor(row.root)).entry.id) === 'reverted'
       }}
+      style:translate={draggingColumn === field.id ? `${dragOffsetX}px 0px` : undefined}
       tabindex="-1"
       data-inline-cell
       data-row-id={rowId}
@@ -1745,6 +2029,102 @@
   </tr>
 {/snippet}
 
+{#snippet tableHeaderCell(col: (typeof tableColumnsMeta)[number])}
+  <th
+    role="columnheader"
+    scope="col"
+    aria-colindex={col.colIndex + 1}
+    aria-label={col.field.label}
+    aria-sort={col.sortInfo && col.sortInfo.rank === 1
+      ? col.sortInfo.direction === 'asc'
+        ? 'ascending'
+        : 'descending'
+      : undefined}
+    data-col-id={col.field.id}
+    class={{
+      'th-dragging': draggingColumn === col.field.id,
+      'th-drop-before':
+        columnDropTarget?.fieldId === col.field.id && columnDropTarget.position === 'before',
+      'th-drop-after':
+        columnDropTarget?.fieldId === col.field.id && columnDropTarget.position === 'after',
+      'th-reorderable': col.field.id !== 'title'
+    }}
+    style:translate={draggingColumn === col.field.id ? `${dragOffsetX}px 0px` : undefined}
+    onpointerdown={(event) => startColumnDrag(event, col.field)}
+  >
+    {#if col.field.sortable}
+      <button
+        type="button"
+        class={['th-sort', col.sortInfo && 'active']}
+        aria-label={col.sortInfo
+          ? `Sort by ${col.field.label}, currently ${col.sortInfo.direction === 'asc' ? 'ascending' : 'descending'}`
+          : `Sort by ${col.field.label}`}
+        title={col.sortInfo
+          ? `Sorted ${col.sortInfo.direction === 'asc' ? 'ascending' : 'descending'} · Click to change, Shift+click to multi-sort`
+          : 'Click to sort · Shift+click to multi-sort'}
+        onclick={(event) => {
+          if (suppressHeaderClick) {
+            suppressHeaderClick = false;
+            return;
+          }
+          handleColumnSort(col.field, event.shiftKey);
+        }}
+      >
+        <span class="truncate">{col.field.label}</span>
+        {#if col.sortInfo}
+          {#if col.sortInfo.direction === 'asc'}
+            <ArrowUp class="size-3.5 shrink-0" aria-hidden="true" />
+          {:else}
+            <ArrowDown class="size-3.5 shrink-0" aria-hidden="true" />
+          {/if}
+          {#if activeSorts.length > 1}
+            <span class="th-sort-rank" aria-hidden="true">{col.sortInfo.rank}</span>
+          {/if}
+        {/if}
+      </button>
+    {:else}
+      <span class="th-label truncate">{col.field.label}</span>
+    {/if}
+    {#if col.field.operators.length > 0}
+      <button
+        type="button"
+        class={[
+          'th-filter',
+          (col.filtered || columnFilterPopover?.field.id === col.field.id) && 'active'
+        ]}
+        aria-label="Filter {col.field.label} column"
+        aria-haspopup="dialog"
+        aria-expanded={columnFilterPopover?.field.id === col.field.id}
+        title={col.filtered
+          ? `Filter active on ${col.field.label}`
+          : `Filter ${col.field.label} column`}
+        onpointerdown={(event) => event.stopPropagation()}
+        onclick={(event) => {
+          event.stopPropagation();
+          toggleColumnFilter(col.field, event.currentTarget);
+        }}
+      >
+        <Filter class="size-3.5" aria-hidden="true" />
+      </button>
+    {/if}
+    <div
+      class={['th-resize', resizingColumn?.fieldId === col.field.id && 'active']}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize {col.field.label} column"
+      aria-valuemin={col.baseMin}
+      aria-valuemax={800}
+      aria-valuenow={col.currentWidth ?? col.baseMin}
+      title="Drag to resize · Double-click to reset"
+      onpointerdown={(event) => startColumnResize(event, col.field)}
+      ondblclick={(event) => {
+        event.stopPropagation();
+        resetColumnWidth(col.field.id);
+      }}
+    ></div>
+  </th>
+{/snippet}
+
 {#snippet groupedTable(matchingRows: ResultRow[], header: boolean)}
   <!-- svelte-ignore a11y_no_redundant_roles -->
   <table
@@ -1758,13 +2138,9 @@
       <thead role="rowgroup">
         <!-- svelte-ignore a11y_no_redundant_roles -->
         <tr role="row">
-          {#each tableColumnsMeta as { field, colIndex } (field.id)}<th
-              role="columnheader"
-              scope="col"
-              aria-colindex={colIndex + 1}
-            >
-              {field.label}
-            </th>{/each}
+          {#each tableColumnsMeta as col (col.field.id)}
+            {@render tableHeaderCell(col)}
+          {/each}
         </tr>
       </thead>
     {/if}
@@ -1784,6 +2160,8 @@
     artwork={cardSettings.artwork}
     fit={cardSettings.fit}
     radius={cardSettings.radius}
+    {cardFields}
+    {formatCardField}
     {pending}
     openGroup={!!openGroups.get(row.root.id)}
     {trackedIds}
@@ -2036,6 +2414,7 @@
     {displayModified}
     onReset={resetDisplay}
     onOpenPresets={(mode, trigger, fallback) => openPresets('display', mode, trigger, fallback)}
+    onOpenFieldAvailability={openFieldAvailability}
   />
 {/if}
 {#if activePanel === 'filters'}
@@ -2196,8 +2575,8 @@
         <thead role="rowgroup">
           <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
           <tr role="row" aria-rowindex="1">
-            {#each tableColumnsMeta as { field, colIndex } (field.id)}
-              <th role="columnheader" scope="col" aria-colindex={colIndex + 1}>{field.label}</th>
+            {#each tableColumnsMeta as col (col.field.id)}
+              {@render tableHeaderCell(col)}
             {/each}
           </tr>
         </thead>
@@ -2231,6 +2610,30 @@
     {@render statusBar('table')}
   {/if}
 </div>
+
+{#if !isGrid && columnFilterPopover}
+  {#key columnFilterPopover.field.id}
+    <ExplorerColumnFilterPopover
+      field={columnFilterPopover.field}
+      filter={activeFilter}
+      anchor={columnFilterPopover.anchor}
+      onApply={(predicate) => {
+        const next = upsertColumnFilter(activeFilter, predicate);
+        const err = validateExplorerFilter(next);
+        if (err) return err;
+        updateFilter(next);
+        return null;
+      }}
+      onClear={() => {
+        if (columnFilterPopover) {
+          updateFilter(clearColumnFilter(activeFilter, columnFilterPopover.field.id));
+        }
+      }}
+      onOpenFilters={() => (activePanel = 'filters')}
+      onClose={() => (columnFilterPopover = null)}
+    />
+  {/key}
+{/if}
 
 <style>
   .group-section {
@@ -2492,11 +2895,13 @@
     grid-template-columns: var(--table-columns);
   }
   th {
+    position: relative;
     display: flex;
     align-items: center;
+    gap: 2px;
     min-width: 0;
     text-align: left;
-    padding: 10px 12px;
+    padding: 6px 10px 6px 12px;
     border-bottom: 1px solid var(--border);
     background: var(--background);
     color: var(--muted-foreground);
@@ -2504,6 +2909,115 @@
     font-weight: 700;
     letter-spacing: 0.03em;
     text-transform: uppercase;
+    user-select: none;
+  }
+  th.th-reorderable {
+    cursor: grab;
+  }
+  th.th-dragging {
+    z-index: 6;
+    opacity: 0.9;
+    cursor: grabbing;
+    background: var(--secondary);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+  }
+  th.th-drop-before {
+    box-shadow: inset 2px 0 0 var(--primary);
+  }
+  th.th-drop-after {
+    box-shadow: inset -2px 0 0 var(--primary);
+  }
+  td.cell-col-dragging {
+    position: relative;
+    z-index: 3;
+    opacity: 0.78;
+    background: var(--ui-muted);
+  }
+  .th-sort,
+  .th-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    flex: 1 1 auto;
+    padding: 3px 4px 3px 0;
+    border-radius: 5px;
+    text-align: left;
+    font: inherit;
+    letter-spacing: inherit;
+    text-transform: inherit;
+    color: inherit;
+  }
+  .th-sort {
+    cursor: pointer;
+    transition: color 120ms;
+  }
+  .th-sort:hover,
+  .th-sort.active {
+    color: var(--foreground);
+  }
+  .th-sort.active :global(svg) {
+    color: var(--primary);
+  }
+  .th-sort-rank {
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1;
+    color: var(--primary);
+    font-variant-numeric: tabular-nums;
+  }
+  .th-filter {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    flex-shrink: 0;
+    border-radius: 5px;
+    color: var(--muted-foreground);
+    opacity: 0;
+    transition:
+      opacity 120ms,
+      background-color 120ms,
+      color 120ms;
+  }
+  th:hover .th-filter,
+  th:focus-within .th-filter,
+  .th-filter.active {
+    opacity: 1;
+  }
+  .th-filter:hover {
+    background: var(--secondary);
+    color: var(--foreground);
+  }
+  .th-filter.active {
+    color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 12%, transparent);
+  }
+  .th-resize {
+    position: absolute;
+    top: 0;
+    right: -4px;
+    bottom: 0;
+    width: 8px;
+    z-index: 4;
+    cursor: col-resize;
+    touch-action: none;
+  }
+  .th-resize::after {
+    content: '';
+    position: absolute;
+    top: 6px;
+    bottom: 6px;
+    left: 3px;
+    width: 2px;
+    border-radius: 999px;
+    background: transparent;
+    transition: background-color 120ms;
+  }
+  .th-resize:hover::after,
+  .th-resize.active::after {
+    background: var(--primary);
   }
   td {
     display: flex;

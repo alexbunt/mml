@@ -24,6 +24,7 @@ import {
   defaultExplorerQueryConfig,
   type ExplorerInstance
 } from '../../src/lib/explorer';
+import { playTableColumnTransition, snapshotTableColumns } from '../../src/lib/motion';
 import Page from '../../src/routes/+page.svelte';
 
 function makeSession(userId: string, overrides: Partial<Session> = {}): Session {
@@ -55,10 +56,9 @@ async function setLayout(layout: 'Cards' | 'Table') {
 }
 
 async function openFields() {
-  const display = screen.getByRole('button', { name: 'Display' });
-  if (display.getAttribute('aria-expanded') !== 'true') await fireEvent.click(display);
-  const toggle = screen.getByRole('button', { name: 'Configure fields' });
-  if (toggle.getAttribute('aria-expanded') !== 'true') await fireEvent.click(toggle);
+  await fireEvent.click(screen.getByRole('button', { name: 'Account menu' }));
+  await fireEvent.click(screen.getByRole('menuitem', { name: 'Explorer fields' }));
+  return within(await screen.findByRole('dialog', { name: 'Explorer fields' }));
 }
 
 describe('Dashboard.svelte', () => {
@@ -502,10 +502,10 @@ describe('Dashboard.svelte', () => {
     expect(within(table).getByRole('columnheader', { name: 'Tag' })).toBeTruthy();
     expect(within(table).getByRole('columnheader', { name: 'Priority' })).toBeTruthy();
 
-    await openFields();
-    await fireEvent.click(screen.getByRole('checkbox', { name: 'Tag' }));
-    await fireEvent.click(screen.getByRole('checkbox', { name: 'Priority' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    const fieldsDialog = await openFields();
+    await fireEvent.click(fieldsDialog.getByRole('checkbox', { name: 'Tag' }));
+    await fireEvent.click(fieldsDialog.getByRole('checkbox', { name: 'Priority' }));
+    await fireEvent.click(fieldsDialog.getByRole('button', { name: 'Close' }));
     expect(within(table).queryByRole('columnheader', { name: 'Tag' })).toBeNull();
     expect(within(table).queryByRole('columnheader', { name: 'Priority' })).toBeNull();
     expect(screen.queryByLabelText('Filter by tag')).toBeNull();
@@ -558,8 +558,9 @@ describe('Dashboard.svelte', () => {
     const results = await screen.findByRole('region', { name: 'Results' });
     await within(results).findByRole('heading', { name: series.title });
     await setLayout('Table');
-    await openFields();
-    await fireEvent.click(screen.getByRole('checkbox', { name: 'Progress minutes' }));
+    const fieldsDialog = await openFields();
+    await fireEvent.click(fieldsDialog.getByRole('checkbox', { name: 'Progress minutes' }));
+    await fireEvent.click(fieldsDialog.getByRole('button', { name: 'Close' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
     await fireEvent.change(screen.getByLabelText('Filter by tag'), {
       target: { value: 'selected' }
@@ -2222,9 +2223,8 @@ describe('Dashboard.svelte', () => {
     expect(displayPanel.queryByRole('button', { name: 'Save as…' })).toBeNull();
     expect(displayPanel.queryByRole('button', { name: 'Reset' })).toBeNull();
     expect(displayPanel.getByRole('button', { name: 'Manage…' })).toBeTruthy();
-    expect(
-      displayPanel.getByRole('button', { name: 'Configure fields' }).getAttribute('aria-expanded')
-    ).toBe('false');
+    expect(displayPanel.queryByRole('button', { name: 'Configure fields' })).toBeNull();
+    expect(displayPanel.getByRole('button', { name: 'Add field' })).toBeTruthy();
 
     // Segmented Cards | Table layout buttons toggle layout and reveal preset actions.
     const layoutGroup = within(displayPanel.getByRole('group', { name: 'Layout' }));
@@ -2669,6 +2669,326 @@ describe('Dashboard.svelte', () => {
     await vi.waitFor(() =>
       expect(savedQueries.some((query) => query.moveLeadingThe === false)).toBe(true)
     );
+  });
+
+  it('manages display-level table columns and card fields separately from global field availability', async () => {
+    const alpha = makeLibraryEntry(
+      {
+        title: 'Arrival',
+        year: 2016,
+        metadata: { runtime: 116 }
+      },
+      {
+        status: 'completed',
+        rating: 9,
+        tags: ['sci-fi']
+      }
+    );
+    renderDashboard([alpha]);
+
+    await screen.findByText('1 movie');
+    await setLayout('Table');
+    const displayPanel = within(screen.getByRole('region', { name: 'Display settings' }));
+    expect(displayPanel.queryByRole('button', { name: 'Configure fields' })).toBeNull();
+
+    const columnHeaders = () =>
+      within(screen.getByRole('table'))
+        .getAllByRole('columnheader')
+        .map((header) => header.getAttribute('aria-label') ?? header.textContent?.trim() ?? '');
+
+    expect(columnHeaders()[0]).toBe('Title');
+    expect(columnHeaders()).toContain('Status');
+    expect(columnHeaders()).toContain('Rating');
+    expect(columnHeaders()).not.toContain('Metadata runtime');
+
+    // Removing a column in the Display panel hides it for this Display without disabling it globally.
+    const visibleColumns = within(displayPanel.getByRole('list', { name: 'Visible columns' }));
+    await fireEvent.click(visibleColumns.getByRole('button', { name: 'Remove Tag' }));
+    expect(columnHeaders()).not.toContain('Tag');
+
+    // Reordering moves Status down in the rendered table while keeping Title pinned first.
+    const statusIndexBefore = columnHeaders().indexOf('Status');
+    await fireEvent.click(visibleColumns.getByRole('button', { name: 'Move Status down' }));
+    expect(columnHeaders().indexOf('Status')).toBe(statusIndexBefore + 1);
+
+    // Table headers do not expose three-dot column menus; column changes live in Display.
+    const ratingHeader = within(screen.getByRole('table')).getByRole('columnheader', {
+      name: 'Rating'
+    });
+    expect(ratingHeader.querySelector('details')).toBeNull();
+    await fireEvent.click(visibleColumns.getByRole('button', { name: 'Remove Rating' }));
+    expect(columnHeaders()).not.toContain('Rating');
+
+    // Searching a globally disabled field inside Add column offers inline Enable & add.
+    await fireEvent.click(displayPanel.getByRole('button', { name: 'Add column' }));
+    const addPopover = within(displayPanel.getByRole('group', { name: 'Add column' }));
+    await fireEvent.input(addPopover.getByLabelText('Search columns'), {
+      target: { value: 'Metadata runtime' }
+    });
+    await fireEvent.click(
+      addPopover.getByRole('button', { name: 'Enable and add Metadata runtime' })
+    );
+    expect(columnHeaders()).toContain('Metadata runtime');
+    expect(within(screen.getByRole('table')).getByRole('cell', { name: '116' })).toBeTruthy();
+
+    // Disabling a field globally hides it at render time without deleting it from the Display config.
+    await fireEvent.click(addPopover.getByRole('button', { name: 'Manage available fields…' }));
+    const globalDialog = within(await screen.findByRole('dialog', { name: 'Explorer fields' }));
+    await fireEvent.click(globalDialog.getByRole('checkbox', { name: 'Metadata runtime' }));
+    await fireEvent.click(globalDialog.getByRole('button', { name: 'Close' }));
+
+    expect(columnHeaders()).not.toContain('Metadata runtime');
+    const updatedList = within(displayPanel.getByRole('list', { name: 'Visible columns' }));
+    expect(updatedList.getByText('Disabled globally')).toBeTruthy();
+
+    // Inline Enable restores the column immediately in its original position.
+    await fireEvent.click(
+      updatedList.getByRole('button', { name: 'Enable Metadata runtime globally' })
+    );
+    expect(columnHeaders()).toContain('Metadata runtime');
+
+    // Switching to Cards uses independent card field settings without losing Table columns.
+    await setLayout('Cards');
+    const cardsDisplay = within(screen.getByRole('region', { name: 'Display settings' }));
+    await fireEvent.click(cardsDisplay.getByRole('button', { name: 'Add field' }));
+    const cardPopover = within(cardsDisplay.getByRole('group', { name: 'Add field' }));
+    await fireEvent.click(cardPopover.getByRole('button', { name: 'Tag' }));
+    const results = within(screen.getByRole('region', { name: 'Results' }));
+    expect(results.getByText('sci-fi')).toBeTruthy();
+
+    // Switching back to Table preserves the curated Table column list.
+    await setLayout('Table');
+    expect(columnHeaders()).toContain('Metadata runtime');
+    expect(columnHeaders()).not.toContain('Tag');
+
+    // Resetting columns returns to automatic defaults.
+    await fireEvent.click(
+      within(screen.getByRole('region', { name: 'Display settings' })).getByRole('button', {
+        name: 'Use default'
+      })
+    );
+    expect(columnHeaders()).toContain('Tag');
+    expect(columnHeaders()).toContain('Rating');
+  });
+
+  it('supports resizing, drag-reordering, sorting, and filtering directly from table headers', async () => {
+    const items = [
+      makeLibraryEntry({ title: 'Zulu', year: 2010 }, { status: 'completed', rating: 6 }),
+      makeLibraryEntry({ title: 'Alpha', year: 2020 }, { status: 'backlog', rating: 10 }),
+      makeLibraryEntry({ title: 'Middle', year: 2015 }, { status: 'completed', rating: 10 })
+    ];
+    renderDashboard(items);
+
+    await screen.findByText('3 movies');
+    await setLayout('Table');
+
+    const table = screen.getByRole('table');
+    const rowTitles = () =>
+      within(table)
+        .getAllByRole('button', { name: /^Open / })
+        .map((button) => button.getAttribute('aria-label'));
+    const headers = () =>
+      within(table)
+        .getAllByRole('columnheader')
+        .map((header) => header.getAttribute('aria-label') ?? header.textContent?.trim() ?? '');
+
+    // 1. Click header cycles sort (default -> flipped -> cleared); Shift+click adds secondary sort.
+    await fireEvent.click(within(table).getByRole('button', { name: 'Sort by Title' }));
+    expect(rowTitles()).toEqual(['Open Alpha', 'Open Middle', 'Open Zulu']);
+    expect(
+      within(table).getByRole('columnheader', { name: 'Title' }).getAttribute('aria-sort')
+    ).toBe('ascending');
+
+    await fireEvent.click(
+      within(table).getByRole('button', { name: 'Sort by Title, currently ascending' })
+    );
+    expect(rowTitles()).toEqual(['Open Zulu', 'Open Middle', 'Open Alpha']);
+    expect(
+      within(table).getByRole('columnheader', { name: 'Title' }).getAttribute('aria-sort')
+    ).toBe('descending');
+
+    await fireEvent.click(within(table).getByRole('button', { name: 'Sort by Rating' }));
+    await fireEvent.click(within(table).getByRole('button', { name: 'Sort by Title' }), {
+      shiftKey: true
+    });
+    expect(rowTitles()).toEqual(['Open Alpha', 'Open Middle', 'Open Zulu']);
+
+    // 2. Column filter popover filters and clears directly from the column header.
+    const statusFilterBtn = within(table).getByRole('button', { name: 'Filter Status column' });
+    await fireEvent.click(statusFilterBtn);
+    const filterDialog = within(screen.getByRole('dialog', { name: 'Filter Status column' }));
+    await fireEvent.change(filterDialog.getByLabelText('Value'), {
+      target: { value: 'completed' }
+    });
+    await fireEvent.click(filterDialog.getByRole('button', { name: 'Apply' }));
+    expect(rowTitles()).toEqual(['Open Middle', 'Open Zulu']);
+
+    await fireEvent.click(within(table).getByRole('button', { name: 'Filter Status column' }));
+    const clearDialog = within(screen.getByRole('dialog', { name: 'Filter Status column' }));
+    await fireEvent.click(clearDialog.getByRole('button', { name: 'Clear' }));
+    expect(rowTitles()).toHaveLength(3);
+
+    // 3. Edge resize handle resizes column width and double-click resets it.
+    const titleHeader = within(table).getByRole('columnheader', { name: 'Title' });
+    vi.spyOn(titleHeader, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      right: 200,
+      width: 200,
+      top: 0,
+      bottom: 40,
+      height: 40,
+      x: 0,
+      y: 0,
+      toJSON: () => ({})
+    } as DOMRect);
+    const titleResize = within(table).getByRole('separator', { name: 'Resize Title column' });
+    await fireEvent.pointerDown(titleResize, { button: 0, clientX: 200 });
+    await fireEvent.pointerMove(window, { clientX: 320 });
+    await fireEvent.pointerUp(window, { clientX: 320 });
+    expect(table.style.getPropertyValue('--table-columns')).toContain('320px');
+    expect(
+      within(screen.getByRole('region', { name: 'Display settings' })).getByRole('button', {
+        name: 'Reset column widths (1)'
+      })
+    ).toBeTruthy();
+
+    await fireEvent.dblClick(titleResize);
+    expect(table.style.getPropertyValue('--table-columns')).toContain('minmax(200px, 2fr)');
+
+    // 4. Dragging a non-title column header reorders in both directions even while translated with the pointer.
+    const spyHeaderRects = () => {
+      const nodes = within(table).getAllByRole('columnheader');
+      nodes.forEach((node, index) => {
+        vi.spyOn(node, 'getBoundingClientRect').mockImplementation(() => {
+          const dx = Number.parseFloat(node.style.translate || '0') || 0;
+          return {
+            left: index * 150 + dx,
+            right: (index + 1) * 150 + dx,
+            width: 150,
+            top: 0,
+            bottom: 40,
+            height: 40,
+            x: index * 150 + dx,
+            y: 0,
+            toJSON: () => ({})
+          } as DOMRect;
+        });
+      });
+    };
+    spyHeaderRects();
+    const beforeOrder = headers();
+    const statusHeader = within(table).getByRole('columnheader', { name: 'Status' });
+    const statusIdx = beforeOrder.indexOf('Status');
+    const targetIdx = beforeOrder.indexOf('Rating');
+    expect(statusIdx).toBeGreaterThan(0);
+    expect(targetIdx).toBeGreaterThan(statusIdx);
+
+    // Drag right (Status past Rating)
+    await fireEvent.pointerDown(statusHeader, { button: 0, clientX: statusIdx * 150 + 50 });
+    await fireEvent.pointerMove(window, { clientX: targetIdx * 150 + 120 });
+    await fireEvent.pointerUp(window, { clientX: targetIdx * 150 + 120 });
+
+    const afterRight = headers();
+    expect(afterRight[0]).toBe('Title');
+    expect(afterRight.indexOf('Status')).toBe(afterRight.indexOf('Rating') + 1);
+
+    // Drag left (Status back before Rating)
+    spyHeaderRects();
+    const statusMovedHeader = within(table).getByRole('columnheader', { name: 'Status' });
+    const movedStatusIdx = afterRight.indexOf('Status');
+    const ratingIdx = afterRight.indexOf('Rating');
+    await fireEvent.pointerDown(statusMovedHeader, {
+      button: 0,
+      clientX: movedStatusIdx * 150 + 50
+    });
+    await fireEvent.pointerMove(window, { clientX: ratingIdx * 150 + 20 });
+    await fireEvent.pointerUp(window, { clientX: ratingIdx * 150 + 20 });
+
+    const afterLeft = headers();
+    expect(afterLeft.indexOf('Status')).toBe(afterLeft.indexOf('Rating') - 1);
+  });
+
+  it('animates moved, added, and hidden table columns and skips animation when reduced motion is enabled', () => {
+    const viewport = document.createElement('div');
+    const table = document.createElement('table');
+    const thead = document.createElement('thead');
+    const tbody = document.createElement('tbody');
+    const headerRow = document.createElement('tr');
+    const bodyRow = document.createElement('tr');
+    thead.append(headerRow);
+    tbody.append(bodyRow);
+    table.append(thead, tbody);
+    viewport.append(table);
+
+    const mockRect = (left: number, width = 120, height = 40): DOMRect =>
+      ({
+        left,
+        right: left + width,
+        width,
+        top: 0,
+        bottom: height,
+        height,
+        x: left,
+        y: 0,
+        toJSON: () => ({})
+      }) as DOMRect;
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(mockRect(0, 800, 300));
+    vi.spyOn(table, 'getBoundingClientRect').mockReturnValue(mockRect(0, 800, 200));
+
+    const makeCol = (id: string, left: number) => {
+      const th = document.createElement('th');
+      th.dataset.colId = id;
+      const td = document.createElement('td');
+      td.dataset.fieldId = id;
+      const thAnimate = vi.fn(() => ({ onfinish: null, oncancel: null }) as unknown as Animation);
+      const tdAnimate = vi.fn(() => ({ onfinish: null, oncancel: null }) as unknown as Animation);
+      th.animate = thAnimate;
+      td.animate = tdAnimate;
+      vi.spyOn(th, 'getBoundingClientRect').mockReturnValue(mockRect(left, 120, 36));
+      headerRow.append(th);
+      bodyRow.append(td);
+      return { th, td, thAnimate, tdAnimate };
+    };
+
+    const title = makeCol('title', 0);
+    const status = makeCol('status', 120);
+    const tag = makeCol('tag', 240);
+
+    const snapshot = snapshotTableColumns(
+      viewport,
+      ['title', 'status', 'tag'],
+      ['title', 'rating', 'status']
+    );
+    expect(snapshot?.ghosts).toHaveLength(1);
+
+    // Simulate DOM after removing `tag`, shifting `status` right, and adding `rating`.
+    tag.th.remove();
+    tag.td.remove();
+    const rating = makeCol('rating', 120);
+    vi.spyOn(status.th, 'getBoundingClientRect').mockReturnValue(mockRect(240, 120, 36));
+
+    playTableColumnTransition(viewport, snapshot);
+    expect(title.thAnimate).not.toHaveBeenCalled();
+    expect(status.thAnimate).toHaveBeenCalledWith(
+      [{ translate: '-120px 0px' }, { translate: '0px 0px' }],
+      expect.objectContaining({ duration: 175 })
+    );
+    expect(status.tdAnimate).toHaveBeenCalledWith(
+      [{ translate: '-120px 0px' }, { translate: '0px 0px' }],
+      expect.objectContaining({ duration: 175 })
+    );
+    expect(rating.thAnimate).toHaveBeenCalledWith(
+      [
+        { opacity: 0, translate: '8px 0px' },
+        { opacity: 1, translate: '0px 0px' }
+      ],
+      expect.objectContaining({ duration: 155 })
+    );
+
+    const originalMatchMedia = window.matchMedia;
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    expect(snapshotTableColumns(viewport, ['title'], ['title', 'status'])).toBeNull();
+    vi.stubGlobal('matchMedia', originalMatchMedia);
   });
 });
 

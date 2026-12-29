@@ -361,8 +361,11 @@ test.describe('Inline table editing', () => {
     await seedMovies(page, [{ title: 'Inline runtime', runtime: 90 }]);
     const library = page.getByRole('region', { name: 'Library', exact: true });
     await setLayout(library, 'Table');
-    await library.getByRole('button', { name: 'Configure fields' }).click();
-    await library.getByRole('checkbox', { name: 'Progress minutes', exact: true }).check();
+    await page.getByRole('button', { name: 'Account menu', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Explorer fields', exact: true }).click();
+    const fieldsDialog = page.getByRole('dialog', { name: 'Explorer fields' });
+    await fieldsDialog.getByRole('checkbox', { name: 'Progress minutes', exact: true }).check();
+    await fieldsDialog.getByRole('button', { name: 'Close', exact: true }).click();
     const progressButton = library.getByRole('button', {
       name: 'Edit Progress minutes for Inline runtime'
     });
@@ -497,8 +500,11 @@ test.describe('Inline table editing', () => {
     await seedMovies(page, [{ title: 'Inline dates' }]);
     const library = page.getByRole('region', { name: 'Library', exact: true });
     await setLayout(library, 'Table');
-    await library.getByRole('button', { name: 'Configure fields' }).click();
-    await library.getByRole('checkbox', { name: 'History started', exact: true }).check();
+    await page.getByRole('button', { name: 'Account menu', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Explorer fields', exact: true }).click();
+    const fieldsDialog = page.getByRole('dialog', { name: 'Explorer fields' });
+    await fieldsDialog.getByRole('checkbox', { name: 'History started', exact: true }).check();
+    await fieldsDialog.getByRole('button', { name: 'Close', exact: true }).click();
     const button = library.getByRole('button', { name: 'Edit History started for Inline dates' });
     await button.click();
     const editor = library.getByRole('group', { name: 'Edit History started for Inline dates' });

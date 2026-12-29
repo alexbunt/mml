@@ -67,17 +67,42 @@ export function filterPresetSettings(
   ];
 }
 
+function formatDisplayFieldList(
+  ids: readonly string[],
+  fields: ExplorerContext['fields'] | undefined
+): string {
+  if (!ids.length) return 'none';
+  return ids.map((id) => fields?.find((field) => field.id === id)?.label ?? id).join(', ');
+}
+
 export function displayPresetSettings(
-  config: ExplorerDisplayConfig
+  config: ExplorerDisplayConfig,
+  context?: ExplorerContext
 ): { key: keyof ExplorerDisplayConfig; label: string; value: string }[] {
+  const cardBase = `${config.cardSettings.layout}, ${config.cardSettings.width}px wide (2:3), ${config.cardSettings.spacing}px spacing, ${config.cardSettings.shelfRows} shelf ${config.cardSettings.shelfRows === 1 ? 'row' : 'rows'}, ${config.cardSettings.radius}px radius, ${config.cardSettings.fit}, artwork ${config.cardSettings.artwork ? 'shown' : 'hidden'}`;
+  const cardValue =
+    config.cardSettings.fields === undefined
+      ? cardBase
+      : `${cardBase}, fields: ${formatDisplayFieldList(config.cardSettings.fields, context?.fields)}`;
+  const widthCount = Object.keys(config.tableSettings.widths ?? {}).length;
+  const tableParts: string[] = [];
+  if (config.tableSettings.columns !== undefined) {
+    tableParts.push(
+      `Columns: ${formatDisplayFieldList(config.tableSettings.columns, context?.fields)}`
+    );
+  }
+  if (widthCount > 0) {
+    tableParts.push(`${widthCount} resized ${widthCount === 1 ? 'column' : 'columns'}`);
+  }
+  const tableValue = tableParts.length ? tableParts.join('; ') : 'Default';
   return [
     { key: 'layout', label: 'Layout', value: config.layout === 'cards' ? 'Cards' : 'Table' },
     {
       key: 'cardSettings',
       label: 'Card settings',
-      value: `${config.cardSettings.layout}, ${config.cardSettings.width}px wide (2:3), ${config.cardSettings.spacing}px spacing, ${config.cardSettings.shelfRows} shelf ${config.cardSettings.shelfRows === 1 ? 'row' : 'rows'}, ${config.cardSettings.radius}px radius, ${config.cardSettings.fit}, artwork ${config.cardSettings.artwork ? 'shown' : 'hidden'}`
+      value: cardValue
     },
-    { key: 'tableSettings', label: 'Table settings', value: 'Default' },
+    { key: 'tableSettings', label: 'Table settings', value: tableValue },
     { key: 'statusBar', label: 'Status bar', value: config.statusBar ? 'Shown' : 'Hidden' }
   ];
 }
@@ -89,5 +114,5 @@ export function presetSettings<K extends ExplorerPresetKind>(
 ): PresetSettingRow[] {
   return kind === 'filter'
     ? filterPresetSettings(config as ExplorerQueryConfig, context)
-    : displayPresetSettings(config as ExplorerDisplayConfig);
+    : displayPresetSettings(config as ExplorerDisplayConfig, context);
 }

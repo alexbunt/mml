@@ -1,5 +1,8 @@
 export {
+  defaultTableFields,
   explorerFields,
+  resolveCardFields,
+  resolveTableFields,
   type ExplorerField,
   type ExplorerFieldCategory,
   type ExplorerFieldContext,

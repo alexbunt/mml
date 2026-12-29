@@ -666,6 +666,49 @@ export function discoverExplorerFields(
 
 export const explorerFields: readonly ExplorerField[] = discoverExplorerFields([], []);
 
+export function defaultTableFields(
+  fields: readonly ExplorerField[],
+  include: (field: ExplorerField) => boolean
+): ExplorerField[] {
+  const rank = (field: ExplorerField) => (field.id === 'title' ? 0 : field.quick ? 1 : 2);
+  return fields.filter(include).sort((a, b) => rank(a) - rank(b));
+}
+
+export function resolveTableFields(
+  fields: readonly ExplorerField[],
+  columns: readonly string[] | undefined,
+  isEnabled: (field: ExplorerField) => boolean,
+  fallbackInclude: (field: ExplorerField) => boolean = isEnabled
+): ExplorerField[] {
+  if (columns === undefined) return defaultTableFields(fields, fallbackInclude);
+  const byId = new Map(fields.map((field) => [field.id, field]));
+  const resolved: ExplorerField[] = [];
+  const title = byId.get('title');
+  if (title) resolved.push(title);
+  for (const id of columns) {
+    if (id === 'title') continue;
+    const field = byId.get(id);
+    if (field && isEnabled(field)) resolved.push(field);
+  }
+  return resolved;
+}
+
+export function resolveCardFields(
+  fields: readonly ExplorerField[],
+  configured: readonly string[] | undefined,
+  isEnabled: (field: ExplorerField) => boolean
+): ExplorerField[] | undefined {
+  if (configured === undefined) return undefined;
+  const byId = new Map(fields.map((field) => [field.id, field]));
+  const resolved: ExplorerField[] = [];
+  for (const id of configured) {
+    if (id === 'title') continue;
+    const field = byId.get(id);
+    if (field && isEnabled(field)) resolved.push(field);
+  }
+  return resolved;
+}
+
 export function validPredicate(predicate: ExplorerFilterPredicate, field: ExplorerField): boolean {
   const operator = field.operators.find((item) => item.id === predicate.operator);
   return (

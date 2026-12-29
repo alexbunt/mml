@@ -348,6 +348,158 @@ export function playResultTransition(
   }
 }
 
+export type TableColumnSnapshot = {
+  ids: Set<string>;
+  rects: Map<string, { left: number; width: number }>;
+  ghosts: Array<{ left: number; top: number; width: number; height: number }>;
+};
+
+const COLUMN_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
+
+/** Captures visible table column header positions before a column add, remove, or reorder. */
+export function snapshotTableColumns(
+  viewport: HTMLElement | undefined,
+  prevIds: readonly string[],
+  nextIds: readonly string[]
+): TableColumnSnapshot | null {
+  if (!viewport || prefersReducedMotion()) return null;
+  const vpRect = viewport.getBoundingClientRect();
+  if (vpRect.width <= 0 || vpRect.height <= 0) return null;
+
+  const rects = new Map<string, { left: number; width: number }>();
+  const ghosts: TableColumnSnapshot['ghosts'] = [];
+  const nextSet = new Set(nextIds);
+  const scrollLeft = viewport.scrollLeft;
+  const scrollTop = viewport.scrollTop;
+
+  const firstThead = viewport.querySelector('thead');
+  if (!firstThead) return null;
+  const tableEl = firstThead.closest('table');
+  const tableRect = tableEl?.getBoundingClientRect();
+
+  for (const th of firstThead.querySelectorAll<HTMLElement>('th[data-col-id]')) {
+    const id = th.dataset.colId;
+    if (!id) continue;
+    const rect = th.getBoundingClientRect();
+    if (rect.width <= 0) continue;
+    const left = rect.left - vpRect.left + scrollLeft;
+    rects.set(id, { left, width: rect.width });
+
+    if (!nextSet.has(id) && ghosts.length < 6) {
+      const top = rect.top - vpRect.top + scrollTop;
+      const height = Math.min(
+        vpRect.height,
+        tableRect ? Math.max(rect.height, tableRect.bottom - rect.top) : vpRect.height
+      );
+      ghosts.push({ left, top, width: rect.width, height });
+    }
+  }
+
+  return { ids: new Set(prevIds), rects, ghosts };
+}
+
+/** Plays a quick horizontal FLIP for moved/shifted columns, fade-in for added, and fade-out for hidden. */
+export function playTableColumnTransition(
+  viewport: HTMLElement | undefined,
+  snapshot: TableColumnSnapshot | null
+) {
+  if (!viewport || !snapshot || prefersReducedMotion()) return;
+  const vpRect = viewport.getBoundingClientRect();
+  if (vpRect.width <= 0 || vpRect.height <= 0) return;
+  const scrollLeft = viewport.scrollLeft;
+
+  if (snapshot.ghosts.length) {
+    let layer = viewport.querySelector<HTMLElement>(':scope > [data-col-ghosts]');
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.setAttribute('data-col-ghosts', '');
+      layer.setAttribute('aria-hidden', 'true');
+      layer.setAttribute('inert', '');
+      layer.style.position = 'absolute';
+      layer.style.inset = '0';
+      layer.style.pointerEvents = 'none';
+      layer.style.overflow = 'visible';
+      layer.style.zIndex = '4';
+      viewport.appendChild(layer);
+    }
+    for (const ghost of snapshot.ghosts) {
+      const strip = document.createElement('div');
+      strip.setAttribute('aria-hidden', 'true');
+      strip.style.position = 'absolute';
+      strip.style.left = `${ghost.left}px`;
+      strip.style.top = `${ghost.top}px`;
+      strip.style.width = `${ghost.width}px`;
+      strip.style.height = `${ghost.height}px`;
+      strip.style.pointerEvents = 'none';
+      strip.style.transformOrigin = 'left center';
+      strip.style.background = 'color-mix(in srgb, var(--secondary) 55%, transparent)';
+      strip.style.borderLeft = '1px solid color-mix(in srgb, var(--border) 60%, transparent)';
+      strip.style.borderRight = '1px solid color-mix(in srgb, var(--border) 60%, transparent)';
+      layer.appendChild(strip);
+      if (typeof strip.animate !== 'function') {
+        strip.remove();
+        continue;
+      }
+      const anim = strip.animate(
+        [
+          { opacity: 0.55, transform: 'scaleX(1)' },
+          { opacity: 0, transform: 'scaleX(0.92)' }
+        ],
+        { duration: 130, easing: COLUMN_EASING, fill: 'forwards' }
+      );
+      const cleanup = () => {
+        strip.remove();
+        if (layer && layer.childElementCount === 0) layer.remove();
+      };
+      anim.onfinish = cleanup;
+      anim.oncancel = cleanup;
+    }
+  }
+
+  const firstThead = viewport.querySelector('thead');
+  if (!firstThead) return;
+
+  const deltas = new Map<string, number>();
+  const added = new Set<string>();
+  for (const th of firstThead.querySelectorAll<HTMLElement>('th[data-col-id]')) {
+    const id = th.dataset.colId;
+    if (!id) continue;
+    const rect = th.getBoundingClientRect();
+    if (rect.width <= 0) continue;
+    const prev = snapshot.rects.get(id);
+    if (prev) {
+      const nextLeft = rect.left - vpRect.left + scrollLeft;
+      const dx = prev.left - nextLeft;
+      if (Math.abs(dx) > 1 && Math.abs(dx) < 1200) deltas.set(id, dx);
+    } else if (!snapshot.ids.has(id)) {
+      added.add(id);
+    }
+  }
+
+  if (!deltas.size && !added.size) return;
+
+  for (const cell of viewport.querySelectorAll<HTMLElement>('th[data-col-id], td[data-field-id]')) {
+    if (typeof cell.animate !== 'function') continue;
+    const id = cell.dataset.colId ?? cell.dataset.fieldId;
+    if (!id) continue;
+    const dx = deltas.get(id);
+    if (dx !== undefined) {
+      cell.animate([{ translate: `${dx}px 0px` }, { translate: '0px 0px' }], {
+        duration: 175,
+        easing: COLUMN_EASING
+      });
+    } else if (added.has(id)) {
+      cell.animate(
+        [
+          { opacity: 0, translate: '8px 0px' },
+          { opacity: 1, translate: '0px 0px' }
+        ],
+        { duration: 155, easing: COLUMN_EASING }
+      );
+    }
+  }
+}
+
 /**
  * Svelte attachment that glides a background thumb element behind the active item
  * inside a segmented control or tab list without animating on initial mount.

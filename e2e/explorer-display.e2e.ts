@@ -27,13 +27,12 @@ async function setLayout(scope: Page | Locator, layout: 'Cards' | 'Table') {
   return panel;
 }
 
-async function ensureFieldsOpen(scope: Page | Locator) {
-  const panel = await ensureDisplayOpen(scope);
-  const button = panel.getByRole('button', { name: 'Configure fields', exact: true });
-  if ((await button.getAttribute('aria-expanded')) !== 'true') {
-    await button.click();
-  }
-  return panel;
+async function openGlobalFields(page: Page) {
+  await page.getByRole('button', { name: 'Account menu', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Explorer fields', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Explorer fields' });
+  await expect(dialog).toBeVisible();
+  return dialog;
 }
 
 function presetRow(dialog: Locator, kind: 'filter' | 'display', title: string) {
@@ -93,10 +92,10 @@ test('empty and small results remain usable across display changes and reset', a
   await expect(page.getByRole('columnheader', { name: 'Title' })).toBeVisible();
   await expect(page.getByRole('columnheader', { name: 'Status' })).toBeVisible();
   await expect(page.getByRole('columnheader', { name: 'Progress minutes' })).toBeHidden();
-  const fieldsPanel = await ensureFieldsOpen(page);
-  await fieldsPanel.getByRole('checkbox', { name: 'Progress minutes', exact: true }).check();
+  const fieldsDialog = await openGlobalFields(page);
+  await fieldsDialog.getByRole('checkbox', { name: 'Progress minutes', exact: true }).check();
+  await fieldsDialog.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(page.getByRole('columnheader', { name: 'Progress minutes' })).toBeVisible();
-  await fieldsPanel.getByRole('button', { name: 'Configure fields', exact: true }).click();
   await expect(page.getByRole('columnheader', { name: 'Rating' })).toBeVisible();
   await page.getByRole('button', { name: 'Open Display Alpha' }).click();
   const editor = page.getByRole('dialog', { name: 'Edit movie' });
@@ -164,9 +163,9 @@ test('uses favourite, tracked and runtime across rules, sorts and table columns'
     { title: gamma, runtime: 100, track: false }
   ]);
   await page.getByLabel('Search library').fill(prefix);
-  const fieldsPanel = await ensureFieldsOpen(page);
-  await fieldsPanel.getByRole('checkbox', { name: 'Metadata runtime', exact: true }).check();
-  await fieldsPanel.getByRole('button', { name: 'Configure fields', exact: true }).click();
+  const fieldsDialog = await openGlobalFields(page);
+  await fieldsDialog.getByRole('checkbox', { name: 'Metadata runtime', exact: true }).check();
+  await fieldsDialog.getByRole('button', { name: 'Close', exact: true }).click();
   await ensureFiltersOpen(page);
   await expect(page.getByLabel('Filter by tracked')).toHaveValue('true');
   await page.getByRole('button', { name: 'Remove rule' }).click();

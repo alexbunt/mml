@@ -128,6 +128,11 @@ export const explorerQueryConfigSchema = z.strictObject({
 });
 export type ExplorerQueryConfig = z.infer<typeof explorerQueryConfigSchema>;
 
+const displayFieldListSchema = z
+  .array(z.string().min(1).max(100))
+  .max(100)
+  .refine((ids) => new Set(ids).size === ids.length, 'Duplicate display fields are not allowed.');
+
 const cardSettingsSchema = z.strictObject({
   layout: z.enum(['grid', 'shelf', 'list']),
   width: z.number().min(100).max(400),
@@ -135,7 +140,18 @@ const cardSettingsSchema = z.strictObject({
   shelfRows: z.number().int().min(1).max(5),
   radius: z.number().min(0).max(32),
   fit: z.enum(['cover', 'contain']),
-  artwork: z.boolean()
+  artwork: z.boolean(),
+  fields: displayFieldListSchema.optional()
+});
+
+const tableWidthSchema = z.number().finite().min(60).max(800);
+const tableWidthsSchema = z
+  .record(z.string().min(1).max(100), tableWidthSchema)
+  .refine((record) => Object.keys(record).length <= 100, 'Too many column widths.');
+
+const tableSettingsSchema = z.strictObject({
+  columns: displayFieldListSchema.optional(),
+  widths: tableWidthsSchema.optional()
 });
 
 function defaultCardSettings(): z.infer<typeof cardSettingsSchema> {
@@ -155,7 +171,7 @@ function defaultCardSettings(): z.infer<typeof cardSettingsSchema> {
 const baseExplorerDisplayConfigSchema = z.strictObject({
   layout: z.enum(explorerLayoutValues),
   cardSettings: z.union([cardSettingsSchema, z.strictObject({}).transform(defaultCardSettings)]),
-  tableSettings: z.strictObject({}),
+  tableSettings: tableSettingsSchema,
   statusBar: z.boolean().default(true)
 });
 export const explorerDisplayConfigSchema = z.union([

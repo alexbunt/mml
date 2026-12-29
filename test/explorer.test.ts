@@ -24,7 +24,9 @@ import {
   prepareExplorer,
   prepareExplorerMedia,
   queryExplorer,
+  resolveCardFields,
   resolveExplorerSelection,
+  resolveTableFields,
   scopeExplorerMedia,
   sortExplorerRows,
   type ExplorerDisplayConfig,
@@ -48,6 +50,15 @@ import {
   removeSortRule,
   reorderSorts
 } from '../src/lib/explorer-status';
+import {
+  clampColumnWidth,
+  clearColumnFilter,
+  cycleHeaderSort,
+  hasColumnFilter,
+  inspectColumnFilter,
+  reorderTableColumn,
+  upsertColumnFilter
+} from '../src/lib/explorer-table-header';
 import { trackEntry } from '../src/lib/tracking';
 import type { CustomFieldDefinition } from '../src/lib/custom-fields';
 
@@ -750,12 +761,33 @@ test('explorer config and mutation schemas strictly validate versioned payloads'
     { ...defaultExplorerDisplayConfig(), extra: true },
     { ...defaultExplorerDisplayConfig(), layout: 'grid' },
     { ...defaultExplorerDisplayConfig(), cardSettings: { density: 'compact' } },
-    { ...defaultExplorerDisplayConfig(), tableSettings: { columns: ['title'] } },
+    { ...defaultExplorerDisplayConfig(), tableSettings: { extra: true } },
+    { ...defaultExplorerDisplayConfig(), tableSettings: { columns: ['title', 'title'] } },
+    { ...defaultExplorerDisplayConfig(), tableSettings: { columns: [''] } },
+    { ...defaultExplorerDisplayConfig(), tableSettings: { widths: { status: 40 } } },
+    { ...defaultExplorerDisplayConfig(), tableSettings: { widths: { status: 900 } } },
+    { ...defaultExplorerDisplayConfig(), tableSettings: { widths: { '': 180 } } },
+    {
+      ...defaultExplorerDisplayConfig(),
+      cardSettings: { ...defaultExplorerDisplayConfig().cardSettings, fields: ['status', 'status'] }
+    },
     { ...defaultExplorerDisplayConfig(), statusBar: 'yes' },
     { ...defaultExplorerDisplayConfig(), moveLeadingThe: 'yes' }
   ]) {
     expect(explorerDisplayConfigSchema.safeParse(badDisplay).success).toBe(false);
   }
+  expect(
+    explorerDisplayConfigSchema.parse({
+      ...defaultExplorerDisplayConfig('table'),
+      tableSettings: { columns: ['title', 'rating', 'status'], widths: { title: 320, rating: 180 } }
+    }).tableSettings
+  ).toEqual({ columns: ['title', 'rating', 'status'], widths: { title: 320, rating: 180 } });
+  expect(
+    explorerDisplayConfigSchema.parse({
+      ...defaultExplorerDisplayConfig('cards'),
+      cardSettings: { ...defaultExplorerDisplayConfig().cardSettings, fields: ['status', 'tag'] }
+    }).cardSettings.fields
+  ).toEqual(['status', 'tag']);
   expect(
     explorerDisplayConfigSchema.parse({ ...defaultExplorerDisplayConfig(), statusBar: false })
       .statusBar
@@ -1602,6 +1634,124 @@ test('preset detail formatters summarize filter and display preset configs', () 
     label: 'Card settings',
     value: 'shelf, 240px wide (2:3), 8px spacing, 3 shelf rows, 0px radius, contain, artwork hidden'
   });
+
+  expect(
+    displayPresetSettings(
+      {
+        ...defaultExplorerDisplayConfig('table'),
+        cardSettings: {
+          ...defaultExplorerDisplayConfig().cardSettings,
+          fields: ['status', 'rating']
+        },
+        tableSettings: { columns: ['title', 'rating', 'status'], widths: { title: 280 } }
+      },
+      context
+    )
+  ).toEqual([
+    { key: 'layout', label: 'Layout', value: 'Table' },
+    {
+      key: 'cardSettings',
+      label: 'Card settings',
+      value:
+        'grid, 165px wide (2:3), 20px spacing, 1 shelf row, 10px radius, cover, artwork shown, fields: Status, Rating'
+    },
+    {
+      key: 'tableSettings',
+      label: 'Table settings',
+      value: 'Columns: Title, Rating, Status; 1 resized column'
+    },
+    { key: 'statusBar', label: 'Status bar', value: 'Shown' }
+  ]);
+});
+
+test('table header helpers cycle sorts, reorder columns safely, clamp widths, and edit column filters', () => {
+  const titleField = explorerFields.find((f) => f.id === 'title')!;
+  const ratingField = explorerFields.find((f) => f.id === 'rating')!;
+  const statusField = explorerFields.find((f) => f.id === 'status')!;
+
+  // Single-click sort cycles default direction -> flipped -> cleared.
+  let sorts = cycleHeaderSort([], titleField, false);
+  expect(sorts).toEqual([{ fieldId: 'title', direction: 'asc', missing: 'last' }]);
+  sorts = cycleHeaderSort(sorts, titleField, false);
+  expect(sorts).toEqual([{ fieldId: 'title', direction: 'desc', missing: 'last' }]);
+  sorts = cycleHeaderSort(sorts, titleField, false);
+  expect(sorts).toEqual([]);
+
+  // Shift-click appends, flips in place, and removes multi-sort rules.
+  sorts = cycleHeaderSort([], ratingField, false);
+  expect(sorts).toEqual([{ fieldId: 'rating', direction: 'desc', missing: 'last' }]);
+  sorts = cycleHeaderSort(sorts, titleField, true);
+  expect(sorts).toEqual([
+    { fieldId: 'rating', direction: 'desc', missing: 'last' },
+    { fieldId: 'title', direction: 'asc', missing: 'last' }
+  ]);
+  sorts = cycleHeaderSort(sorts, titleField, true);
+  expect(sorts[1]?.direction).toBe('desc');
+  sorts = cycleHeaderSort(sorts, titleField, true);
+  expect(sorts).toEqual([{ fieldId: 'rating', direction: 'desc', missing: 'last' }]);
+
+  // Reordering keeps title pinned and rejects no-op moves.
+  expect(
+    reorderTableColumn(['title', 'status', 'rating', 'tag'], 'tag', 'status', 'before', true)
+  ).toEqual(['title', 'tag', 'status', 'rating']);
+  expect(
+    reorderTableColumn(['title', 'status', 'rating'], 'title', 'rating', 'after', true)
+  ).toBeNull();
+  expect(
+    reorderTableColumn(['title', 'status', 'rating'], 'rating', 'title', 'before', true)
+  ).toBeNull();
+
+  // Width clamping respects both global and column minimums.
+  expect(clampColumnWidth(50, 140)).toBe(140);
+  expect(clampColumnWidth(999, 140)).toBe(800);
+  expect(clampColumnWidth(240.4, 140)).toBe(240);
+
+  // Column filter upsert/inspect/clear works cleanly on top-level and non-all groups.
+  let filter = upsertColumnFilter(
+    { kind: 'group', op: 'all', children: [] },
+    { kind: 'predicate', fieldId: statusField.id, operator: 'eq', value: 'completed' }
+  );
+  expect(hasColumnFilter(filter, statusField.id)).toBe(true);
+  expect(inspectColumnFilter(filter, statusField.id)).toEqual({
+    predicate: { kind: 'predicate', fieldId: 'status', operator: 'eq', value: 'completed' },
+    hasAny: true,
+    hasComplex: false
+  });
+  filter = upsertColumnFilter(filter, {
+    kind: 'predicate',
+    fieldId: statusField.id,
+    operator: 'eq',
+    value: 'backlog'
+  });
+  expect(filter.children).toHaveLength(1);
+  expect(clearColumnFilter(filter, statusField.id).children).toEqual([]);
+});
+
+test('resolveTableFields and resolveCardFields honor explicit order and intersect with enabled fields non-destructively', () => {
+  const disabled = new Set(['priority', 'tag']);
+  const isEnabled = (field: (typeof explorerFields)[number]) => !disabled.has(field.id);
+
+  // Default table columns rank title first, then quick fields, then remaining enabled fields.
+  const defaults = resolveTableFields(explorerFields, undefined, isEnabled);
+  expect(defaults[0]?.id).toBe('title');
+  expect(defaults.some((f) => f.id === 'priority')).toBe(false);
+
+  // Explicit table columns always pin title first, respect custom order, and hide globally disabled or unknown fields.
+  const customTable = resolveTableFields(
+    explorerFields,
+    ['rating', 'priority', 'status', 'missing.field'],
+    isEnabled
+  );
+  expect(customTable.map((f) => f.id)).toEqual(['title', 'rating', 'status']);
+
+  // Undefined card fields keep default card layout; explicit array filters disabled/title non-destructively.
+  expect(resolveCardFields(explorerFields, undefined, isEnabled)).toBeUndefined();
+  expect(
+    resolveCardFields(explorerFields, ['title', 'tag', 'rating', 'status'], isEnabled)?.map(
+      (f) => f.id
+    )
+  ).toEqual(['rating', 'status']);
+  expect(resolveCardFields(explorerFields, [], isEnabled)).toEqual([]);
 });
 
 test('All and Untracked exclude structural parts by default and partition top-level works cleanly', () => {

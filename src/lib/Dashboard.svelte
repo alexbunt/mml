@@ -14,6 +14,7 @@
     Settings,
     Shield,
     SlidersHorizontal,
+    Columns3,
     Ellipsis
   } from '@lucide/svelte';
   import type { Session } from './auth-client';
@@ -28,6 +29,7 @@
   } from './tv';
   import { Library } from './library.svelte';
   import DashboardList from './DashboardList.svelte';
+  import ExplorerFields from './ExplorerFields.svelte';
   import MediaExplorer from './MediaExplorer.svelte';
   import MediaPoster from './MediaPoster.svelte';
   import ExplorerPresets, { type PresetDialogMode } from './ExplorerPresets.svelte';
@@ -73,6 +75,7 @@
   let accountOpen = $state(false);
   let editorTrigger: HTMLElement | null = null;
   let customSettingsOpen = $state(false);
+  let fieldAvailabilityOpen = $state(false);
   let userMenuOpen = $state(false);
   let explorerMenu = $state.raw<{ id: string; trigger: HTMLElement }>();
   let explorerMenuEl = $state<HTMLDivElement | null>(null);
@@ -415,6 +418,9 @@
           <DropdownMenu.Item onSelect={() => (customSettingsOpen = true)}>
             <SlidersHorizontal size={15} />Custom fields
           </DropdownMenu.Item>
+          <DropdownMenu.Item onSelect={() => (fieldAvailabilityOpen = true)}>
+            <Columns3 size={15} />Explorer fields
+          </DropdownMenu.Item>
           {#if user.admin === true}
             <DropdownMenu.Item
               class={tab === 'Admin' ? 'bg-primary/10 text-primary' : ''}
@@ -606,6 +612,7 @@
         openPresets={(presetKind, mode, trigger, fallback) => {
           presetDialog = { controller, presetKind, mode, trigger, fallback };
         }}
+        openFieldAvailability={() => (fieldAvailabilityOpen = true)}
         pending={library.pending}
         {seriesWithNonTvParts}
         {displayStatus}
@@ -905,6 +912,13 @@
   {:catch}
     {@render customFieldsLoading(true)}
   {/await}
+{/if}
+{#if fieldAvailabilityOpen}
+  <ExplorerFields
+    bind:open={fieldAvailabilityOpen}
+    fields={libraryExplorer.fields}
+    preferences={library.fieldPreferences}
+  />
 {/if}
 {#if accountOpen}
   {#await import('./AccountDialog.svelte')}
