@@ -48,20 +48,18 @@ test.skipIf(process.env.MML_INTEGRATION !== 'true')(
     const ordinaryId = `${token}-ordinary`;
     let bootstrapped = false;
     try {
-      await db
-        .insert(catalog)
-        .values(
-          entries.map((id) => ({
-            id,
-            format: 'movie' as const,
-            title: token,
-            year: null,
-            poster: null,
-            overview: '',
-            classifications: [],
-            metadata: { runtime: null }
-          }))
-        );
+      await db.insert(catalog).values(
+        entries.map((id) => ({
+          id,
+          format: 'movie' as const,
+          title: token,
+          year: null,
+          poster: null,
+          overview: '',
+          classifications: [],
+          metadata: { runtime: null }
+        }))
+      );
       await db.transaction(async (tx) => {
         const [state] = await tx.select().from(administration).for('update');
         bootstrapped = state.bootstrapPending;
@@ -72,24 +70,22 @@ test.skipIf(process.env.MML_INTEGRATION !== 'true')(
           .insert(user)
           .values({ id: ordinaryId, name: ordinaryId, email: `${ordinaryId}@example.test` });
       });
-      await db
-        .insert(tracking)
-        .values({
-          userId: token,
-          entryId: entries[0],
-          version: 1,
-          deleted: false,
-          status: 'backlog',
-          priority: 'normal',
-          rating: null,
-          favourite: false,
-          review: 'private',
-          tags: [],
-          progress: { format: 'movie', minutes: 0 },
-          queueOrder: 0,
-          history: [],
-          updatedAt: new Date().toISOString()
-        });
+      await db.insert(tracking).values({
+        userId: token,
+        entryId: entries[0],
+        version: 1,
+        deleted: false,
+        status: 'backlog',
+        priority: 'normal',
+        rating: null,
+        favourite: false,
+        review: 'private',
+        tags: [],
+        progress: { format: 'movie', minutes: 0 },
+        queueOrder: 0,
+        history: [],
+        updatedAt: new Date().toISOString()
+      });
       const first = ref('1', `${token} The`);
       await Promise.all(Array.from({ length: 8 }, () => importMetadata(entries[0], [first])));
       let rows = await db.select().from(sources).where(eq(sources.provider, provider));
