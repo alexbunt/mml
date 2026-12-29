@@ -161,6 +161,7 @@ jobs:
           BROWSER: ${{ matrix.browser }}
           SHARD: ${{ matrix.shard }}
           PLAYWRIGHT_BLOB_OUTPUT_NAME: report-${{ matrix.browser }}-${{ matrix.shard }}.zip
+          HOME: /root
           DATABASE_URL: postgres://postgres:postgres@postgres:5432/mml
           MML_TV_DISPOSABLE_DATABASE: 'true'
 
@@ -236,6 +237,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
           PLAYWRIGHT_WORKERS: '2'
           PLAYWRIGHT_BLOB_OUTPUT_NAME: report-webkit-${{ matrix.shard }}.zip
+          HOME: /root
           DATABASE_URL: postgres://postgres:postgres@postgres:5432/mml
           MML_TV_DISPOSABLE_DATABASE: 'true'
 
