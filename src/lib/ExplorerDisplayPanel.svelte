@@ -16,11 +16,11 @@
     tableDensityValues,
     type ExplorerContext,
     type ExplorerDisplayConfig,
+    type ExplorerField,
     type TableDensity,
     type TableSettings
   } from './explorer';
   import { effectiveTableDensity, normalizeTableSettings } from './explorer-table-header';
-  import type { ExplorerFieldPreferences } from './explorer-field-preferences.svelte';
   import type { ExplorerPresets } from './explorer-presets.svelte';
   import type { ExplorerController } from './explorer-store.svelte';
 
@@ -28,7 +28,8 @@
     controller,
     context,
     displayPresets,
-    fieldPreferences,
+    isEnabled = () => true,
+    defaultColumnInclude = isEnabled,
     displayModified,
     onReset,
     onOpenPresets,
@@ -37,7 +38,8 @@
     controller: ExplorerController;
     context: ExplorerContext;
     displayPresets: ExplorerPresets<'display'>;
-    fieldPreferences?: ExplorerFieldPreferences;
+    isEnabled?: (field: ExplorerField) => boolean;
+    defaultColumnInclude?: (field: ExplorerField) => boolean;
     displayModified: boolean;
     onReset: () => Promise<void> | void;
     onOpenPresets: (
@@ -54,17 +56,11 @@
   const tableSettings = $derived(controller.working.display.tableSettings);
   const tableDensity = $derived(effectiveTableDensity(tableSettings));
   const showTableThumbnails = $derived(Boolean(tableSettings.thumbnails));
-  const isEnabled = (field: ExplorerContext['fields'][number]) =>
-    fieldPreferences ? fieldPreferences.isEnabled(field) : true;
   const defaultColumnIds = $derived(
-    defaultTableFields(context.fields, (field) =>
-      fieldPreferences ? fieldPreferences.isEnabled(field) : Boolean(field.present)
-    ).map((field) => field.id)
+    defaultTableFields(context.fields, defaultColumnInclude).map((field) => field.id)
   );
   const visibleTableFields = $derived(
-    resolveTableFields(context.fields, tableSettings.columns, isEnabled, (field) =>
-      fieldPreferences ? isEnabled(field) : Boolean(field.present)
-    )
+    resolveTableFields(context.fields, tableSettings.columns, isEnabled, defaultColumnInclude)
   );
   const visibleFieldIds = $derived(new Set(visibleTableFields.map((field) => field.id)));
   const pinnedColumnCount = $derived.by(() => {
@@ -195,7 +191,7 @@
         mode="cards"
         fields={context.fields}
         configuredIds={controller.working.display.cardSettings.fields}
-        {fieldPreferences}
+        {isEnabled}
         onchange={updateCardFields}
         onOpenGlobalFields={onOpenFieldAvailability}
       />
@@ -260,7 +256,7 @@
             configuredIds={tableSettings.columns}
             defaultIds={defaultColumnIds}
             columnOptions={tableSettings.columnOptions}
-            {fieldPreferences}
+            {isEnabled}
             onchange={updateTableColumns}
             onOpenGlobalFields={onOpenFieldAvailability}
           />

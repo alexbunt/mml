@@ -624,14 +624,14 @@
   );
 
   const isEnabled = (field: ExplorerField) => fieldPreferences?.isEnabled(field) ?? true;
+  const defaultTableInclude = (field: ExplorerField) =>
+    fieldPreferences ? isEnabled(field) : Boolean(field.present);
   const tableSettings = $derived(controller.working.display.tableSettings);
   const tableDensity = $derived(effectiveTableDensity(tableSettings));
   const showTableThumbnails = $derived(Boolean(tableSettings.thumbnails));
   const tableFields = $derived(
     orderPinnedTableFields(
-      resolveTableFields(context.fields, tableSettings.columns, isEnabled, (field) =>
-        fieldPreferences ? isEnabled(field) : Boolean(field.present)
-      ),
+      resolveTableFields(context.fields, tableSettings.columns, isEnabled, defaultTableInclude),
       tableSettings.columnOptions
     )
   );
@@ -1126,6 +1126,14 @@
   function rowIdOf(row: ResultRow): string {
     return rowEntry(row).id;
   }
+  const seriesDerivedFieldIds = new Set([
+    'seasonCount',
+    'episodeCount',
+    'watchedEpisodes',
+    'remainingEpisodes',
+    'nextEpisode',
+    'completion'
+  ]);
   const resultRows = $derived.by<ResultRow[]>(() => {
     const nextRows: ResultRow[] = groups.flatMap(({ root, items }) =>
       expandsTvParts(root, items)
@@ -1137,7 +1145,10 @@
           }))
         : [{ root, items }]
     );
-    if (!isGrid && activeSorts.some((sort) => sort.fieldId.startsWith('custom.'))) {
+    if (
+      (!isGrid && activeSorts.some((sort) => sort.fieldId.startsWith('custom.'))) ||
+      activeSorts.some((sort) => seriesDerivedFieldIds.has(sort.fieldId))
+    ) {
       sortExplorerRows(context, nextRows, activeSorts, rowEntry, moveLeadingThe);
     }
     const limit = controller.working.query.limit;
@@ -1569,7 +1580,9 @@
       rollups: context.rollups,
       childRollupStatus: context.childRollupStatus,
       library: true,
-      ownedEditionIds: context.ownedEditionIds
+      ownedEditionIds: context.ownedEditionIds,
+      catalogIndex: context.catalogIndex,
+      currentDay: context.currentDay
     });
     if (value === null || value === '') return '—';
     if (typeof value === 'boolean') return value ? 'Yes' : 'No';
@@ -2683,7 +2696,8 @@
     {controller}
     {context}
     {displayPresets}
-    {fieldPreferences}
+    {isEnabled}
+    defaultColumnInclude={defaultTableInclude}
     {displayModified}
     onReset={resetDisplay}
     onOpenPresets={(mode, trigger, fallback) => openPresets('display', mode, trigger, fallback)}

@@ -2689,9 +2689,21 @@ describe('Dashboard.svelte', () => {
         tags: ['sci-fi']
       }
     );
-    renderDashboard([alpha]);
+    const beta = makeLibraryEntry(
+      {
+        title: 'Blade Runner',
+        year: 1982,
+        metadata: { runtime: 117 }
+      },
+      {
+        status: 'backlog',
+        rating: 6,
+        tags: ['noir']
+      }
+    );
+    renderDashboard([alpha, beta]);
 
-    await screen.findByText('1 movie');
+    await screen.findByText('2 movies');
     await setLayout('Table');
     const displayPanel = within(screen.getByRole('region', { name: 'Display settings' }));
     expect(displayPanel.queryByRole('button', { name: 'Configure fields' })).toBeNull();
@@ -2700,13 +2712,17 @@ describe('Dashboard.svelte', () => {
       within(screen.getByRole('table'))
         .getAllByRole('columnheader')
         .map((header) => header.getAttribute('aria-label') ?? header.textContent?.trim() ?? '');
+    const rowTitles = () =>
+      within(screen.getByRole('table'))
+        .getAllByRole('button', { name: /^Open / })
+        .map((button) => button.getAttribute('aria-label'));
 
     expect(columnHeaders()[0]).toBe('Title');
     expect(columnHeaders()).toContain('Status');
     expect(columnHeaders()).toContain('Rating');
     expect(columnHeaders()).not.toContain('Metadata runtime');
 
-    // Removing a column in the Display panel hides it for this Display without disabling it globally.
+    // Removing columns in the Display panel hides them for this Display without disabling them globally.
     const visibleColumns = within(displayPanel.getByRole('list', { name: 'Visible columns' }));
     await fireEvent.click(visibleColumns.getByRole('button', { name: 'Remove Tag' }));
     expect(columnHeaders()).not.toContain('Tag');
@@ -2716,47 +2732,107 @@ describe('Dashboard.svelte', () => {
     await fireEvent.click(visibleColumns.getByRole('button', { name: 'Move Status down' }));
     expect(columnHeaders().indexOf('Status')).toBe(statusIndexBefore + 1);
 
-    // Table headers do not expose three-dot column menus; column changes live in Display.
+    // Table headers do not expose legacy <details> menus; removing Rating hides only the column.
     const ratingHeader = within(screen.getByRole('table')).getByRole('columnheader', {
       name: 'Rating'
     });
     expect(ratingHeader.querySelector('details')).toBeNull();
     await fireEvent.click(visibleColumns.getByRole('button', { name: 'Remove Rating' }));
     expect(columnHeaders()).not.toContain('Rating');
+    expect(
+      fetchSpy.mock.calls.some(
+        ([path, init]) => path === '/api/explorers/fields' && init?.method === 'PUT'
+      )
+    ).toBe(false);
 
-    // Searching a globally disabled field inside Add column offers inline Enable & add.
-    await fireEvent.click(displayPanel.getByRole('button', { name: 'Add column' }));
-    const addPopover = within(displayPanel.getByRole('group', { name: 'Add column' }));
+    // Non-displayed fields that remain globally enabled can still be sorted and filtered by.
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    await fireEvent.change(screen.getByLabelText('Sort field'), { target: { value: 'rating' } });
+    expect(rowTitles()).toEqual(['Open Arrival', 'Open Blade Runner']);
+    await fireEvent.change(screen.getByLabelText('Direction'), { target: { value: 'asc' } });
+    expect(rowTitles()).toEqual(['Open Blade Runner', 'Open Arrival']);
+    await fireEvent.change(screen.getByLabelText('Filter by tag'), { target: { value: 'sci-fi' } });
+    expect(rowTitles()).toEqual(['Open Arrival']);
+    await fireEvent.change(screen.getByLabelText('Filter by tag'), { target: { value: '' } });
+
+    // Display picker is strictly scoped to globally enabled fields (no Enable & add mutation).
+    await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
+    const reopenedDisplay = within(screen.getByRole('region', { name: 'Display settings' }));
+    await fireEvent.click(reopenedDisplay.getByRole('button', { name: 'Add column' }));
+    const addPopover = within(reopenedDisplay.getByRole('group', { name: 'Add column' }));
     await fireEvent.input(addPopover.getByLabelText('Search columns'), {
       target: { value: 'Metadata runtime' }
     });
-    await fireEvent.click(
-      addPopover.getByRole('button', { name: 'Enable and add Metadata runtime' })
-    );
+    expect(addPopover.queryByRole('button', { name: /Metadata runtime/ })).toBeNull();
+    expect(addPopover.getByText('No matching fields.')).toBeTruthy();
+
+    // Enabling a field in global Explorer fields adds it to the scope of Filters and Display pickers.
+    await fireEvent.click(addPopover.getByRole('button', { name: 'Manage available fields…' }));
+    let globalDialog = within(await screen.findByRole('dialog', { name: 'Explorer fields' }));
+    await fireEvent.click(globalDialog.getByRole('checkbox', { name: 'Metadata runtime' }));
+    await fireEvent.click(globalDialog.getByRole('button', { name: 'Close' }));
+
+    // Custom table columns stay unchanged, while the newly enabled field is immediately sortable/filterable.
+    expect(columnHeaders()).not.toContain('Metadata runtime');
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    await fireEvent.change(screen.getByLabelText('Sort field'), {
+      target: { value: 'catalog.metadata.runtime' }
+    });
+    expect(rowTitles()).toEqual(['Open Blade Runner', 'Open Arrival']);
+
+    // The globally enabled field is now available in the Display panel's Add column picker.
+    await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
+    const displayAfterGlobal = within(screen.getByRole('region', { name: 'Display settings' }));
+    await fireEvent.click(displayAfterGlobal.getByRole('button', { name: 'Add column' }));
+    const enabledPopover = within(displayAfterGlobal.getByRole('group', { name: 'Add column' }));
+    await fireEvent.input(enabledPopover.getByLabelText('Search columns'), {
+      target: { value: 'Metadata runtime' }
+    });
+    await fireEvent.click(enabledPopover.getByRole('button', { name: 'Metadata runtime' }));
     expect(columnHeaders()).toContain('Metadata runtime');
     expect(within(screen.getByRole('table')).getByRole('cell', { name: '116' })).toBeTruthy();
 
-    // Disabling a field globally hides it at render time without deleting it from the Display config.
-    await fireEvent.click(addPopover.getByRole('button', { name: 'Manage available fields…' }));
-    const globalDialog = within(await screen.findByRole('dialog', { name: 'Explorer fields' }));
+    // Disabling a field globally hides it at render time without deleting it or exposing global enable inside Display.
+    globalDialog = await openFields();
     await fireEvent.click(globalDialog.getByRole('checkbox', { name: 'Metadata runtime' }));
     await fireEvent.click(globalDialog.getByRole('button', { name: 'Close' }));
 
     expect(columnHeaders()).not.toContain('Metadata runtime');
-    const updatedList = within(displayPanel.getByRole('list', { name: 'Visible columns' }));
+    const updatedList = within(displayAfterGlobal.getByRole('list', { name: 'Visible columns' }));
     expect(updatedList.getByText('Disabled globally')).toBeTruthy();
+    expect(
+      updatedList.queryByRole('button', { name: 'Enable Metadata runtime globally' })
+    ).toBeNull();
 
-    // Inline Enable restores the column immediately in its original position.
-    await fireEvent.click(
-      updatedList.getByRole('button', { name: 'Enable Metadata runtime globally' })
-    );
+    // Re-enabling globally restores the column in its original position.
+    globalDialog = await openFields();
+    await fireEvent.click(globalDialog.getByRole('checkbox', { name: 'Metadata runtime' }));
+    await fireEvent.click(globalDialog.getByRole('button', { name: 'Close' }));
     expect(columnHeaders()).toContain('Metadata runtime');
 
-    // Switching to Cards uses independent card field settings without losing Table columns.
+    // Switching to Cards uses independent card field settings; Title only still sorts & filters by non-displayed fields.
     await setLayout('Cards');
     const cardsDisplay = within(screen.getByRole('region', { name: 'Display settings' }));
-    await fireEvent.click(cardsDisplay.getByRole('button', { name: 'Add field' }));
-    const cardPopover = within(cardsDisplay.getByRole('group', { name: 'Add field' }));
+    await fireEvent.click(cardsDisplay.getByRole('button', { name: 'Title only' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    await fireEvent.change(screen.getByLabelText('Sort field'), { target: { value: 'rating' } });
+    expect(
+      within(screen.getByRole('region', { name: 'Results' }))
+        .getAllByRole('heading', { level: 3 })
+        .map((heading) => heading.textContent?.trim())
+    ).toEqual(['Arrival', 'Blade Runner']);
+    await fireEvent.change(screen.getByLabelText('Filter by tag'), { target: { value: 'noir' } });
+    expect(
+      within(screen.getByRole('region', { name: 'Results' }))
+        .getAllByRole('heading', { level: 3 })
+        .map((heading) => heading.textContent?.trim())
+    ).toEqual(['Blade Runner']);
+    await fireEvent.change(screen.getByLabelText('Filter by tag'), { target: { value: '' } });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
+    const cardsDisplayAgain = within(screen.getByRole('region', { name: 'Display settings' }));
+    await fireEvent.click(cardsDisplayAgain.getByRole('button', { name: 'Add field' }));
+    const cardPopover = within(cardsDisplayAgain.getByRole('group', { name: 'Add field' }));
     await fireEvent.click(cardPopover.getByRole('button', { name: 'Tag' }));
     const results = within(screen.getByRole('region', { name: 'Results' }));
     expect(results.getByText('sci-fi')).toBeTruthy();
@@ -2774,6 +2850,73 @@ describe('Dashboard.svelte', () => {
     );
     expect(columnHeaders()).toContain('Tag');
     expect(columnHeaders()).toContain('Rating');
+  });
+
+  it('exposes derived TV series counts and completion fields in global Explorer fields, table, and sorting', async () => {
+    const { series, season, first, second } = await tvFixture();
+    const watchedFirst = trackEntry(first, 1024);
+    watchedFirst.tracking.status = 'completed';
+    const movie = makeLibraryEntry(
+      { title: 'Feature Film', metadata: { runtime: 100 } },
+      {
+        status: 'in-progress',
+        progress: { format: 'movie', minutes: 80 },
+        review: 'Great pacing',
+        tags: ['action', 'drama'],
+        history: [{ started: '2026-01-01', finished: '2026-01-02' }]
+      }
+    );
+
+    renderDashboard([watchedFirst, movie], undefined, () => [
+      series,
+      season,
+      first,
+      second,
+      movie.entry
+    ]);
+
+    await screen.findByText('2 entries');
+    await setLayout('Table');
+
+    // Enable Seasons, Episodes, Completion, and Has review globally.
+    const fieldsDialog = await openFields();
+    for (const label of ['Seasons', 'Episodes', 'Completion', 'Has review']) {
+      await fireEvent.click(fieldsDialog.getByRole('checkbox', { name: label }));
+    }
+    await fireEvent.click(fieldsDialog.getByRole('button', { name: 'Close' }));
+
+    const table = screen.getByRole('table');
+    const seriesRow = within(table).getByText(series.title).closest('tr')!;
+    const movieRow = within(table).getByText(movie.entry.title).closest('tr')!;
+
+    expect(seriesRow.querySelector('td[data-field-id="seasonCount"]')?.textContent?.trim()).toBe(
+      '1'
+    );
+    expect(seriesRow.querySelector('td[data-field-id="episodeCount"]')?.textContent?.trim()).toBe(
+      '2'
+    );
+    expect(seriesRow.querySelector('td[data-field-id="completion"]')?.textContent?.trim()).toBe(
+      '50%'
+    );
+    expect(movieRow.querySelector('td[data-field-id="seasonCount"]')?.textContent?.trim()).toBe(
+      '—'
+    );
+    expect(movieRow.querySelector('td[data-field-id="completion"]')?.textContent?.trim()).toBe(
+      '80%'
+    );
+    expect(movieRow.querySelector('td[data-field-id="hasReview"]')?.textContent?.trim()).toBe(
+      'Yes'
+    );
+
+    // Sort by Completion descending puts Movie (80%) ahead of Episode-only Series (50%).
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    await fireEvent.change(screen.getByLabelText('Sort field'), {
+      target: { value: 'completion' }
+    });
+    const ordered = within(screen.getByRole('table'))
+      .getAllByRole('button', { name: /^Open / })
+      .map((button) => button.getAttribute('aria-label'));
+    expect(ordered).toEqual(['Open Feature Film', `Open ${series.title}`]);
   });
 
   it('supports resizing, drag-reordering, sorting, and filtering directly from table headers', async () => {

@@ -2520,3 +2520,212 @@ test('moveLeadingThe sorts, filters, and groups "The Title" as "Title, The" by d
     }).matches
   ).toEqual([]);
 });
+
+test('derived TV series and cross-media progress/history/annotation fields filter, sort, and group accurately', () => {
+  const miniSeries: CatalogEntry = {
+    ...fields(70, 'Mini Series'),
+    format: 'series',
+    metadata: { seriesStatus: 'ended' }
+  };
+  const miniS1: CatalogEntry = {
+    ...fields(71, 'Season 1'),
+    format: 'season',
+    metadata: { parentId: miniSeries.id, number: 1, airDate: '2020-01-01', episodeCount: 2 }
+  };
+  const miniSpecials: CatalogEntry = {
+    ...fields(72, 'Specials'),
+    format: 'season',
+    metadata: { parentId: miniSeries.id, number: 0, airDate: '2020-01-01', episodeCount: 1 }
+  };
+  const miniE1: CatalogEntry = {
+    ...fields(73, 'Pilot'),
+    format: 'episode',
+    metadata: { parentId: miniS1.id, number: 1, airDate: '2020-01-01' }
+  };
+  const miniE2: CatalogEntry = {
+    ...fields(74, 'Finale'),
+    format: 'episode',
+    metadata: { parentId: miniS1.id, number: 2, airDate: '2020-01-08' }
+  };
+  const miniSpecialEp: CatalogEntry = {
+    ...fields(75, 'Bonus'),
+    format: 'episode',
+    metadata: { parentId: miniSpecials.id, number: 1, airDate: '2020-01-15' }
+  };
+
+  const epicSeries: CatalogEntry = {
+    ...fields(76, 'Epic Series'),
+    format: 'series',
+    metadata: { seriesStatus: 'ongoing' }
+  };
+  const epicS1: CatalogEntry = {
+    ...fields(77, 'Season 1'),
+    format: 'season',
+    metadata: { parentId: epicSeries.id, number: 1, airDate: '2021-01-01', episodeCount: 2 }
+  };
+  const epicS2: CatalogEntry = {
+    ...fields(78, 'Season 2'),
+    format: 'season',
+    metadata: { parentId: epicSeries.id, number: 2, airDate: '2022-01-01', episodeCount: 3 }
+  };
+  const epicS1E1: CatalogEntry = {
+    ...fields(79, 'Opening'),
+    format: 'episode',
+    metadata: { parentId: epicS1.id, number: 1, airDate: '2021-01-01' }
+  };
+  const epicS1E2: CatalogEntry = {
+    ...fields(80, 'Second'),
+    format: 'episode',
+    metadata: { parentId: epicS1.id, number: 2, airDate: '2021-01-08' }
+  };
+
+  const filmA: CatalogEntry = {
+    ...fields(81, 'Film A'),
+    format: 'movie',
+    metadata: { runtime: 120 }
+  };
+  const filmB: CatalogEntry = {
+    ...fields(82, 'Film B'),
+    format: 'movie',
+    metadata: { runtime: 100 }
+  };
+
+  const miniTracked = trackEntry(miniSeries, 1);
+  const miniE1Watched = trackEntry(miniE1, 2);
+  miniE1Watched.tracking.status = 'completed';
+  miniE1Watched.tracking.deleted = true;
+
+  const filmATracked = trackEntry(filmA, 3);
+  filmATracked.tracking.status = 'in-progress';
+  filmATracked.tracking.progress = { format: 'movie', minutes: 90 };
+  filmATracked.tracking.review = 'Compelling thriller';
+  filmATracked.tracking.tags = ['thriller', 'neo-noir'];
+  filmATracked.tracking.history = [
+    { started: '2024-03-01', finished: '2024-03-02' },
+    { started: '2026-01-10', finished: '2026-01-12' }
+  ];
+
+  const filmBTracked = trackEntry(filmB, 4);
+  filmBTracked.tracking.status = 'completed';
+  filmBTracked.tracking.progress = { format: 'movie', minutes: 100 };
+  filmBTracked.tracking.tags = [];
+  filmBTracked.tracking.history = [{ started: '2025-05-01', finished: '2025-05-01' }];
+
+  const context = prepareExplorer({
+    catalog: [
+      miniSeries,
+      miniS1,
+      miniSpecials,
+      miniE1,
+      miniE2,
+      miniSpecialEp,
+      epicSeries,
+      epicS1,
+      epicS2,
+      epicS1E1,
+      epicS1E2,
+      filmA,
+      filmB
+    ],
+    items: [miniTracked, filmATracked, filmBTracked],
+    records: [miniTracked, miniE1Watched, filmATracked, filmBTracked]
+  });
+
+  // Regular seasons exclude specials (number === 0), and untracked series still report season/episode counts.
+  expect(
+    queryExplorer({
+      context,
+      filters: { term: '--seasons>=2' }
+    }).matches.map((m) => m.entry.id)
+  ).toEqual([epicSeries.id]);
+
+  expect(
+    queryExplorer({
+      context,
+      filters: {
+        sorts: [{ fieldId: 'seasonCount', direction: 'desc', missing: 'last' }]
+      }
+    }).matches.map((m) => m.entry.id)
+  ).toEqual([epicSeries.id, miniSeries.id, filmA.id, filmB.id]);
+
+  expect(
+    queryExplorer({
+      context,
+      filters: { term: '--episodes=5' }
+    }).matches.map((m) => m.entry.id)
+  ).toEqual([epicSeries.id]);
+
+  expect(
+    queryExplorer({
+      context,
+      filters: { term: '--watched-episodes=1 --remaining-episodes=1' }
+    }).matches.map((m) => m.entry.id)
+  ).toEqual([miniSeries.id]);
+
+  expect(
+    queryExplorer({
+      context,
+      filters: { term: '--next-episode=S01E02' }
+    }).matches.map((m) => m.entry.id)
+  ).toEqual([miniSeries.id]);
+
+  // Unified completion % orders Film B (100%), Film A (75%), Mini Series (50%), and Epic Series (untracked -> missing last).
+  expect(
+    queryExplorer({
+      context,
+      filters: {
+        sorts: [{ fieldId: 'completion', direction: 'desc', missing: 'last' }]
+      }
+    }).matches.map((m) => m.entry.id)
+  ).toEqual([filmB.id, filmA.id, miniSeries.id, epicSeries.id]);
+
+  // History & annotation derived fields: completions, lastFinished, firstStarted, hasReview, tagCount.
+  expect(
+    queryExplorer({
+      context,
+      filters: { term: '--completions>=2' }
+    }).matches.map((m) => m.entry.id)
+  ).toEqual([filmA.id]);
+
+  expect(
+    queryExplorer({
+      context,
+      filters: {
+        term: '--tracked',
+        sorts: [{ fieldId: 'lastFinished', direction: 'desc', missing: 'last' }]
+      }
+    }).matches.map((m) => m.entry.id)
+  ).toEqual([filmA.id, filmB.id, miniSeries.id]);
+
+  expect(
+    queryExplorer({
+      context,
+      filters: { term: '--first-started<2025-01-01' }
+    }).matches.map((m) => m.entry.id)
+  ).toEqual([filmA.id]);
+
+  expect(
+    queryExplorer({
+      context,
+      filters: { term: '--has-review' }
+    }).matches.map((m) => m.entry.id)
+  ).toEqual([filmA.id]);
+
+  expect(
+    queryExplorer({
+      context,
+      filters: { term: '--tag-count=2' }
+    }).matches.map((m) => m.entry.id)
+  ).toEqual([filmA.id]);
+
+  // Grouping by a TV-only derived field separates movies as Not applicable.
+  const grouped = queryExplorer({
+    context,
+    filters: { groups: [{ fieldId: 'seasonCount', direction: 'desc' }] }
+  });
+  expect(grouped.resultGroups.map(({ label, count }) => [label, count])).toEqual([
+    ['2', 1],
+    ['1', 1],
+    ['Not applicable', 2]
+  ]);
+});

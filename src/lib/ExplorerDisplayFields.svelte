@@ -8,7 +8,6 @@
   import { Input } from './components/ui/input/index.js';
   import { Label } from './components/ui/label/index.js';
   import type { ExplorerField, TableSettings } from './explorer';
-  import type { ExplorerFieldPreferences } from './explorer-field-preferences.svelte';
   import { prefersReducedMotion, safeSlide } from './motion';
 
   let {
@@ -17,7 +16,7 @@
     configuredIds,
     defaultIds = [],
     columnOptions,
-    fieldPreferences,
+    isEnabled = () => true,
     onchange,
     onOpenGlobalFields
   }: {
@@ -26,7 +25,7 @@
     configuredIds: readonly string[] | undefined;
     defaultIds?: readonly string[];
     columnOptions?: TableSettings['columnOptions'];
-    fieldPreferences?: ExplorerFieldPreferences;
+    isEnabled?: (field: ExplorerField) => boolean;
     onchange: (next: string[] | undefined) => void;
     onOpenGlobalFields?: () => void;
   } = $props();
@@ -49,7 +48,6 @@
   ] as const;
 
   const fieldById = $derived(new Map(fields.map((field) => [field.id, field])));
-  const isEnabled = (field: ExplorerField) => fieldPreferences?.isEnabled(field) ?? true;
 
   const activeIds = $derived.by<string[] | null>(() => {
     if (mode === 'table') {
@@ -88,22 +86,21 @@
     });
   });
 
-  const pickerMatches = $derived.by(() => {
+  const pickerGroups = $derived.by(() => {
     const term = search.trim().toLowerCase();
     const candidates = fields.filter(
       (field) =>
         field.id !== 'title' &&
         !activeSet.has(field.id) &&
+        isEnabled(field) &&
         (!term || `${field.label} ${field.id} ${field.cliFlag}`.toLowerCase().includes(term))
     );
-    const enabledGroups = categoryGroups
+    return categoryGroups
       .map(({ category, label }) => ({
         label,
-        fields: candidates.filter((field) => field.category === category && isEnabled(field))
+        fields: candidates.filter((field) => field.category === category)
       }))
       .filter((group) => group.fields.length > 0);
-    const disabled = term ? candidates.filter((field) => !isEnabled(field)) : [];
-    return { enabledGroups, disabled };
   });
 
   function closePicker(restoreFocus = false) {
@@ -162,11 +159,6 @@
     if (activeSet.has(fieldId)) return;
     const base = activeIds ?? [];
     onchange([...base, fieldId]);
-  }
-
-  function enableAndAdd(fieldId: string) {
-    fieldPreferences?.setEnabled(fieldId, true);
-    add(fieldId);
   }
 </script>
 
@@ -231,7 +223,7 @@
         />
 
         <div class="mt-2 max-h-60 space-y-2.5 overflow-y-auto pr-0.5">
-          {#each pickerMatches.enabledGroups as group (group.label)}
+          {#each pickerGroups as group (group.label)}
             <div>
               <div
                 class="mb-1 px-1.5 text-[11px] font-bold tracking-[0.05em] text-muted-foreground uppercase"
@@ -253,35 +245,7 @@
             </div>
           {/each}
 
-          {#if pickerMatches.disabled.length}
-            <div class="border-t border-border pt-2">
-              <div
-                class="mb-1 px-1.5 text-[11px] font-bold tracking-[0.05em] text-muted-foreground uppercase"
-              >
-                Disabled globally
-              </div>
-              <div class="grid gap-1">
-                {#each pickerMatches.disabled as field (field.id)}
-                  <div
-                    class="flex items-center justify-between gap-2 rounded-md px-2 py-1 text-[13px] text-muted-foreground"
-                  >
-                    <span class="truncate">{field.label}</span>
-                    <Button
-                      variant="secondary"
-                      size="xs"
-                      class="h-6 shrink-0 px-2 text-[11.5px]"
-                      aria-label="Enable and add {field.label}"
-                      onclick={() => enableAndAdd(field.id)}
-                    >
-                      Enable &amp; add
-                    </Button>
-                  </div>
-                {/each}
-              </div>
-            </div>
-          {/if}
-
-          {#if !pickerMatches.enabledGroups.length && !pickerMatches.disabled.length}
+          {#if !pickerGroups.length}
             <p class="m-0 px-1.5 py-2 text-xs text-muted-foreground">
               {search.trim() ? 'No matching fields.' : 'All enabled fields are already added.'}
             </p>
@@ -334,17 +298,6 @@
             {/if}
             {#if !item.pinnedTitle && item.disabledGlobally}
               <span class="shrink-0 text-[11px] text-muted-foreground">Disabled globally</span>
-              {#if fieldPreferences}
-                <Button
-                  variant="link"
-                  size="xs"
-                  class="h-auto shrink-0 px-1 text-[11.5px]"
-                  aria-label="Enable {item.label} globally"
-                  onclick={() => fieldPreferences.setEnabled(item.fieldId, true)}
-                >
-                  Enable
-                </Button>
-              {/if}
             {:else if !item.pinnedTitle && item.unavailable}
               <span class="shrink-0 text-[11px] text-muted-foreground">Unavailable</span>
             {/if}

@@ -150,6 +150,44 @@ export type SeriesRollupIndexes = {
   consumption: ReadonlyMap<string, Tracking>;
 };
 
+export function seriesSeasonCount(
+  seriesId: string,
+  index: Pick<CatalogIndex, 'seasonsBySeries'>
+): number {
+  let count = 0;
+  for (const season of index.seasonsBySeries.get(seriesId) ?? []) {
+    if (season.metadata.number > 0) count++;
+  }
+  return count;
+}
+
+export function seriesReleasedEpisodeCount(
+  seriesId: string,
+  index: Pick<CatalogIndex, 'seasonsBySeries' | 'episodesBySeason'>,
+  currentDay = today()
+): number {
+  let total = 0;
+  for (const season of index.seasonsBySeries.get(seriesId) ?? []) {
+    if (season.metadata.number <= 0) continue;
+    const seasonReleased = isReleased(season.metadata.airDate, currentDay);
+    const episodes = index.episodesBySeason.get(season.id) ?? [];
+    const loaded = season.metadata.loadedEpisodeNumbers;
+    const seasonComplete =
+      (loaded !== undefined
+        ? seasonEpisodesLoaded(season, episodes)
+        : !isTmdbSeason(season) && season.metadata.episodeCount !== undefined) &&
+      (season.metadata.episodeCount === undefined ||
+        episodes.length >= season.metadata.episodeCount);
+    for (const episode of episodes) {
+      if (isReleased(episode.metadata.airDate, currentDay)) total++;
+    }
+    if (seasonReleased && !seasonComplete && season.metadata.episodeCount !== undefined) {
+      total += Math.max(0, season.metadata.episodeCount - episodes.length);
+    }
+  }
+  return total;
+}
+
 export function seriesRollup(
   series: SeriesEntry,
   catalog: readonly CatalogEntry[],
