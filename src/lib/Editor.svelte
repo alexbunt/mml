@@ -13,6 +13,7 @@
   import ViewingHistoryEditor from './ViewingHistoryEditor.svelte';
   import CatalogSearchAdd from './CatalogSearchAdd.svelte';
   import SharedMetadata from './SharedMetadata.svelte';
+  import CatalogAdmin from './CatalogAdmin.svelte';
   import * as Alert from './components/ui/alert/index.js';
   import * as Dialog from './components/ui/dialog/index.js';
   import * as Tabs from './components/ui/tabs/index.js';
@@ -822,6 +823,9 @@
             .join(' · ')}
         </p>
       {/if}
+      {#if data.overview}<p class="mt-2 line-clamp-4 text-sm text-muted-foreground">
+          {data.overview}
+        </p>{/if}
     </div>
   </div>
 {/snippet}
@@ -1230,9 +1234,6 @@
               style:display={editorTab === 'details' ? undefined : 'none'}
               class="grid min-w-0 gap-5"
             >
-              {#if item.entry.overview}
-                <p class="text-sm text-muted-foreground">{item.entry.overview}</p>
-              {/if}
               {#key item.entry.id}
                 <SharedMetadata
                   entryId={item.entry.id}
@@ -1241,6 +1242,26 @@
                   classifications={item.entry.classifications}
                 />
               {/key}
+              {#if administrator}
+                <CatalogAdmin
+                  entry={item.entry}
+                  request={(path, init) => library.request(path, init)}
+                  onupdated={async () => {
+                    await library.refresh(false);
+                    if (library.stale)
+                      throw new Error('Correction saved, but refresh failed. Retry refresh.');
+                    const updated = library.catalog.find((entry) => entry.id === item?.entry.id);
+                    if (updated && item && sourceItem && updated.format === item.entry.format) {
+                      item.entry = updated as never;
+                      sourceItem.entry = updated as never;
+                    }
+                  }}
+                  onremoved={async () => {
+                    discardAndClose();
+                    await library.refresh(false);
+                  }}
+                />
+              {/if}
               {#if refreshTarget && hasRefreshableReference(refreshTarget)}
                 <Button
                   variant="link"

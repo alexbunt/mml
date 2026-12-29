@@ -15,7 +15,7 @@ import {
   sql
 } from 'drizzle-orm';
 import type { z } from 'zod';
-import { db, type DbExecutor, type DbTransaction } from './db';
+import { db, lockCatalogRemoval, type DbExecutor, type DbTransaction } from './db';
 import { fetchJobs, fetchProviders } from './movie-schema';
 import { upstreamLimiter } from './upstream-limiter';
 
@@ -105,6 +105,8 @@ export async function lockJobLease(
   tx: DbTransaction,
   job: Pick<FetchJobRow, 'id' | 'leaseToken'>
 ): Promise<boolean> {
+  // Take the catalog gate before the lease, matching Removal's lock order.
+  await lockCatalogRemoval(tx);
   // Lock the lease through all catalog writes; expired owners must never publish.
   const [lease] = await tx
     .select({ id: fetchJobs.id })

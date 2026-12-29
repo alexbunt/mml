@@ -97,6 +97,7 @@ export class Library {
   private readGeneration = 0;
   private activeRefresh: Promise<void> | null = null;
   private catalogEtag: string | null = null;
+  private catalogSeenAt: string | null = null;
   private trackingEtag: string | null = null;
   private failedWrite?: () => Promise<unknown>;
   private failedWriteKey?: string;
@@ -218,6 +219,7 @@ export class Library {
       this.pendingMediaReload = null;
       this.activeRefresh = null;
       this.catalogEtag = null;
+      this.catalogSeenAt = null;
       this.trackingEtag = null;
       this.clearExplorers();
       window.removeEventListener('focus', focus);
@@ -229,6 +231,7 @@ export class Library {
     this.pendingMediaReload = null;
     this.activeRefresh = null;
     this.catalogEtag = null;
+    this.catalogSeenAt = null;
     this.trackingEtag = null;
     this.rows = [];
     this.catalog = [];
@@ -463,6 +466,7 @@ export class Library {
           }));
         }
         this.catalogEtag = catalogResult.etag;
+        this.catalogSeenAt = catalogRes.headers.get('X-MML-Catalog-Seen-At');
         this.trackingEtag = trackingResult.etag;
         this.customDefinitions = Array.isArray(customFields?.definitions)
           ? customFields.definitions
@@ -593,6 +597,7 @@ export class Library {
     if (this.pending) throw new Error('Another save is in progress.');
     const key = crypto.randomUUID();
     const payload = JSON.stringify(body);
+    const seenAt = path === 'catalog' || path === 'catalog/tv' ? this.catalogSeenAt : null;
     const send = async (): Promise<R> => {
       if (this.pending) throw new Error('Another save is in progress.');
       this.pending = true;
@@ -601,7 +606,11 @@ export class Library {
       try {
         const res = await this.request(path, {
           method,
-          headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+          headers: {
+            'Content-Type': 'application/json',
+            'Idempotency-Key': key,
+            ...(seenAt ? { 'X-MML-Catalog-Seen-At': seenAt } : {})
+          },
           body: payload
         });
         const data = await this.response<T>(res, 'Could not save changes.');

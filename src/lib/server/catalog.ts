@@ -25,9 +25,17 @@ import {
   type SeasonEntry,
   type SeriesEntry
 } from '../tv';
-import { db, type DbExecutor } from './db';
+import { db, lockCatalogRemoval, type DbExecutor } from './db';
 import { isAccessibleInAncestors, lockCatalogAncestors } from './catalog-visibility';
-import { catalog, catalogReferences, editions, fetchJobs, tracking } from './movie-schema';
+import {
+  catalog,
+  catalogReferences,
+  catalogRemovedReferences,
+  catalogRemovals,
+  editions,
+  fetchJobs,
+  tracking
+} from './movie-schema';
 import { enqueueFetchJobs, PRIORITY_IMPORT } from './fetch-queue';
 import type { TmdbEpisodeDetail, TmdbSeasonDetail, TmdbSeriesDetail } from './tmdb';
 
@@ -68,7 +76,7 @@ const aggregatedEditions = sql<Edition[]>`coalesce(
    '[]'::jsonb
  )`;
 
-export const catalogBaseColumns = {
+const rawCatalogBaseColumns = {
   id: catalog.id,
   format: catalog.format,
   title: catalog.title,
@@ -77,6 +85,24 @@ export const catalogBaseColumns = {
   overview: catalog.overview,
   classifications: catalog.classifications,
   metadata: catalog.metadata
+};
+
+export const catalogBaseColumns = {
+  ...rawCatalogBaseColumns,
+  title: sql<string>`case when ${catalog.corrections} ? 'title' then ${catalog.corrections}->>'title' else ${catalog.title} end`,
+  year: sql<
+    number | null
+  >`case when ${catalog.corrections} ? 'year' then (${catalog.corrections}->>'year')::integer else ${catalog.year} end`,
+  poster: sql<
+    string | null
+  >`case when ${catalog.corrections} ? 'poster' then ${catalog.corrections}->>'poster' else ${catalog.poster} end`,
+  overview: sql<string>`case when ${catalog.corrections} ? 'overview' then ${catalog.corrections}->>'overview' else ${catalog.overview} end`,
+  classifications: sql<
+    string[]
+  >`case when ${catalog.corrections} ? 'classifications' then array(select jsonb_array_elements_text(${catalog.corrections}->'classifications')) else ${catalog.classifications} end`,
+  metadata: sql<
+    CatalogEntry['metadata']
+  >`${catalog.metadata} || coalesce(${catalog.corrections}->'metadata', '{}'::jsonb)`
 };
 
 export type CatalogBaseRow = {
@@ -249,6 +275,7 @@ export async function lockCatalogClaims(
     ])
   ].sort();
   if (!keys.length) return;
+  await lockCatalogRemoval(tx);
   await tx.execute(
     sql`select pg_advisory_xact_lock(hashtextextended(k, 0)) from unnest(array[${sql.join(
       keys.map((key) => sql`${key}::text`),
@@ -279,7 +306,7 @@ export async function findCatalogClaims(
   }
   if (!matchedIds.size) return [];
   const rows = await tx
-    .select(catalogBaseColumns)
+    .select(rawCatalogBaseColumns)
     .from(catalog)
     .where(inArray(catalog.id, [...matchedIds]));
   return hydrateCatalogEntries(tx, rows);
@@ -352,7 +379,13 @@ export async function writeCatalogEntry(tx: DbExecutor, proposed: CatalogEntry) 
   }
   const entry = current ? extendEntry(current, next) : next;
   if (!entry) return identityConflict;
-  if (entry === current) return { entry };
+  if (entry === current) {
+    const [saved] = await tx
+      .select(catalogEntryColumns)
+      .from(catalog)
+      .where(eq(catalog.id, entry.id));
+    return { entry: saved as CatalogEntry };
+  }
 
   let addedEditions = entry.editions;
   if (current && addedEditions?.length) {
@@ -741,7 +774,8 @@ export async function importTmdbTvSeries(
   tx: DbExecutor,
   detail: TmdbSeriesDetail,
   refreshedAt: string | undefined,
-  queueSeasons = true
+  queueSeasons = true,
+  includeRemovedParts = false
 ) {
   const proposedSeriesId = crypto.randomUUID().toLowerCase();
   await lockCatalogClaims(tx, [proposedSeriesId], detail.series.references);
@@ -762,16 +796,49 @@ export async function importTmdbTvSeries(
   if (seasonIds.length || allSeasonRefs.length) {
     await lockCatalogClaims(tx, seasonIds, allSeasonRefs);
   }
+  const removedSeasons = seasonIds.length
+    ? await tx
+        .select({ id: catalogRemovals.id })
+        .from(catalogRemovals)
+        .where(inArray(catalogRemovals.id, seasonIds))
+    : [];
+  const removedSeasonIds = new Set(removedSeasons.map((row) => row.id));
   const allSeasonClaims =
     seasonIds.length || allSeasonRefs.length
       ? await findCatalogClaims(tx, seasonIds, allSeasonRefs)
       : [];
+  const removedSeasonRefs = allSeasonRefs.length
+    ? await tx
+        .select()
+        .from(catalogRemovedReferences)
+        .where(
+          or(
+            ...allSeasonRefs.map((ref) =>
+              and(
+                eq(catalogRemovedReferences.provider, ref.provider),
+                eq(catalogRemovedReferences.mediaType, ref.mediaType),
+                eq(catalogRemovedReferences.externalId, ref.externalId)
+              )
+            )
+          )
+        )
+    : [];
+  const removedSeasonRefKeys = new Set(removedSeasonRefs.map(providerReferenceKey));
 
   // Reconcile every season before writing anything so a conflict leaves zero partial rows.
   const seasonClaimsIndex = indexCatalogClaims(allSeasonClaims);
   const seasonPlans: Array<Exclude<ReturnType<typeof reconcileTmdbSeason>, { kind: 'conflict' }>> =
     [];
   for (let i = 0; i < detail.seasons.length; i++) {
+    if (
+      !includeRemovedParts &&
+      !allSeasonClaims.some((claim) => claim.id === seasonIds[i]) &&
+      (removedSeasonIds.has(seasonIds[i]) ||
+        detail.seasons[i].references.some((ref) =>
+          removedSeasonRefKeys.has(providerReferenceKey(ref))
+        ))
+    )
+      continue;
     const seasonPlan = reconcileTmdbSeason(
       seriesId,
       seasonIds[i],
@@ -900,9 +967,16 @@ export async function importTmdbTvSeason(
   tx: DbExecutor,
   seasonId: string,
   episodes: readonly TmdbEpisodeDetail[],
-  expectedRevision?: number
+  expectedRevision?: number,
+  includeRemovedParts = false
 ) {
-  const saved = await persistTmdbTvSeason(tx, seasonId, episodes, expectedRevision);
+  const saved = await persistTmdbTvSeason(
+    tx,
+    seasonId,
+    episodes,
+    expectedRevision,
+    includeRemovedParts
+  );
   if (saved.status !== undefined) return saved;
 
   const savedEpisodeRows = await tx
@@ -918,7 +992,8 @@ export async function persistTmdbTvSeason(
   tx: DbExecutor,
   seasonId: string,
   episodes: readonly TmdbEpisodeDetail[],
-  expectedRevision?: number
+  expectedRevision?: number,
+  includeRemovedParts = false
 ) {
   const normalizedSeasonId = seasonId.toLowerCase();
   const episodeIds = await Promise.all(
@@ -941,7 +1016,31 @@ export async function persistTmdbTvSeason(
     }
   }
 
+  const removedEpisodes = episodeIds.length
+    ? await tx
+        .select({ id: catalogRemovals.id })
+        .from(catalogRemovals)
+        .where(inArray(catalogRemovals.id, episodeIds))
+    : [];
+  const removedEpisodeIds = new Set(removedEpisodes.map((row) => row.id));
   const claims = await findCatalogClaims(tx, [normalizedSeasonId, ...episodeIds], allRefs);
+  const removedRefs = allRefs.length
+    ? await tx
+        .select()
+        .from(catalogRemovedReferences)
+        .where(
+          or(
+            ...allRefs.map((ref) =>
+              and(
+                eq(catalogRemovedReferences.provider, ref.provider),
+                eq(catalogRemovedReferences.mediaType, ref.mediaType),
+                eq(catalogRemovedReferences.externalId, ref.externalId)
+              )
+            )
+          )
+        )
+    : [];
+  const removedRefKeys = new Set(removedRefs.map(providerReferenceKey));
   const claimsIndex = indexCatalogClaims(claims);
   const season = claimsIndex.byId.get(normalizedSeasonId);
   if (!season || season.format !== 'season') {
@@ -953,6 +1052,16 @@ export async function persistTmdbTvSeason(
     Exclude<ReturnType<typeof reconcileTmdbEpisode>, { kind: 'conflict' }>
   > = [];
   for (let i = 0; i < episodes.length; i++) {
+    if (
+      !includeRemovedParts &&
+      !claimsIndex.byId.has(episodeIds[i]) &&
+      (removedEpisodeIds.has(episodeIds[i]) ||
+        episodes[i].references.some((ref) => removedRefKeys.has(providerReferenceKey(ref))))
+    ) {
+      removedEpisodeIds.add(episodeIds[i]);
+      continue;
+    }
+    removedEpisodeIds.delete(episodeIds[i]);
     const plan = reconcileTmdbEpisode(normalizedSeasonId, episodeIds[i], episodes[i], claimsIndex);
     if (plan.kind === 'conflict') return identityConflict;
     episodePlans.push(plan);
@@ -998,7 +1107,9 @@ export async function persistTmdbTvSeason(
     ...season,
     metadata: {
       ...season.metadata,
-      loadedEpisodeNumbers: episodes.map((episode) => episode.number)
+      loadedEpisodeNumbers: episodes
+        .filter((_, index) => !removedEpisodeIds.has(episodeIds[index]))
+        .map((episode) => episode.number)
     }
   }) as SeasonEntry;
   await tx
@@ -1014,5 +1125,9 @@ export async function persistTmdbTvSeason(
       )
     );
 
-  return { season: updatedSeason };
+  const [savedSeason] = await tx
+    .select(catalogEntryColumns)
+    .from(catalog)
+    .where(eq(catalog.id, updatedSeason.id));
+  return { season: savedSeason as SeasonEntry };
 }

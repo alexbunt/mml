@@ -152,11 +152,17 @@ describe('Editor.svelte', () => {
     expect(screen.getByRole('tabpanel', { name: 'Details' })).toBeTruthy();
 
     await fireEvent.click(screen.getByRole('tab', { name: 'Tracking' }));
+    expect(
+      screen.getByText('Linguistics meets first contact.').closest('[role="tabpanel"]')
+    ).toBeNull();
     const tags = screen.getByLabelText<HTMLInputElement>('Tags');
     await fireEvent.input(tags, { target: { value: 'unfinished tag' } });
     await fireEvent.change(screen.getByLabelText('Priority'), { target: { value: 'high' } });
 
     await fireEvent.click(screen.getByRole('tab', { name: 'Reviews' }));
+    expect(
+      screen.getByText('Linguistics meets first contact.').closest('[role="tabpanel"]')
+    ).toBeNull();
     await fireEvent.input(screen.getByLabelText('Review'), { target: { value: 'My draft' } });
     await fireEvent.click(screen.getByRole('tab', { name: 'Details' }));
     await vi.advanceTimersByTimeAsync(250);

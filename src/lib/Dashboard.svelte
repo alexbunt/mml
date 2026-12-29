@@ -30,6 +30,7 @@
   import { Library } from './library.svelte';
   import DashboardList from './DashboardList.svelte';
   import ExplorerFields from './ExplorerFields.svelte';
+  import CatalogManagement from './CatalogManagement.svelte';
   import MediaExplorer from './MediaExplorer.svelte';
   import MediaPoster from './MediaPoster.svelte';
   import ExplorerPresets, { type PresetDialogMode } from './ExplorerPresets.svelte';
@@ -73,6 +74,7 @@
     { format: 'movie' | 'series' | 'season' | 'episode' }
   > | null>(null);
   let accountOpen = $state(false);
+  let catalogManagementOpen = $state(false);
   let editorTrigger: HTMLElement | null = null;
   let customSettingsOpen = $state(false);
   let fieldAvailabilityOpen = $state(false);
@@ -422,6 +424,9 @@
             <Columns3 size={15} />Explorer fields
           </DropdownMenu.Item>
           {#if user.admin === true}
+            <DropdownMenu.Item onSelect={() => (catalogManagementOpen = true)}>
+              <LibraryBig size={15} />Manage Catalog
+            </DropdownMenu.Item>
             <DropdownMenu.Item
               class={tab === 'Admin' ? 'bg-primary/10 text-primary' : ''}
               onSelect={() => {
@@ -849,6 +854,10 @@
     </Button>
   </div>
 {/snippet}
+
+{#if user.admin === true}
+  <CatalogManagement bind:open={catalogManagementOpen} {library} />
+{/if}
 
 {#if presetDialog}
   <ExplorerPresets

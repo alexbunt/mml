@@ -24,12 +24,17 @@ import {
   findCatalogClaims,
   importTmdbTvSeason,
   importTmdbTvSeries,
+  lockCatalogClaims,
   writeCatalogEntry
 } from '../src/lib/server/catalog';
-import { user } from '../src/lib/server/auth-schema';
+import { administration, user } from '../src/lib/server/auth-schema';
+import { customFieldDefinitions, customFieldValues } from '../src/lib/server/custom-fields-schema';
 import { db } from '../src/lib/server/db';
 import {
   catalog,
+  catalogMutations,
+  catalogRemovedReferences,
+  catalogRemovals,
   explorerMutations,
   explorerPresets,
   fetchJobs,
@@ -92,7 +97,13 @@ function get(path: Resource, account: Account, etag?: string) {
   });
 }
 
-function mutate(path: Resource, account: Account, body: unknown, key = crypto.randomUUID()) {
+function mutate(
+  path: Resource,
+  account: Account,
+  body: unknown,
+  key = crypto.randomUUID(),
+  seenAt?: string
+) {
   return fetch(`${origin}/api/${path}`, {
     method: path === 'catalog' ? 'POST' : 'PUT',
     headers: {
@@ -100,7 +111,8 @@ function mutate(path: Resource, account: Account, body: unknown, key = crypto.ra
       origin,
       'Content-Type': 'application/json',
       'X-MML-User': account.id,
-      'Idempotency-Key': key
+      'Idempotency-Key': key,
+      ...(seenAt ? { 'X-MML-Catalog-Seen-At': seenAt } : {})
     },
     body: JSON.stringify(body)
   });
@@ -220,6 +232,264 @@ function part(format: PartEntry['format'], title: string, parentId: string, numb
 async function save(account: Account, entry: CatalogEntry, track = false) {
   return json<CatalogResult>(await mutate('catalog', account, { entry, track }));
 }
+
+async function removeTestAdministrator(id: string) {
+  await db.transaction(async (tx) => {
+    const [state] = await tx.select().from(administration).for('update');
+    const users = await tx.select({ id: user.id }).from(user);
+    const restore = state.administratorCount === 1 && users.length === 1 && users[0]?.id === id;
+    if (restore) await tx.update(administration).set({ administratorCount: 2 });
+    await tx.delete(user).where(eq(user.id, id));
+    if (restore)
+      await tx.update(administration).set({ administratorCount: null, bootstrapPending: true });
+  });
+}
+
+test.skipIf(!integration)(
+  'administrator Removal cascades hierarchy and rejects stale catalog replay',
+  async () => {
+    const admin = await registerUser();
+    const ordinary = await registerUser();
+    const ids: string[] = [];
+    const remove = (account: Account, id: string) =>
+      fetch(`${origin}/api/admin/catalog/${id}`, {
+        method: 'DELETE',
+        headers: { cookie: account.cookie, origin, 'X-MML-User': account.id }
+      });
+    try {
+      await db.update(user).set({ admin: true }).where(eq(user.id, admin.id));
+      const edition = { id: crypto.randomUUID(), title: 'Edition' };
+      const root = { ...series('Removal hierarchy'), editions: [edition] };
+      const key = crypto.randomUUID();
+      const payload = { entry: root, track: true };
+      const staleRead = await get('catalog', ordinary);
+      const staleToken = staleRead.headers.get('X-MML-Catalog-Seen-At')!;
+      await json<CatalogResult>(await mutate('catalog', ordinary, payload, key));
+      ids.push(root.id);
+      const season = (await save(ordinary, part('season', 'Season', root.id))).entry;
+      ids.push(season.id);
+      const episode = (await save(ordinary, part('episode', 'Episode', season.id), true)).entry;
+      ids.push(episode.id);
+      const fieldId = crypto.randomUUID();
+      await db.insert(customFieldDefinitions).values({
+        userId: ordinary.id,
+        id: fieldId,
+        label: 'Private annotation',
+        type: 'text',
+        position: 0,
+        version: 1
+      });
+      await db.insert(customFieldValues).values({
+        userId: ordinary.id,
+        entryId: episode.id,
+        fieldId,
+        value: 'private annotation value',
+        version: 1
+      });
+      const management = await fetch(`${origin}/api/admin/catalog`, {
+        headers: { cookie: admin.cookie, origin, 'X-MML-User': admin.id }
+      });
+      expect(await management.text()).not.toContain('private annotation value');
+      const tracked = (await save(admin, episode, true)).library!.tracking;
+      const trackingKey = crypto.randomUUID();
+      expect((await mutate('tracking', admin, tracked, trackingKey)).status).toBe(200);
+      const owned = { editionId: edition.id, owned: true };
+      const ownershipKey = crypto.randomUUID();
+      expect((await mutate('ownership', ordinary, owned, ownershipKey)).status).toBe(200);
+      const tvKey = crypto.randomUUID();
+      await db.insert(catalogMutations).values({
+        userId: ordinary.id,
+        id: tvKey,
+        entryId: root.id,
+        collect: false,
+        kind: 'catalog-tv'
+      });
+
+      expect((await remove(ordinary, root.id)).status).toBe(403);
+      const locked = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const pendingChild = db.transaction(async (tx) => {
+        await lockCatalogClaims(tx, [root.id], []);
+        locked.resolve();
+        await release.promise;
+        return writeCatalogEntry(tx, part('season', 'Concurrent season', root.id, 2));
+      });
+      await locked.promise;
+      const removal = remove(admin, root.id);
+      release.resolve();
+      const child = await pendingChild;
+      if ('entry' in child && child.entry) ids.push(child.entry.id);
+      else throw new Error(child.message);
+      expect((await removal).status).toBe(204);
+      expect((await remove(admin, root.id)).status).toBe(404);
+      expect((await mutate('catalog', ordinary, payload, key)).status).toBe(404);
+      expect((await mutate('catalog', ordinary, payload)).status).toBe(409);
+      expect(
+        (await mutate('catalog', ordinary, payload, crypto.randomUUID(), staleToken)).status
+      ).toBe(409);
+      const tvReplay = await fetch(`${origin}/api/catalog/tv`, {
+        method: 'POST',
+        headers: {
+          cookie: ordinary.cookie,
+          origin,
+          'X-MML-User': ordinary.id,
+          'Content-Type': 'application/json',
+          'Idempotency-Key': tvKey
+        },
+        body: JSON.stringify({ tmdbId: 1, track: false })
+      });
+      expect(tvReplay.status).toBe(404);
+      expect((await mutate('tracking', admin, tracked, trackingKey)).status).toBe(404);
+      expect((await mutate('ownership', ordinary, owned, ownershipKey)).status).toBe(404);
+      expect(
+        await db.select().from(customFieldValues).where(eq(customFieldValues.entryId, episode.id))
+      ).toEqual([]);
+      expect(await json<string[]>(await get('ownership', ordinary))).not.toContain(edition.id);
+      const freshRead = await get('catalog', ordinary);
+      const freshToken = freshRead.headers.get('X-MML-Catalog-Seen-At')!;
+      const entries = await json<CatalogEntry[]>(freshRead);
+      expect(entries.some((entry) => ids.includes(entry.id))).toBe(false);
+      for (const account of [admin, ordinary]) {
+        const library = await json<LibraryEntry[]>(await get('tracking', account));
+        expect(library.some((item) => ids.includes(item.entry.id))).toBe(false);
+      }
+      expect(
+        (await db.select().from(catalogRemovals).where(eq(catalogRemovals.id, episode.id))).length
+      ).toBe(1);
+      expect(
+        (await mutate('catalog', ordinary, payload, crypto.randomUUID(), freshToken)).status
+      ).toBe(200);
+    } finally {
+      if (ids[0]) await remove(admin, ids[0]);
+      for (const id of ids) await db.delete(catalogRemovals).where(eq(catalogRemovals.id, id));
+      await db.delete(user).where(eq(user.id, ordinary.id));
+      await removeTestAdministrator(admin.id);
+    }
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  'removing a volume preserves chapters linked to their series',
+  async () => {
+    const admin = await registerUser();
+    let rootId: string | undefined;
+    let volumeId: string | undefined;
+    const remove = (id: string) =>
+      fetch(`${origin}/api/admin/catalog/${id}`, {
+        method: 'DELETE',
+        headers: { cookie: admin.cookie, origin, 'X-MML-User': admin.id }
+      });
+    try {
+      await db.update(user).set({ admin: true }).where(eq(user.id, admin.id));
+      const root = (await save(admin, series('Series with volume'))).entry;
+      rootId = root.id;
+      const volume = (await save(admin, part('volume', 'Volume', root.id))).entry;
+      volumeId = volume.id;
+      const chapter = part('chapter', 'Chapter', root.id);
+      chapter.metadata = { ...chapter.metadata, volumeId: volume.id };
+      const tracked = (await save(admin, chapter, true)).entry;
+      expect((await remove(volume.id)).status).toBe(204);
+      const catalogRows = await json<CatalogEntry[]>(await get('catalog', admin));
+      const remaining = catalogRows.find((row) => row.id === tracked.id);
+      expect(remaining?.metadata).toMatchObject({ parentId: root.id });
+      expect(remaining?.metadata).not.toHaveProperty('volumeId');
+      expect(
+        (await json<LibraryEntry[]>(await get('tracking', admin))).some(
+          (row) => row.entry.id === tracked.id
+        )
+      ).toBe(true);
+    } finally {
+      if (rootId) await remove(rootId);
+      if (volumeId) await db.delete(catalogRemovals).where(eq(catalogRemovals.id, volumeId));
+      if (rootId) await db.delete(catalogRemovals).where(eq(catalogRemovals.id, rootId));
+      await removeTestAdministrator(admin.id);
+    }
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  'season imports do not resurrect a removed episode',
+  async () => {
+    const admin = await registerUser();
+    let rootId: string | undefined;
+    let seasonId: string | undefined;
+    let episodeId: string | undefined;
+    const tmdbEpisodeId = Math.floor(Math.random() * 1_000_000_000) + 1;
+    const remove = (id: string) =>
+      fetch(`${origin}/api/admin/catalog/${id}`, {
+        method: 'DELETE',
+        headers: { cookie: admin.cookie, origin, 'X-MML-User': admin.id }
+      });
+    try {
+      await db.update(user).set({ admin: true }).where(eq(user.id, admin.id));
+      const root = (await save(admin, series('Removal import'))).entry;
+      rootId = root.id;
+      const season = (await save(admin, part('season', 'Season', root.id))).entry;
+      seasonId = season.id;
+      const imported = tvSeasonDetail.parse({
+        id: 98765,
+        season_number: 1,
+        episodes: [
+          {
+            id: tmdbEpisodeId,
+            episode_number: 1,
+            name: 'Episode',
+            air_date: null,
+            runtime: null,
+            overview: ''
+          }
+        ]
+      });
+      const initial = await db.transaction((tx) =>
+        importTmdbTvSeason(tx, season.id, imported.episodes)
+      );
+      if (!('episodes' in initial)) throw new Error(initial.message);
+      episodeId = initial.episodes[0].id;
+      expect((await remove(episodeId)).status).toBe(204);
+      const refreshed = await db.transaction((tx) =>
+        importTmdbTvSeason(tx, season.id, imported.episodes)
+      );
+      if (!('episodes' in refreshed)) throw new Error(refreshed.message);
+      expect(refreshed.episodes.some((episode) => episode.id === episodeId)).toBe(false);
+      const renumbered = await db.transaction((tx) =>
+        importTmdbTvSeason(
+          tx,
+          season.id,
+          imported.episodes.map((episode) => ({ ...episode, number: 2 }))
+        )
+      );
+      if (!('episodes' in renumbered)) throw new Error(renumbered.message);
+      expect(renumbered.episodes).toEqual([]);
+      const fresh = await get('catalog', admin);
+      const token = fresh.headers.get('X-MML-Catalog-Seen-At')!;
+      const restored = await json<CatalogResult>(
+        await mutate(
+          'catalog',
+          admin,
+          {
+            entry: part('episode', 'Restored', season.id),
+            track: false
+          },
+          crypto.randomUUID(),
+          token
+        )
+      );
+      expect(restored.entry.id).toBe(episodeId);
+    } finally {
+      if (rootId) await remove(rootId);
+      if (episodeId) await db.delete(catalogRemovals).where(eq(catalogRemovals.id, episodeId));
+      await db
+        .delete(catalogRemovedReferences)
+        .where(eq(catalogRemovedReferences.externalId, String(tmdbEpisodeId)));
+      if (seasonId) await db.delete(catalogRemovals).where(eq(catalogRemovals.id, seasonId));
+      if (rootId) await db.delete(catalogRemovals).where(eq(catalogRemovals.id, rootId));
+      await removeTestAdministrator(admin.id);
+    }
+  },
+  20000
+);
 
 test.skipIf(!integration)('Reviews are isolated, retained and conflict-safe', async () => {
   const alice = await registerUser();

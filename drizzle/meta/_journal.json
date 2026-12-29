@@ -162,6 +162,34 @@
       "when": 1798565395117,
       "tag": "0022_small_wildside",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1798568366108,
+      "tag": "0023_solid_piledriver",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798568411369,
+      "tag": "0024_tiny_otto_octavius",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798568697775,
+      "tag": "0025_red_newton_destine",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798568859304,
+      "tag": "0026_amazing_darkhawk",
+      "breakpoints": true
     }
   ]
 }

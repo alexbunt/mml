@@ -135,7 +135,7 @@ export async function refreshTmdbSeries(
         const savedSeason = series.seasons.find(
           (entry) => entry.metadata.number === season.seasonNumber
         );
-        if (!savedSeason) throw new PermanentRefreshError('TMDB season identity conflict.');
+        if (!savedSeason) continue;
         const saved = await persistTmdbTvSeason(tx, savedSeason.id, season.episodes);
         if ('status' in saved) throw new PermanentRefreshError(saved.message);
         if (shortSeasons.has(season.seasonNumber)) {

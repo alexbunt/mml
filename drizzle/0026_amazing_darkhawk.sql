@@ -1,0 +1,1 @@
+ALTER TABLE "catalog_removals" ADD COLUMN "removed_at" timestamp with time zone DEFAULT clock_timestamp() NOT NULL;
