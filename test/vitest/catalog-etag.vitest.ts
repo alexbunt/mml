@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CatalogEntry } from '../../src/lib/catalog';
 import { db } from '../../src/lib/server/db';
+import { catalogReferences, editions } from '../../src/lib/server/movie-schema';
 import { GET as getCatalog } from '../../src/routes/api/catalog/+server';
 
 const movie: CatalogEntry = {
@@ -24,16 +25,53 @@ function mockCatalogDb(getRows: () => DbRow[]) {
     selects.push(fields ?? {});
     const isMetaOnly = fields !== undefined && 'id' in fields && !('entry' in fields);
     return {
-      from: () => ({
-        where: () => ({
-          orderBy: async () => {
-            const current = getRows();
-            return isMetaOnly
-              ? current.map((row) => ({ id: row.entry.id, revision: row.revision }))
-              : current;
-          }
-        })
-      })
+      from: (table: unknown) => {
+        if (table === catalogReferences) {
+          return {
+            orderBy: async () =>
+              getRows().flatMap(({ entry }) =>
+                entry.references.map((ref) => ({ catalogId: entry.id, ...ref }))
+              )
+          };
+        }
+        if (table === editions) {
+          return {
+            orderBy: async () =>
+              getRows().flatMap(({ entry }) =>
+                (entry.editions ?? []).map((edition) => ({
+                  entryId: entry.id,
+                  id: edition.id,
+                  title: edition.title,
+                  runtime: edition.runtime ?? null,
+                  pages: edition.pages ?? null,
+                  identifiers: edition.identifiers ?? null
+                }))
+              )
+          };
+        }
+        return {
+          where: () => ({
+            orderBy: async () => {
+              const current = getRows();
+              return isMetaOnly
+                ? current.map((row) => ({ id: row.entry.id, revision: row.revision }))
+                : current.map(({ entry, revision }) => ({
+                    entry: {
+                      id: entry.id,
+                      format: entry.format,
+                      title: entry.title,
+                      year: entry.year,
+                      poster: entry.poster,
+                      overview: entry.overview,
+                      classifications: entry.classifications,
+                      metadata: entry.metadata
+                    },
+                    revision
+                  }));
+            }
+          })
+        };
+      }
     };
   }) as unknown as typeof db.select);
   return selects;
@@ -60,7 +98,7 @@ describe('GET /api/catalog ETag pre-check', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('etag')).toMatch(/^W\/"catalog-[0-9a-f]{64}"$/);
     expect(await response.json()).toEqual([movie]);
-    expect(selects).toHaveLength(1);
+    expect(selects).toHaveLength(3);
     expect(Object.keys(selects[0]).sort()).toEqual(['entry', 'revision']);
   });
 
@@ -97,7 +135,7 @@ describe('GET /api/catalog ETag pre-check', () => {
     const secondEtag = refreshed.headers.get('etag')!;
     expect(secondEtag).not.toBe(firstEtag);
     expect(await refreshed.json()).toEqual([updated]);
-    expect(selects).toHaveLength(2);
+    expect(selects).toHaveLength(4);
     expect(Object.keys(selects[0]).sort()).toEqual(['id', 'revision']);
     expect(Object.keys(selects[1]).sort()).toEqual(['entry', 'revision']);
 

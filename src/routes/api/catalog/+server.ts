@@ -4,7 +4,12 @@ import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { catalogEntrySchema, type CatalogEntry } from '#lib/catalog.ts';
 import { jsonError, parseIdempotentBody } from '#lib/server/api.ts';
-import { catalogEntryColumns, writeCatalogEntry } from '#lib/server/catalog.ts';
+import {
+  catalogBaseColumns,
+  catalogEntryColumns,
+  hydrateCatalogEntries,
+  writeCatalogEntry
+} from '#lib/server/catalog.ts';
 import {
   createCatalogMembership,
   replayCatalogMembership
@@ -33,15 +38,17 @@ export const GET: RequestHandler = async ({ request }) => {
     if (match === etag) return new Response(null, { status: 304, headers: { etag } });
   }
   const rows = await db
-    .select({ entry: catalogEntryColumns, revision: catalog.revision })
+    .select({ entry: catalogBaseColumns, revision: catalog.revision })
     .from(catalog)
     .where(unblockedCatalogCondition)
     .orderBy(catalog.id);
-  const etag = catalogEtag(rows.map((row) => ({ id: row.entry.id, revision: row.revision })));
-  return Response.json(
-    rows.map((row) => row.entry as CatalogEntry),
-    { headers: { etag } }
+  const entries = await hydrateCatalogEntries(
+    db,
+    rows.map((row) => row.entry),
+    { fullTable: true }
   );
+  const etag = catalogEtag(rows.map((row) => ({ id: row.entry.id, revision: row.revision })));
+  return Response.json(entries, { headers: { etag } });
 };
 
 export const POST: RequestHandler = async ({ request, locals }) => {

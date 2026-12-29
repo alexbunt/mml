@@ -1,5 +1,5 @@
 import type { RequestHandler } from '@sveltejs/kit';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   customFieldApplies,
@@ -172,25 +172,39 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       result = { definition: mutation.definition, affectedEntries: 0 };
       parts.push({ fieldId: mutation.definition.id, response: result });
     } else if (mutation.kind === 'reorder-definitions') {
+      const definitionsById = new Map(definitions.map((definition) => [definition.id, definition]));
       if (
         mutation.fields.length !== definitions.length ||
         new Set(mutation.fields.map((field) => field.id)).size !== definitions.length ||
-        mutation.fields.some(
-          (field) =>
-            !definitions.some(
-              (definition) => definition.id === field.id && definition.version === field.version
-            )
-        )
+        mutation.fields.some((field) => definitionsById.get(field.id)?.version !== field.version)
       )
         return jsonError('Definitions changed.', 409);
+      const updates: { id: string; position: number; version: number }[] = [];
       for (const [position, field] of mutation.fields.entries()) {
         if (definitions[position].id === field.id) continue;
-        await tx
-          .update(customFieldDefinitions)
-          .set({ position, version: field.version + 1 })
-          .where(
-            and(eq(customFieldDefinitions.userId, userId), eq(customFieldDefinitions.id, field.id))
-          );
+        updates.push({ id: field.id, position, version: field.version + 1 });
+      }
+      if (updates.length) {
+        await tx.execute(sql`
+          update ${customFieldDefinitions}
+          set position = next.position, version = next.version
+          from unnest(
+            array[${sql.join(
+              updates.map((u) => sql`${u.id}::uuid`),
+              sql`, `
+            )}],
+            array[${sql.join(
+              updates.map((u) => sql`${u.position}::integer`),
+              sql`, `
+            )}],
+            array[${sql.join(
+              updates.map((u) => sql`${u.version}::integer`),
+              sql`, `
+            )}]
+          ) as next(id, position, version)
+          where ${customFieldDefinitions}.user_id = ${userId}
+            and ${customFieldDefinitions}.id = next.id
+        `);
       }
       const reordered = await definitionsWithCounts(tx, userId);
       result = { definitions: reordered };
@@ -238,16 +252,23 @@ export const POST: RequestHandler = async ({ request, locals }) => {
           .delete(customFieldDefinitions)
           .where(and(eq(customFieldDefinitions.userId, userId), eq(customFieldDefinitions.id, id)));
         const remaining = definitions.filter((field) => field.id !== id);
-        for (const [position, field] of remaining.entries()) {
-          await tx
-            .update(customFieldDefinitions)
-            .set({ position })
-            .where(
-              and(
-                eq(customFieldDefinitions.userId, userId),
-                eq(customFieldDefinitions.id, field.id)
-              )
-            );
+        if (remaining.length) {
+          await tx.execute(sql`
+            update ${customFieldDefinitions}
+            set position = next.position
+            from unnest(
+              array[${sql.join(
+                remaining.map((field) => sql`${field.id}::uuid`),
+                sql`, `
+              )}],
+              array[${sql.join(
+                remaining.map((_, position) => sql`${position}::integer`),
+                sql`, `
+              )}]
+            ) as next(id, position)
+            where ${customFieldDefinitions}.user_id = ${userId}
+              and ${customFieldDefinitions}.id = next.id
+          `);
         }
         result = { affectedEntries };
         affectedCount = affectedEntries;
@@ -277,18 +298,26 @@ export const POST: RequestHandler = async ({ request, locals }) => {
                   eq(customFieldMutationParts.fieldId, id)
                 )
               );
-            for (const receipt of receipts) {
-              if (responseReferencesRemovedOptions(receipt.response, removedIds)) {
-                await tx
-                  .delete(customFieldMutationParts)
-                  .where(
-                    and(
-                      eq(customFieldMutationParts.userId, userId),
-                      eq(customFieldMutationParts.mutationId, receipt.mutationId),
-                      eq(customFieldMutationParts.position, receipt.position)
-                    )
-                  );
-              }
+            const toDelete = receipts.filter((receipt) =>
+              responseReferencesRemovedOptions(receipt.response, removedIds)
+            );
+            if (toDelete.length) {
+              await tx.execute(sql`
+                delete from ${customFieldMutationParts}
+                using unnest(
+                  array[${sql.join(
+                    toDelete.map((r) => sql`${r.mutationId}::uuid`),
+                    sql`, `
+                  )}],
+                  array[${sql.join(
+                    toDelete.map((r) => sql`${r.position}::integer`),
+                    sql`, `
+                  )}]
+                ) as stale(mutation_id, position)
+                where ${customFieldMutationParts}.user_id = ${userId}
+                  and ${customFieldMutationParts}.mutation_id = stale.mutation_id
+                  and ${customFieldMutationParts}.position = stale.position
+              `);
             }
           }
         }

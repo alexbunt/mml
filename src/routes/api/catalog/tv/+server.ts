@@ -9,10 +9,13 @@ import {
   replayCatalogMembership
 } from '#lib/server/catalog-membership.ts';
 import {
+  catalogBaseColumns,
   catalogEntryColumns,
   findCatalogClaims,
+  hydrateCatalogEntries,
   importTmdbTvSeason,
   importTmdbTvSeries,
+  indexCatalogClaims,
   lockCatalogClaims,
   reconcileTmdbEpisode,
   reconcileTmdbSeason,
@@ -142,16 +145,15 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         if (previous.kind === 'catalog-tv' && previous.payload && previous.payload !== payload)
           throw new ImportConflict('Mutation ID already used for a different operation.', 409);
         const entry = previous.entry as CatalogEntry;
-        const seasons = (await tx
-          .select(catalogEntryColumns)
+        const seasonRows = await tx
+          .select(catalogBaseColumns)
           .from(catalog)
-          .where(
-            and(eq(catalog.parentId, entry.id), eq(catalog.format, 'season'))
-          )) as SeasonEntry[];
+          .where(and(eq(catalog.parentId, entry.id), eq(catalog.format, 'season')));
+        const seasons = (await hydrateCatalogEntries(tx, seasonRows)) as SeasonEntry[];
         seasons.sort((a, b) => a.metadata.number - b.metadata.number);
-        const episodes = seasons.length
-          ? ((await tx
-              .select(catalogEntryColumns)
+        const episodeRows = seasons.length
+          ? await tx
+              .select(catalogBaseColumns)
               .from(catalog)
               .where(
                 and(
@@ -161,8 +163,9 @@ export const POST: RequestHandler = async ({ request, locals }) => {
                   ),
                   eq(catalog.format, 'episode')
                 )
-              )) as EpisodeEntry[])
+              )
           : [];
+        const episodes = (await hydrateCatalogEntries(tx, episodeRows)) as EpisodeEntry[];
         return {
           entry,
           seasons,
@@ -253,17 +256,17 @@ export const POST: RequestHandler = async ({ request, locals }) => {
           seriesPlan.kind === 'update' &&
           matches(root, seriesPlan.entry);
         if (complete) {
-          seasons = seasonIds.length
-            ? ((await tx
-                .select(catalogEntryColumns)
+          const allClaimsIndex = indexCatalogClaims(allClaims);
+          const seasonRows = seasonIds.length
+            ? await tx
+                .select(catalogBaseColumns)
                 .from(catalog)
-                .where(
-                  and(inArray(catalog.id, seasonIds), eq(catalog.format, 'season'))
-                )) as SeasonEntry[])
+                .where(and(inArray(catalog.id, seasonIds), eq(catalog.format, 'season')))
             : [];
-          episodes = seasons.length
-            ? ((await tx
-                .select(catalogEntryColumns)
+          seasons = (await hydrateCatalogEntries(tx, seasonRows)) as SeasonEntry[];
+          const episodeRows = seasons.length
+            ? await tx
+                .select(catalogBaseColumns)
                 .from(catalog)
                 .where(
                   and(
@@ -273,12 +276,13 @@ export const POST: RequestHandler = async ({ request, locals }) => {
                     ),
                     eq(catalog.format, 'episode')
                   )
-                )) as EpisodeEntry[])
+                )
             : [];
+          episodes = (await hydrateCatalogEntries(tx, episodeRows)) as EpisodeEntry[];
           for (let i = 0; i < detail.seasons.length && complete; i++) {
             const candidate = detail.seasons[i];
             const season = seasons.find((item) => item.id === seasonIds[i]);
-            const plan = reconcileTmdbSeason(snapshot.id, seasonIds[i], candidate, allClaims);
+            const plan = reconcileTmdbSeason(snapshot.id, seasonIds[i], candidate, allClaimsIndex);
             const inventory = seasonDetails.find((item) => item.seasonNumber === candidate.number)!;
             const seasonEpisodes = episodes.filter(
               (item) => item.metadata.parentId === seasonIds[i]
@@ -296,7 +300,12 @@ export const POST: RequestHandler = async ({ request, locals }) => {
               if (!complete) break;
               const episodeId = await partId(seasonIds[i], 'episode', episode.number);
               const existing = seasonEpisodes.find((item) => item.id === episodeId);
-              const episodePlan = reconcileTmdbEpisode(seasonIds[i], episodeId, episode, allClaims);
+              const episodePlan = reconcileTmdbEpisode(
+                seasonIds[i],
+                episodeId,
+                episode,
+                allClaimsIndex
+              );
               complete = episodePlan.kind === 'update' && matches(existing, episodePlan.entry);
             }
           }

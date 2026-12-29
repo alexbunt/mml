@@ -81,17 +81,30 @@ export function getFetchHandler(kind: string): FetchHandler<unknown> | undefined
   return handlers.get(kind);
 }
 
-export async function enqueueFetchJob(database: DbExecutor, input: EnqueueFetchJobInput) {
-  const priority = input.priority ?? PRIORITY_IMPORT;
-  const maxAttempts = input.maxAttempts ?? 5;
-  const nextAttemptAt = input.nextAttemptAt ?? new Date();
-  const supersedeRunning = input.supersedeRunning ?? true;
-  const now = new Date();
+type NormalizedFetchJobInput = {
+  dedupeKey: string;
+  provider: string;
+  endpoint: string;
+  kind: string;
+  subjectId: string | null;
+  parentId: string | null;
+  label: string;
+  payload: Record<string, unknown>;
+  priority: number;
+  maxAttempts: number;
+  nextAttemptAt: Date;
+  supersedeRunning: boolean;
+};
 
-  const nextAttemptIso = nextAttemptAt.toISOString();
-  const [job] = await database
-    .insert(fetchJobs)
-    .values({
+export async function enqueueFetchJobs(
+  database: DbExecutor,
+  inputs: readonly EnqueueFetchJobInput[]
+): Promise<Array<{ id: string; status: string }>> {
+  if (!inputs.length) return [];
+  const now = new Date();
+  const deduped = new Map<string, NormalizedFetchJobInput>();
+  for (const input of inputs) {
+    const next: NormalizedFetchJobInput = {
       dedupeKey: input.dedupeKey,
       provider: input.provider,
       endpoint: input.endpoint,
@@ -100,37 +113,90 @@ export async function enqueueFetchJob(database: DbExecutor, input: EnqueueFetchJ
       parentId: input.parentId ?? null,
       label: input.label ?? '',
       payload: input.payload,
-      priority,
-      status: 'queued',
-      generation: 1,
-      attempts: 0,
-      maxAttempts,
-      nextAttemptAt,
-      createdAt: now,
-      updatedAt: now
-    })
-    .onConflictDoUpdate({
-      target: fetchJobs.dedupeKey,
-      set: {
-        provider: input.provider,
-        endpoint: input.endpoint,
-        kind: input.kind,
-        subjectId: input.subjectId ?? null,
-        parentId: input.parentId ?? null,
-        label: input.label ?? '',
-        payload: input.payload,
-        priority: sql`GREATEST(${fetchJobs.priority}, ${priority})`,
-        status: sql`CASE WHEN ${fetchJobs.status} = 'running' THEN 'running' ELSE 'queued' END`,
-        generation: supersedeRunning
-          ? sql`CASE WHEN ${fetchJobs.status} = 'running' OR ${fetchJobs.status} = 'failed' THEN ${fetchJobs.generation} + 1 ELSE ${fetchJobs.generation} END`
-          : sql`CASE WHEN ${fetchJobs.status} = 'failed' THEN ${fetchJobs.generation} + 1 ELSE ${fetchJobs.generation} END`,
-        attempts: sql`CASE WHEN ${fetchJobs.status} = 'failed' THEN 0 ELSE ${fetchJobs.attempts} END`,
-        lastError: sql`CASE WHEN ${fetchJobs.status} = 'failed' THEN NULL ELSE ${fetchJobs.lastError} END`,
-        nextAttemptAt: sql`CASE WHEN ${fetchJobs.status} = 'failed' THEN ${nextAttemptIso}::timestamptz ELSE LEAST(${fetchJobs.nextAttemptAt}, ${nextAttemptIso}::timestamptz) END`,
-        updatedAt: now
-      }
-    })
-    .returning({ id: fetchJobs.id, status: fetchJobs.status });
+      priority: input.priority ?? PRIORITY_IMPORT,
+      maxAttempts: input.maxAttempts ?? 5,
+      nextAttemptAt: input.nextAttemptAt ?? now,
+      supersedeRunning: input.supersedeRunning ?? true
+    };
+    const prev = deduped.get(next.dedupeKey);
+    if (prev) {
+      deduped.set(next.dedupeKey, {
+        ...next,
+        priority: Math.max(prev.priority, next.priority),
+        nextAttemptAt:
+          prev.nextAttemptAt <= next.nextAttemptAt ? prev.nextAttemptAt : next.nextAttemptAt,
+        supersedeRunning: prev.supersedeRunning || next.supersedeRunning
+      });
+    } else {
+      deduped.set(next.dedupeKey, next);
+    }
+  }
+
+  const groups: Array<{ supersedeRunning: boolean; rows: NormalizedFetchJobInput[] }> = [];
+  for (const supersedeRunning of [true, false]) {
+    const rows = [...deduped.values()].filter((row) => row.supersedeRunning === supersedeRunning);
+    if (rows.length) groups.push({ supersedeRunning, rows });
+  }
+
+  const byKey = new Map<string, { id: string; status: string }>();
+  for (const { supersedeRunning, rows } of groups) {
+    const saved = await database
+      .insert(fetchJobs)
+      .values(
+        rows.map((row) => ({
+          dedupeKey: row.dedupeKey,
+          provider: row.provider,
+          endpoint: row.endpoint,
+          kind: row.kind,
+          subjectId: row.subjectId,
+          parentId: row.parentId,
+          label: row.label,
+          payload: row.payload,
+          priority: row.priority,
+          status: 'queued',
+          generation: 1,
+          attempts: 0,
+          maxAttempts: row.maxAttempts,
+          nextAttemptAt: row.nextAttemptAt,
+          createdAt: now,
+          updatedAt: now
+        }))
+      )
+      .onConflictDoUpdate({
+        target: fetchJobs.dedupeKey,
+        set: {
+          provider: sql`excluded.provider`,
+          endpoint: sql`excluded.endpoint`,
+          kind: sql`excluded.kind`,
+          subjectId: sql`excluded.subject_id`,
+          parentId: sql`excluded.parent_id`,
+          label: sql`excluded.label`,
+          payload: sql`excluded.payload`,
+          priority: sql`GREATEST(${fetchJobs.priority}, excluded.priority)`,
+          status: sql`CASE WHEN ${fetchJobs.status} = 'running' THEN 'running' ELSE 'queued' END`,
+          generation: supersedeRunning
+            ? sql`CASE WHEN ${fetchJobs.status} = 'running' OR ${fetchJobs.status} = 'failed' THEN ${fetchJobs.generation} + 1 ELSE ${fetchJobs.generation} END`
+            : sql`CASE WHEN ${fetchJobs.status} = 'failed' THEN ${fetchJobs.generation} + 1 ELSE ${fetchJobs.generation} END`,
+          attempts: sql`CASE WHEN ${fetchJobs.status} = 'failed' THEN 0 ELSE ${fetchJobs.attempts} END`,
+          lastError: sql`CASE WHEN ${fetchJobs.status} = 'failed' THEN NULL ELSE ${fetchJobs.lastError} END`,
+          nextAttemptAt: sql`CASE WHEN ${fetchJobs.status} = 'failed' THEN excluded.next_attempt_at ELSE LEAST(${fetchJobs.nextAttemptAt}, excluded.next_attempt_at) END`,
+          updatedAt: sql`excluded.updated_at`
+        }
+      })
+      .returning({
+        id: fetchJobs.id,
+        dedupeKey: fetchJobs.dedupeKey,
+        status: fetchJobs.status
+      });
+    for (const row of saved) {
+      byKey.set(row.dedupeKey, { id: row.id, status: row.status });
+    }
+  }
+  return inputs.map((input) => byKey.get(input.dedupeKey)!);
+}
+
+export async function enqueueFetchJob(database: DbExecutor, input: EnqueueFetchJobInput) {
+  const [job] = await enqueueFetchJobs(database, [input]);
   return job;
 }
 

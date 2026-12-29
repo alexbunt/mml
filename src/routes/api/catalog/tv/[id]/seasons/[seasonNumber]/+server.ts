@@ -9,7 +9,11 @@ import {
   type EpisodeEntry
 } from '#lib/tv.ts';
 import { jsonError, uuidSchema } from '#lib/server/api.ts';
-import { catalogEntryColumns } from '#lib/server/catalog.ts';
+import {
+  catalogBaseColumns,
+  catalogEntryColumns,
+  hydrateCatalogEntries
+} from '#lib/server/catalog.ts';
 import { accessibleEntry } from '#lib/server/catalog-visibility.ts';
 import { db } from '#lib/server/db.ts';
 import { catalog } from '#lib/server/movie-schema.ts';
@@ -50,17 +54,18 @@ export const POST: RequestHandler = async ({ params }) => {
       return { kind: 'missing-season' as const };
     if (!isTmdbSeason(season)) return { kind: 'unlinked-season' as const };
 
+    const existingEpisodeRows = await tx
+      .select(catalogBaseColumns)
+      .from(catalog)
+      .where(
+        and(
+          eq(catalog.parentId, seasonId),
+          eq(catalog.format, 'episode'),
+          eq(catalog.blocked, false)
+        )
+      );
     const existingEpisodes = sortParts(
-      (await tx
-        .select(catalogEntryColumns)
-        .from(catalog)
-        .where(
-          and(
-            eq(catalog.parentId, seasonId),
-            eq(catalog.format, 'episode'),
-            eq(catalog.blocked, false)
-          )
-        )) as EpisodeEntry[]
+      (await hydrateCatalogEntries(tx, existingEpisodeRows)) as EpisodeEntry[]
     );
     return { kind: 'ok' as const, externalSeriesId, season, existingEpisodes };
   });

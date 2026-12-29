@@ -2,7 +2,12 @@ import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { CatalogEntry } from '../catalog';
 import { seasonEpisodesLoaded, sortParts, type EpisodeEntry, type SeasonEntry } from '../tv';
-import { catalogEntryColumns, importTmdbTvSeason } from './catalog';
+import {
+  catalogBaseColumns,
+  catalogEntryColumns,
+  hydrateCatalogEntries,
+  importTmdbTvSeason
+} from './catalog';
 import { db } from './db';
 import { registerFetchHandler, type FetchHandlerResult } from './fetch-queue';
 import { catalog } from './movie-schema';
@@ -70,11 +75,12 @@ async function readSeasonState(seasonId: string, database = db) {
   const { revision, ...entry } = seasonRow;
   const season = entry as CatalogEntry;
   if (season.format !== 'season') return null;
+  const episodeRows = await database
+    .select(catalogBaseColumns)
+    .from(catalog)
+    .where(and(eq(catalog.parentId, seasonId), eq(catalog.format, 'episode')));
   const episodes = sortParts(
-    (await database
-      .select(catalogEntryColumns)
-      .from(catalog)
-      .where(and(eq(catalog.parentId, seasonId), eq(catalog.format, 'episode')))) as EpisodeEntry[]
+    (await hydrateCatalogEntries(database, episodeRows)) as EpisodeEntry[]
   );
   return { season, episodes, revision };
 }

@@ -11,7 +11,13 @@ import {
   type SeasonEntry
 } from '#lib/tv.ts';
 import { jsonError, parseIdempotentBody, uuidSchema } from '#lib/server/api.ts';
-import { catalogEntryColumns, trackingColumns, trackingValues } from '#lib/server/catalog.ts';
+import {
+  catalogBaseColumns,
+  catalogEntryColumns,
+  hydrateCatalogEntries,
+  trackingColumns,
+  trackingValues
+} from '#lib/server/catalog.ts';
 import { appendQueueOrder, lockTrackingOwner } from '#lib/server/catalog-membership.ts';
 import {
   accessibleEntry,
@@ -50,13 +56,22 @@ async function currentRows(
 ): Promise<LibraryEntry[]> {
   if (!ids.length) return [];
   const rows = await tx
-    .select({ entry: catalogEntryColumns, tracking: trackingColumns })
+    .select({ entry: catalogBaseColumns, tracking: trackingColumns })
     .from(tracking)
     .innerJoin(catalog, eq(catalog.id, tracking.entryId))
     .where(
       and(eq(tracking.userId, userId), inArray(tracking.entryId, ids), unblockedCatalogCondition)
     );
-  const byId = new Map(rows.map((row) => [row.tracking.entryId, row as LibraryEntry]));
+  const hydrated = await hydrateCatalogEntries(
+    tx,
+    rows.map((row) => row.entry)
+  );
+  const byId = new Map(
+    rows.map((row, index) => [
+      row.tracking.entryId,
+      { entry: hydrated[index], tracking: row.tracking } as LibraryEntry
+    ])
+  );
   return ids.flatMap((id) => {
     const row = byId.get(id);
     return row ? [row] : [];
@@ -135,6 +150,49 @@ async function saveTracking(
     });
 }
 
+async function saveTrackingBatch(
+  tx: DbTransaction,
+  userId: string,
+  items: readonly z.infer<typeof trackingSchema>[],
+  current: ReadonlyMap<string, LibraryEntry>
+) {
+  if (!items.length) return;
+  const rows = [];
+  for (const next of items) {
+    const existing = current.get(next.entryId);
+    const values = trackingValues(next);
+    if (existing?.tracking.deleted && !next.deleted && next.status === 'queued') {
+      values.queueOrder = await appendQueueOrder(tx, userId);
+    }
+    rows.push({
+      ...values,
+      userId,
+      entryId: next.entryId,
+      version: next.version + 1
+    });
+  }
+  await tx
+    .insert(tracking)
+    .values(rows)
+    .onConflictDoUpdate({
+      target: [tracking.userId, tracking.entryId],
+      set: {
+        version: sql`excluded.version`,
+        deleted: sql`excluded.deleted`,
+        status: sql`excluded.status`,
+        priority: sql`excluded.priority`,
+        rating: sql`excluded.rating`,
+        favourite: sql`excluded.favourite`,
+        review: sql`excluded.review`,
+        tags: sql`excluded.tags`,
+        progress: sql`excluded.progress`,
+        queueOrder: sql`excluded.queue_order`,
+        history: sql`excluded.history`,
+        updatedAt: sql`excluded.updated_at`
+      }
+    });
+}
+
 export const GET: RequestHandler = async ({ locals, request }) => {
   const userId = locals.user!.id;
   const match = request.headers.get('If-None-Match');
@@ -151,16 +209,22 @@ export const GET: RequestHandler = async ({ locals, request }) => {
   }
   const rows = await db
     .select({
-      entry: catalogEntryColumns,
+      entry: catalogBaseColumns,
       tracking: trackingColumns,
       revision: catalog.revision
     })
     .from(tracking)
     .innerJoin(catalog, eq(catalog.id, tracking.entryId))
     .where(and(eq(tracking.userId, userId), unblockedCatalogCondition));
+  const hydrated = await hydrateCatalogEntries(
+    db,
+    rows.map((row) => row.entry)
+  );
   const etag = `W/"tracking-${rows.length}-${rows.reduce((sum, row) => sum + row.tracking.version, 0)}-${rows.reduce((sum, row) => sum + row.revision, 0)}"`;
   return Response.json(
-    rows.map(({ entry, tracking: item }) => ({ entry, tracking: item }) as LibraryEntry),
+    rows.map(
+      ({ tracking: item }, index) => ({ entry: hydrated[index], tracking: item }) as LibraryEntry
+    ),
     { headers: { etag } }
   );
 };
@@ -213,11 +277,12 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     if (replay) return replay;
     if (operation.kind === 'queue') {
       const observedIds = operation.observed.map((item) => item.entryId);
+      const observedIdSet = new Set(observedIds);
       if (
-        new Set(observedIds).size !== observedIds.length ||
+        observedIdSet.size !== observedIds.length ||
         new Set(operation.order).size !== observedIds.length ||
         operation.order.length !== observedIds.length ||
-        operation.order.some((id) => !observedIds.includes(id))
+        operation.order.some((id) => !observedIdSet.has(id))
       )
         return jsonError('Queue order must contain each observed entry exactly once.', 400);
       if (observedIds.some((id) => !isAccessibleInAncestors(id, ancestors)))
@@ -244,14 +309,33 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         )
       )
         return jsonError('Queue changed. Reload and retry.', 409);
+      const currentOrderById = new Map(rows.map((row) => [row.entryId, row.queueOrder]));
+      const changedEntryIds: string[] = [];
+      const changedOrders: number[] = [];
       for (let i = 0; i < operation.order.length; i++) {
         const entryId = operation.order[i];
         const queueOrder = (i + 1) * 1024;
-        if (rows.find((row) => row.entryId === entryId)?.queueOrder !== queueOrder)
-          await tx
-            .update(tracking)
-            .set({ queueOrder, version: sql`${tracking.version} + 1` })
-            .where(and(eq(tracking.userId, userId), eq(tracking.entryId, entryId)));
+        if (currentOrderById.get(entryId) !== queueOrder) {
+          changedEntryIds.push(entryId);
+          changedOrders.push(queueOrder);
+        }
+      }
+      if (changedEntryIds.length) {
+        await tx.execute(sql`
+          update ${tracking}
+          set queue_order = next.queue_order, version = ${tracking}.version + 1
+          from unnest(
+            array[${sql.join(
+              changedEntryIds.map((id) => sql`${id}::uuid`),
+              sql`, `
+            )}],
+            array[${sql.join(
+              changedOrders.map((order) => sql`${order}::double precision`),
+              sql`, `
+            )}]
+          ) as next(entry_id, queue_order)
+          where ${tracking}.user_id = ${userId} and ${tracking}.entry_id = next.entry_id
+        `);
       }
       await saveReceipt(tx, userId, key, operation.kind, payload, operation.order);
       return Response.json(await currentRows(tx, userId, operation.order));
@@ -265,11 +349,12 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         !isAccessibleInAncestors(parentTracking.entryId, ancestors)
       )
         return jsonError('Entry not found.', 404);
-      const targetRows = await tx
-        .select(catalogEntryColumns)
+      const targetBaseRows = await tx
+        .select(catalogBaseColumns)
         .from(catalog)
         .where(inArray(catalog.id, [item.entryId, parentTracking.entryId]));
-      const byId = new Map(targetRows.map((row) => [row.id, row as CatalogEntry]));
+      const targetRows = await hydrateCatalogEntries(tx, targetBaseRows);
+      const byId = new Map(targetRows.map((row) => [row.id, row]));
       const entry = byId.get(item.entryId);
       const parent = byId.get(parentTracking.entryId);
       if (!entry || !parent) return jsonError('Entry not found.', 404);
@@ -301,7 +386,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       return Response.json(await currentRows(tx, userId, entryIds));
     }
     const ids = operation.items.map((item) => item.entryId);
-    if (new Set(ids).size !== ids.length) return jsonError('Duplicate episode.', 400);
+    const suppliedIds = new Set(ids);
+    if (suppliedIds.size !== ids.length) return jsonError('Duplicate episode.', 400);
     if (!isAccessibleInAncestors(operation.seasonId, ancestors))
       return jsonError('Season not found.', 404);
     const [season] = await tx
@@ -309,17 +395,20 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       .from(catalog)
       .where(eq(catalog.id, operation.seasonId));
     if (!season || season.format !== 'season') return jsonError('Season not found.', 404);
-    const episodeRows = await tx
-      .select({ entry: catalogEntryColumns, blocked: catalog.blocked })
+    const episodeBaseRows = await tx
+      .select({ entry: catalogBaseColumns, blocked: catalog.blocked })
       .from(catalog)
       .where(and(eq(catalog.parentId, operation.seasonId), eq(catalog.format, 'episode')))
       .for('share');
-    if (episodeRows.some(({ entry, blocked }) => blocked && ids.includes(entry.id)))
+    if (episodeBaseRows.some(({ entry, blocked }) => blocked && suppliedIds.has(entry.id)))
       return jsonError('Entry not found.', 404);
-    const allEpisodes = episodeRows.map(({ entry }) => entry as EpisodeEntry);
-    const visibleEpisodes = episodeRows
-      .filter(({ blocked }) => !blocked)
-      .map(({ entry }) => entry as EpisodeEntry);
+    const allEpisodes = (await hydrateCatalogEntries(
+      tx,
+      episodeBaseRows.map(({ entry }) => entry)
+    )) as EpisodeEntry[];
+    const visibleEpisodes = episodeBaseRows.flatMap(({ blocked }, index) =>
+      blocked ? [] : [allEpisodes[index]]
+    );
     if (
       !operation.episodeId &&
       isTmdbSeason(season as SeasonEntry) &&
@@ -334,7 +423,6 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     );
     const released = releasedSeasonEpisodes(visibleEpisodes, undefined, operation.upToNumber);
     const releasedIds = new Set(released.map((entry) => entry.id));
-    const suppliedIds = new Set(ids);
     if (
       operation.episodeId
         ? operation.upToNumber !== undefined ||
@@ -374,11 +462,12 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       );
       if (validationError) return validationError;
     }
-    for (const item of [
-      ...operation.items,
-      ...(operation.seriesTracking ? [operation.seriesTracking] : [])
-    ])
-      await saveTracking(tx, userId, item, current.get(item.entryId));
+    await saveTrackingBatch(
+      tx,
+      userId,
+      [...operation.items, ...(operation.seriesTracking ? [operation.seriesTracking] : [])],
+      current
+    );
     if (operation.seriesTracking) ids.push(parentSeriesId);
     await saveReceipt(tx, userId, key, operation.kind, payload, ids);
     return Response.json(await currentRows(tx, userId, ids));

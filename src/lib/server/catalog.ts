@@ -1,4 +1,4 @@
-import { and, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import {
   catalogEntrySchema,
   extendEntry,
@@ -27,7 +27,7 @@ import {
 import { db, type DbExecutor } from './db';
 import { isAccessibleInAncestors, lockCatalogAncestors } from './catalog-visibility';
 import { catalog, catalogReferences, editions, fetchJobs, tracking } from './movie-schema';
-import { enqueueFetchJob, PRIORITY_IMPORT } from './fetch-queue';
+import { enqueueFetchJobs, PRIORITY_IMPORT } from './fetch-queue';
 import type { TmdbEpisodeDetail, TmdbSeasonDetail, TmdbSeriesDetail } from './tmdb';
 
 // Drizzle strips column qualifiers in single-table selects; keep the outer ID explicit.
@@ -67,7 +67,7 @@ const aggregatedEditions = sql<Edition[]>`coalesce(
    '[]'::jsonb
  )`;
 
-export const catalogEntryColumns = {
+export const catalogBaseColumns = {
   id: catalog.id,
   format: catalog.format,
   title: catalog.title,
@@ -75,10 +75,128 @@ export const catalogEntryColumns = {
   poster: catalog.poster,
   overview: catalog.overview,
   classifications: catalog.classifications,
-  metadata: catalog.metadata,
+  metadata: catalog.metadata
+};
+
+export type CatalogBaseRow = {
+  id: string;
+  format: CatalogEntry['format'];
+  title: string;
+  year: number | null;
+  poster: string | null;
+  overview: string;
+  classifications: string[];
+  metadata: CatalogEntry['metadata'];
+};
+
+export const catalogEntryColumns = {
+  ...catalogBaseColumns,
   references: aggregatedReferences,
   editions: aggregatedEditions
 };
+
+export async function hydrateCatalogEntries(
+  tx: DbExecutor,
+  rows: readonly CatalogBaseRow[],
+  options?: { fullTable?: boolean }
+): Promise<CatalogEntry[]> {
+  if (!rows.length) return [];
+  const fullTable = options?.fullTable ?? false;
+  const ids = fullTable ? undefined : [...new Set(rows.map((row) => row.id))];
+  const [refRows, editionRows] = await Promise.all([
+    ids
+      ? tx
+          .select({
+            catalogId: catalogReferences.catalogId,
+            provider: catalogReferences.provider,
+            mediaType: catalogReferences.mediaType,
+            externalId: catalogReferences.externalId
+          })
+          .from(catalogReferences)
+          .where(inArray(catalogReferences.catalogId, ids))
+          .orderBy(
+            asc(catalogReferences.provider),
+            asc(catalogReferences.mediaType),
+            asc(catalogReferences.externalId)
+          )
+      : tx
+          .select({
+            catalogId: catalogReferences.catalogId,
+            provider: catalogReferences.provider,
+            mediaType: catalogReferences.mediaType,
+            externalId: catalogReferences.externalId
+          })
+          .from(catalogReferences)
+          .orderBy(
+            asc(catalogReferences.provider),
+            asc(catalogReferences.mediaType),
+            asc(catalogReferences.externalId)
+          ),
+    ids
+      ? tx
+          .select({
+            id: editions.id,
+            entryId: editions.entryId,
+            title: editions.title,
+            runtime: editions.runtime,
+            pages: editions.pages,
+            identifiers: editions.identifiers
+          })
+          .from(editions)
+          .where(inArray(editions.entryId, ids))
+          .orderBy(asc(editions.id))
+      : tx
+          .select({
+            id: editions.id,
+            entryId: editions.entryId,
+            title: editions.title,
+            runtime: editions.runtime,
+            pages: editions.pages,
+            identifiers: editions.identifiers
+          })
+          .from(editions)
+          .orderBy(asc(editions.id))
+  ]);
+
+  const refsByEntry = new Map<string, ProviderReference[]>();
+  for (const row of refRows) {
+    let list = refsByEntry.get(row.catalogId);
+    if (!list) {
+      list = [];
+      refsByEntry.set(row.catalogId, list);
+    }
+    list.push({
+      provider: row.provider,
+      mediaType: row.mediaType,
+      externalId: row.externalId
+    });
+  }
+
+  const editionsByEntry = new Map<string, Edition[]>();
+  for (const row of editionRows) {
+    let list = editionsByEntry.get(row.entryId);
+    if (!list) {
+      list = [];
+      editionsByEntry.set(row.entryId, list);
+    }
+    list.push({
+      id: row.id,
+      title: row.title,
+      ...(row.runtime !== null ? { runtime: row.runtime } : {}),
+      ...(row.pages !== null ? { pages: row.pages } : {}),
+      ...(row.identifiers !== null ? { identifiers: row.identifiers } : {})
+    });
+  }
+
+  return rows.map(
+    (row) =>
+      ({
+        ...row,
+        references: refsByEntry.get(row.id) ?? [],
+        editions: editionsByEntry.get(row.id) ?? []
+      }) as CatalogEntry
+  );
+}
 
 export const trackingColumns = {
   entryId: tracking.entryId,
@@ -156,10 +274,10 @@ export async function findCatalogClaims(
   }
   if (!matchedIds.size) return [];
   const rows = await tx
-    .select(catalogEntryColumns)
+    .select(catalogBaseColumns)
     .from(catalog)
     .where(inArray(catalog.id, [...matchedIds]));
-  return rows as CatalogEntry[];
+  return hydrateCatalogEntries(tx, rows);
 }
 
 const identityConflict = { message: mergeConflictMessage, status: 409 } as const;
@@ -397,25 +515,44 @@ export function reconcileTmdbSeries(
   return { kind: 'create', entry } as const;
 }
 
+export type CatalogClaimsIndex = {
+  byId: ReadonlyMap<string, CatalogEntry>;
+  byRefKey: ReadonlyMap<string, readonly CatalogEntry[]>;
+};
+
+export function indexCatalogClaims(claims: readonly CatalogEntry[]): CatalogClaimsIndex {
+  const byId = new Map<string, CatalogEntry>();
+  const byRefKey = new Map<string, CatalogEntry[]>();
+  for (const claim of claims) {
+    byId.set(claim.id, claim);
+    for (const ref of claim.references) {
+      const key = providerReferenceKey(ref);
+      let list = byRefKey.get(key);
+      if (!list) {
+        list = [];
+        byRefKey.set(key, list);
+      }
+      list.push(claim);
+    }
+  }
+  return { byId, byRefKey };
+}
+
 function reconcileTmdbPart<Entry extends SeasonEntry | EpisodeEntry>(
   format: Entry['format'],
   parentId: string,
   entryId: string,
   part: TmdbSeasonDetail | TmdbEpisodeDetail,
-  claims: readonly CatalogEntry[],
+  claims: readonly CatalogEntry[] | CatalogClaimsIndex,
   mergeMetadata: (existing?: Entry['metadata']) => Entry['metadata']
 ) {
   const id = entryId.toLowerCase();
   const normalizedParentId = parentId.toLowerCase();
-  const refKeys = new Set(part.references.map(providerReferenceKey));
-  let slot: CatalogEntry | undefined;
-  for (const claim of claims) {
-    if (claim.id === id) {
-      slot = claim;
-    } else if (
-      refKeys.size &&
-      claim.references.some((ref) => refKeys.has(providerReferenceKey(ref)))
-    ) {
+  const indexed = 'byId' in claims ? claims : indexCatalogClaims(claims);
+  const slot = indexed.byId.get(id);
+  for (const ref of part.references) {
+    const owners = indexed.byRefKey.get(providerReferenceKey(ref));
+    if (owners?.some((owner) => owner.id !== id)) {
       return { kind: 'conflict' } as const;
     }
   }
@@ -460,7 +597,7 @@ export function reconcileTmdbSeason(
   seriesId: string,
   seasonId: string,
   season: TmdbSeasonDetail,
-  claims: readonly CatalogEntry[]
+  claims: readonly CatalogEntry[] | CatalogClaimsIndex
 ) {
   const parentId = seriesId.toLowerCase();
   return reconcileTmdbPart<SeasonEntry>(
@@ -514,7 +651,7 @@ async function persistTmdbEntry(tx: DbExecutor, plan: TmdbPersistPlan) {
   }
 }
 
-async function persistTmdbEntries(tx: DbExecutor, plans: readonly TmdbPersistPlan[]) {
+export async function persistTmdbEntries(tx: DbExecutor, plans: readonly TmdbPersistPlan[]) {
   const creates = plans.filter((plan) => plan.kind === 'create');
   if (creates.length) {
     await tx.insert(catalog).values(
@@ -538,20 +675,51 @@ async function persistTmdbEntries(tx: DbExecutor, plans: readonly TmdbPersistPla
       await tx.insert(catalogReferences).values(createdRefs);
     }
   }
-  const updatedRefs: Array<ProviderReference & { catalogId: string }> = [];
-  for (const plan of plans) {
-    if (plan.kind !== 'update') continue;
-    const { id, title, year, poster, overview, metadata } = plan.entry;
-    await tx
-      .update(catalog)
-      .set({ title, year, poster, overview, metadata, revision: sql`${catalog.revision} + 1` })
-      .where(eq(catalog.id, id));
-    if (plan.addedReferences?.length) {
-      updatedRefs.push(...plan.addedReferences.map((ref) => ({ ...ref, catalogId: id })));
+  const updates = plans.filter((plan) => plan.kind === 'update');
+  if (updates.length) {
+    await tx.execute(sql`
+      update ${catalog}
+      set
+        title = next.title,
+        year = next.year,
+        poster = next.poster,
+        overview = next.overview,
+        metadata = next.metadata,
+        revision = ${catalog}.revision + 1
+      from unnest(
+        array[${sql.join(
+          updates.map(({ entry }) => sql`${entry.id}::uuid`),
+          sql`, `
+        )}],
+        array[${sql.join(
+          updates.map(({ entry }) => sql`${entry.title}::text`),
+          sql`, `
+        )}],
+        array[${sql.join(
+          updates.map(({ entry }) => sql`${entry.year}::integer`),
+          sql`, `
+        )}],
+        array[${sql.join(
+          updates.map(({ entry }) => sql`${entry.poster}::text`),
+          sql`, `
+        )}],
+        array[${sql.join(
+          updates.map(({ entry }) => sql`${entry.overview}::text`),
+          sql`, `
+        )}],
+        array[${sql.join(
+          updates.map(({ entry }) => sql`${JSON.stringify(entry.metadata)}::jsonb`),
+          sql`, `
+        )}]
+      ) as next(id, title, year, poster, overview, metadata)
+      where ${catalog}.id = next.id
+    `);
+    const updatedRefs = updates.flatMap(({ entry, addedReferences }) =>
+      (addedReferences ?? []).map((ref) => ({ ...ref, catalogId: entry.id }))
+    );
+    if (updatedRefs.length) {
+      await tx.insert(catalogReferences).values(updatedRefs);
     }
-  }
-  if (updatedRefs.length) {
-    await tx.insert(catalogReferences).values(updatedRefs);
   }
 }
 
@@ -586,6 +754,7 @@ export async function importTmdbTvSeries(
       : [];
 
   // Reconcile every season before writing anything so a conflict leaves zero partial rows.
+  const seasonClaimsIndex = indexCatalogClaims(allSeasonClaims);
   const seasonPlans: Array<Exclude<ReturnType<typeof reconcileTmdbSeason>, { kind: 'conflict' }>> =
     [];
   for (let i = 0; i < detail.seasons.length; i++) {
@@ -593,7 +762,7 @@ export async function importTmdbTvSeries(
       seriesId,
       seasonIds[i],
       detail.seasons[i],
-      allSeasonClaims
+      seasonClaimsIndex
     );
     if (seasonPlan.kind === 'conflict') return identityConflict;
     seasonPlans.push(seasonPlan);
@@ -606,33 +775,70 @@ export async function importTmdbTvSeries(
     .select(catalogEntryColumns)
     .from(catalog)
     .where(eq(catalog.id, seriesId));
-  const savedSeasons = seasonIds.length
-    ? ((await tx
-        .select(catalogEntryColumns)
-        .from(catalog)
-        .where(inArray(catalog.id, seasonIds))) as SeasonEntry[])
+  const savedSeasonRows = seasonIds.length
+    ? await tx.select(catalogBaseColumns).from(catalog).where(inArray(catalog.id, seasonIds))
     : [];
+  const savedSeasons = (await hydrateCatalogEntries(tx, savedSeasonRows)) as SeasonEntry[];
   savedSeasons.sort((a, b) => a.metadata.number - b.metadata.number);
   const externalSeriesId = tmdbSeriesId(savedSeries as SeriesEntry);
   if (queueSeasons && externalSeriesId && savedSeasons.length) {
-    const existingEpisodes = (await tx
-      .select(catalogEntryColumns)
+    const existingEpisodeRows = await tx
+      .select({
+        id: catalog.id,
+        parentId: catalog.parentId,
+        metadata: catalog.metadata
+      })
       .from(catalog)
-      .where(
-        and(inArray(catalog.parentId, seasonIds), eq(catalog.format, 'episode'))
-      )) as EpisodeEntry[];
-    const bySeason = new Map<string, EpisodeEntry[]>();
-    for (const ep of existingEpisodes) {
-      const list = bySeason.get(ep.metadata.parentId) ?? [];
-      list.push(ep);
-      bySeason.set(ep.metadata.parentId, list);
+      .where(and(inArray(catalog.parentId, seasonIds), eq(catalog.format, 'episode')));
+    const episodeRefsById = new Map<string, ProviderReference[]>();
+    if (existingEpisodeRows.length) {
+      const episodeRefRows = await tx
+        .select({
+          catalogId: catalogReferences.catalogId,
+          provider: catalogReferences.provider,
+          mediaType: catalogReferences.mediaType,
+          externalId: catalogReferences.externalId
+        })
+        .from(catalogReferences)
+        .where(
+          inArray(
+            catalogReferences.catalogId,
+            existingEpisodeRows.map((ep) => ep.id)
+          )
+        );
+      for (const ref of episodeRefRows) {
+        let list = episodeRefsById.get(ref.catalogId);
+        if (!list) {
+          list = [];
+          episodeRefsById.set(ref.catalogId, list);
+        }
+        list.push({
+          provider: ref.provider,
+          mediaType: ref.mediaType,
+          externalId: ref.externalId
+        });
+      }
+    }
+    const bySeason = new Map<string, Pick<EpisodeEntry, 'metadata' | 'references'>[]>();
+    for (const ep of existingEpisodeRows) {
+      if (!ep.parentId) continue;
+      let list = bySeason.get(ep.parentId);
+      if (!list) {
+        list = [];
+        bySeason.set(ep.parentId, list);
+      }
+      list.push({
+        metadata: ep.metadata as EpisodeEntry['metadata'],
+        references: episodeRefsById.get(ep.id) ?? []
+      });
     }
     const toQueue = savedSeasons.filter(
       (season) =>
         isTmdbSeason(season) && !seasonEpisodesLoaded(season, bySeason.get(season.id) ?? [])
     );
-    for (const season of toQueue) {
-      await enqueueFetchJob(tx, {
+    await enqueueFetchJobs(
+      tx,
+      toQueue.map((season) => ({
         dedupeKey: `tmdb:tv-season:${season.id}`,
         provider: 'tmdb',
         endpoint: 'tv-season',
@@ -647,8 +853,8 @@ export async function importTmdbTvSeries(
           seasonNumber: season.metadata.number
         },
         priority: PRIORITY_IMPORT
-      });
-    }
+      }))
+    );
   }
   return { entry: savedSeries as SeriesEntry, seasons: savedSeasons };
 }
@@ -657,7 +863,7 @@ export function reconcileTmdbEpisode(
   seasonId: string,
   episodeId: string,
   episode: TmdbEpisodeDetail,
-  claims: readonly CatalogEntry[]
+  claims: readonly CatalogEntry[] | CatalogClaimsIndex
 ) {
   const parentId = seasonId.toLowerCase();
   return reconcileTmdbPart<EpisodeEntry>(
@@ -704,7 +910,8 @@ export async function importTmdbTvSeason(
   }
 
   const claims = await findCatalogClaims(tx, [normalizedSeasonId, ...episodeIds], allRefs);
-  const season = claims.find((claim) => claim.id === normalizedSeasonId);
+  const claimsIndex = indexCatalogClaims(claims);
+  const season = claimsIndex.byId.get(normalizedSeasonId);
   if (!season || season.format !== 'season') {
     return { message: 'Season not found.', status: 404 } as const;
   }
@@ -714,7 +921,7 @@ export async function importTmdbTvSeason(
     Exclude<ReturnType<typeof reconcileTmdbEpisode>, { kind: 'conflict' }>
   > = [];
   for (let i = 0; i < episodes.length; i++) {
-    const plan = reconcileTmdbEpisode(normalizedSeasonId, episodeIds[i], episodes[i], claims);
+    const plan = reconcileTmdbEpisode(normalizedSeasonId, episodeIds[i], episodes[i], claimsIndex);
     if (plan.kind === 'conflict') return identityConflict;
     episodePlans.push(plan);
   }
@@ -775,12 +982,11 @@ export async function importTmdbTvSeason(
       )
     );
 
-  const savedEpisodes = (await tx
-    .select(catalogEntryColumns)
+  const savedEpisodeRows = await tx
+    .select(catalogBaseColumns)
     .from(catalog)
-    .where(
-      and(eq(catalog.parentId, normalizedSeasonId), eq(catalog.format, 'episode'))
-    )) as EpisodeEntry[];
+    .where(and(eq(catalog.parentId, normalizedSeasonId), eq(catalog.format, 'episode')));
+  const savedEpisodes = (await hydrateCatalogEntries(tx, savedEpisodeRows)) as EpisodeEntry[];
   savedEpisodes.sort((a, b) => a.metadata.number - b.metadata.number);
   return { season: updatedSeason, episodes: savedEpisodes };
 }
