@@ -73,6 +73,9 @@ export class Library {
   private sessionGeneration = 0;
   private generation = 0;
   private readGeneration = 0;
+  private activeRefresh: Promise<void> | null = null;
+  private catalogEtag: string | null = null;
+  private trackingEtag: string | null = null;
   private failedWrite?: () => Promise<unknown>;
   private failedWriteKey?: string;
   private seasonLoads = new Map<string, Promise<EpisodeEntry[]>>();
@@ -168,6 +171,7 @@ export class Library {
     this.active = true;
     const stopFieldPreferences = this.fieldPreferences.start();
     const focus = () => {
+      if (!this.active || this.activeRefresh) return;
       this.fieldPreferences.refresh();
       void this.refresh();
     };
@@ -178,12 +182,18 @@ export class Library {
       this.active = false;
       ++this.sessionGeneration;
       ++this.generation;
+      this.activeRefresh = null;
+      this.catalogEtag = null;
+      this.trackingEtag = null;
       this.clearExplorers();
       window.removeEventListener('focus', focus);
     };
   }
 
   private clearState() {
+    this.activeRefresh = null;
+    this.catalogEtag = null;
+    this.trackingEtag = null;
     this.rows = [];
     this.catalog = [];
     this.customDefinitions = [];
@@ -334,74 +344,126 @@ export class Library {
     return data as T;
   }
 
-  async refresh(revalidate = true): Promise<void> {
+  private async conditionalResponse<T>(
+    res: Response,
+    sentEtag: string | null,
+    fallback: string
+  ): Promise<
+    { modified: false; etag: string | null } | { modified: true; data: T; etag: string | null }
+  > {
+    if (res.status === 304 && sentEtag) {
+      return { modified: false, etag: res.headers.get('etag') ?? sentEtag };
+    }
+    const data = await this.response<T>(res, fallback);
+    return { modified: true, data, etag: res.headers.get('etag') };
+  }
+
+  refresh(revalidate = true): Promise<void> {
     if (revalidate) {
       void this.filterPresets.refresh();
       void this.displayPresets.refresh();
     }
     const read = ++this.readGeneration;
     const generation = this.generation;
+    const catalogEtag = this.catalogEtag;
+    const trackingEtag = this.trackingEtag;
     this.syncing = true;
-    try {
-      const [catalogRes, trackingRes, ownershipRes, explorersRes, customRes] = await Promise.all([
-        this.request('catalog'),
-        this.request('tracking'),
-        this.request('ownership'),
-        this.request('explorers/layout'),
-        this.request('custom-fields')
-      ]);
-      const [catalog, tracking, owned, explorers, customFields] = await Promise.all([
-        this.response<CatalogEntry[]>(catalogRes, 'Could not load catalog.'),
-        this.response<LibraryEntry[]>(trackingRes, 'Could not load library.'),
-        this.response<string[]>(ownershipRes, 'Could not load ownership.'),
-        this.response<ExplorerStack>(explorersRes, 'Could not load explorer views.'),
-        this.response<{
-          definitions?: CustomFieldDefinition[];
-          values?: CustomFieldValueRecord[];
-        }>(customRes, 'Could not load custom fields.')
-      ]);
-      if (!this.active || generation !== this.generation || read !== this.readGeneration) return;
-      if (!Array.isArray(catalog)) throw new Error('Could not load catalog.');
-      const rows = tracking.map(({ entry, tracking }) => ({ entryId: entry.id, tracking }));
-      const ownedEditionIds = new Set(owned);
-      const layout = explorerStackSchema.parse(explorers);
-      if (tracking.length) {
-        const indexes = new Map<string, number>();
-        for (let i = 0; i < catalog.length; i++) indexes.set(catalog[i].id, i);
-        for (const { entry } of tracking) {
-          const index = indexes.get(entry.id);
-          if (index !== undefined) catalog[index] = entry;
+    const promise = (async () => {
+      try {
+        const [catalogRes, trackingRes, ownershipRes, explorersRes, customRes] = await Promise.all([
+          this.request(
+            'catalog',
+            catalogEtag ? { headers: { 'If-None-Match': catalogEtag } } : undefined
+          ),
+          this.request(
+            'tracking',
+            trackingEtag ? { headers: { 'If-None-Match': trackingEtag } } : undefined
+          ),
+          this.request('ownership'),
+          this.request('explorers/layout'),
+          this.request('custom-fields')
+        ]);
+        const [catalogResult, trackingResult, owned, explorers, customFields] = await Promise.all([
+          this.conditionalResponse<CatalogEntry[]>(
+            catalogRes,
+            catalogEtag,
+            'Could not load catalog.'
+          ),
+          this.conditionalResponse<LibraryEntry[]>(
+            trackingRes,
+            trackingEtag,
+            'Could not load library.'
+          ),
+          this.response<string[]>(ownershipRes, 'Could not load ownership.'),
+          this.response<ExplorerStack>(explorersRes, 'Could not load explorer views.'),
+          this.response<{
+            definitions?: CustomFieldDefinition[];
+            values?: CustomFieldValueRecord[];
+          }>(customRes, 'Could not load custom fields.')
+        ]);
+        if (!this.active || generation !== this.generation || read !== this.readGeneration) return;
+        if (catalogResult.modified && !Array.isArray(catalogResult.data))
+          throw new Error('Could not load catalog.');
+        if (trackingResult.modified && !Array.isArray(trackingResult.data))
+          throw new Error('Could not load library.');
+        const ownedEditionIds = new Set(owned);
+        const layout = explorerStackSchema.parse(explorers);
+        if (catalogResult.modified) {
+          const catalog = catalogResult.data;
+          if (trackingResult.modified && trackingResult.data.length) {
+            const indexes = new Map<string, number>();
+            for (let i = 0; i < catalog.length; i++) indexes.set(catalog[i].id, i);
+            for (const { entry } of trackingResult.data) {
+              const index = indexes.get(entry.id);
+              if (index !== undefined) catalog[index] = entry;
+            }
+          }
+          this.catalog = catalog;
         }
-      }
-      this.catalog = catalog;
-      this.customDefinitions = Array.isArray(customFields?.definitions)
-        ? customFields.definitions
-        : [];
-      this.customValueRecords = Array.isArray(customFields?.values) ? customFields.values : [];
-      this.rows = rows;
-      this.ownedEditionIds = ownedEditionIds;
-      if (layout.scope) this.explorerScope = layout.scope;
-      if (!this.layoutPending && !this.failedLayout) this.applyLayout(layout);
-      this.stale = false;
-      if (!this.retryableWrite) this.warning = '';
-      if (revalidate) {
-        for (const { root } of groupLibrary(tracking, this.catalog)) {
-          if (root.format === 'series' || root.format === 'movie') {
-            void this.refreshMedia(root).catch(() => {});
+        if (trackingResult.modified) {
+          this.rows = trackingResult.data.map(({ entry, tracking }) => ({
+            entryId: entry.id,
+            tracking
+          }));
+        }
+        this.catalogEtag = catalogResult.etag;
+        this.trackingEtag = trackingResult.etag;
+        this.customDefinitions = Array.isArray(customFields?.definitions)
+          ? customFields.definitions
+          : [];
+        this.customValueRecords = Array.isArray(customFields?.values) ? customFields.values : [];
+        this.ownedEditionIds = ownedEditionIds;
+        if (layout.scope) this.explorerScope = layout.scope;
+        if (!this.layoutPending && !this.failedLayout) this.applyLayout(layout);
+        this.stale = false;
+        if (!this.retryableWrite) this.warning = '';
+        if (revalidate) {
+          const groups = trackingResult.modified
+            ? groupLibrary(trackingResult.data, this.catalog)
+            : this.groups;
+          for (const { root } of groups) {
+            if (root.format === 'series' || root.format === 'movie') {
+              void this.refreshMedia(root).catch(() => {});
+            }
           }
         }
+      } catch (error) {
+        if (this.active && generation === this.generation && read === this.readGeneration) {
+          this.stale = true;
+          this.warning = error instanceof Error ? error.message : 'Could not load data.';
+        }
+      } finally {
+        if (generation === this.generation && read === this.readGeneration) {
+          this.activeRefresh = null;
+        }
+        if (this.active && read === this.readGeneration) {
+          this.loading = false;
+          this.syncing = false;
+        }
       }
-    } catch (error) {
-      if (this.active && generation === this.generation && read === this.readGeneration) {
-        this.stale = true;
-        this.warning = error instanceof Error ? error.message : 'Could not load data.';
-      }
-    } finally {
-      if (this.active && read === this.readGeneration) {
-        this.loading = false;
-        this.syncing = false;
-      }
-    }
+    })();
+    this.activeRefresh = promise;
+    return promise;
   }
 
   refreshMedia(entry: MediaEntry, force = false): Promise<void> {
@@ -481,6 +543,7 @@ export class Library {
         if (!this.active || sessionGen !== this.sessionGeneration)
           throw new Error('Session changed.');
         ++this.generation;
+        this.activeRefresh = null;
         this.failedWrite = undefined;
         this.failedWriteKey = undefined;
         this.retryableWrite = false;
@@ -519,6 +582,8 @@ export class Library {
     }
     this.catalog = [...entries.values()];
     this.rows = [...rows.values()];
+    this.catalogEtag = null;
+    this.trackingEtag = null;
   }
 
   async setOwned(editionId: string, owned: boolean) {
@@ -555,6 +620,7 @@ export class Library {
       for (const entry of [data.entry, ...data.seasons, ...data.episodes])
         entries.set(entry.id, entry);
       this.catalog = [...entries.values()];
+      this.catalogEtag = null;
       if (data.library) this.applyItems([data.library]);
       return data;
     });
@@ -594,6 +660,8 @@ export class Library {
       const entries = new Map(this.catalog.map((entry) => [entry.id, entry]));
       for (const entry of [season, ...episodes]) entries.set(entry.id, entry);
       this.catalog = [...entries.values()];
+      this.catalogEtag = null;
+      this.activeRefresh = null;
       ++this.readGeneration;
       return episodes;
     })().finally(() => this.seasonLoads.delete(key));
@@ -798,6 +866,7 @@ export class Library {
       const entries = new Map(this.catalog.map((item) => [item.id, item]));
       entries.set(result.entry.id, result.entry);
       this.catalog = [...entries.values()];
+      this.catalogEtag = null;
       if (result.library) this.applyItems([result.library]);
       return result;
     });

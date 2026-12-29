@@ -15,17 +15,29 @@ import { catalog, catalogMutations } from '#lib/server/movie-schema.ts';
 
 const additionSchema = z.strictObject({ entry: catalogEntrySchema, track: z.boolean() });
 
+function catalogEtag(rows: readonly { id: string; revision: number }[]) {
+  const hash = createHash('sha256');
+  for (const row of rows) hash.update(`${row.id}:${row.revision}\n`);
+  return `W/"catalog-${hash.digest('hex')}"`;
+}
+
 export const GET: RequestHandler = async ({ request }) => {
+  const match = request.headers.get('If-None-Match');
+  if (match) {
+    const meta = await db
+      .select({ id: catalog.id, revision: catalog.revision })
+      .from(catalog)
+      .where(unblockedCatalogCondition)
+      .orderBy(catalog.id);
+    const etag = catalogEtag(meta);
+    if (match === etag) return new Response(null, { status: 304, headers: { etag } });
+  }
   const rows = await db
     .select({ entry: catalogEntryColumns, revision: catalog.revision })
     .from(catalog)
     .where(unblockedCatalogCondition)
     .orderBy(catalog.id);
-  const hash = createHash('sha256');
-  for (const row of rows) hash.update(`${row.entry.id}:${row.revision}\n`);
-  const etag = `W/"catalog-${hash.digest('hex')}"`;
-  if (request.headers.get('If-None-Match') === etag)
-    return new Response(null, { status: 304, headers: { etag } });
+  const etag = catalogEtag(rows.map((row) => ({ id: row.entry.id, revision: row.revision })));
   return Response.json(
     rows.map((row) => row.entry as CatalogEntry),
     { headers: { etag } }

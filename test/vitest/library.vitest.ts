@@ -1049,3 +1049,342 @@ describe('ExplorerPresets', () => {
     }
   );
 });
+
+describe('Library ETag / 304 and focus refresh coalescing', () => {
+  function headerOf(init: RequestInit | undefined, name: string): string | null {
+    return new Headers(init?.headers).get(name);
+  }
+
+  it('sends If-None-Match, preserves array references on 304, and handles mixed 304/200 responses', async () => {
+    let catalogTag = 'W/"catalog-1"';
+    let trackingTag = 'W/"tracking-1"';
+    let currentCatalog: CatalogEntry[] = [entry];
+    let currentTracking = [{ entry, tracking }];
+    const catalogIfNoneMatch: Array<string | null> = [];
+    const trackingIfNoneMatch: Array<string | null> = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input);
+        if (path === '/api/catalog') {
+          const match = headerOf(init, 'If-None-Match');
+          catalogIfNoneMatch.push(match);
+          if (match === catalogTag)
+            return new Response(null, { status: 304, headers: { etag: catalogTag } });
+          return Response.json(currentCatalog, { headers: { etag: catalogTag } });
+        }
+        if (path === '/api/tracking') {
+          const match = headerOf(init, 'If-None-Match');
+          trackingIfNoneMatch.push(match);
+          if (match === trackingTag)
+            return new Response(null, { status: 304, headers: { etag: trackingTag } });
+          return Response.json(currentTracking, { headers: { etag: trackingTag } });
+        }
+        if (path === '/api/explorers/layout') return Response.json({ revision: 1, explorers: [] });
+        if (path === '/api/custom-fields') return Response.json({ definitions: [], values: [] });
+        return Response.json([]);
+      })
+    );
+
+    const library = new Library('user-a');
+    await library.refresh(false);
+    expect(catalogIfNoneMatch).toEqual([null]);
+    expect(trackingIfNoneMatch).toEqual([null]);
+    const initialCatalogRef = library.catalog;
+    const initialRowsRef = library.rows;
+    expect(library.items).toHaveLength(1);
+
+    // Both 304: keep exact references without parsing JSON or recomputing arrays.
+    await library.refresh(false);
+    expect(catalogIfNoneMatch).toEqual([null, 'W/"catalog-1"']);
+    expect(trackingIfNoneMatch).toEqual([null, 'W/"tracking-1"']);
+    expect(library.catalog).toBe(initialCatalogRef);
+    expect(library.rows).toBe(initialRowsRef);
+    expect(library.stale).toBe(false);
+
+    // Mixed: tracking changes (200) while catalog stays 304 -> rows update, catalog ref preserved.
+    trackingTag = 'W/"tracking-2"';
+    currentTracking = [{ entry, tracking: { ...tracking, version: 2, review: 'Remote review' } }];
+    await library.refresh(false);
+    expect(library.catalog).toBe(initialCatalogRef);
+    expect(library.rows).not.toBe(initialRowsRef);
+    expect(library.items[0]?.tracking.review).toBe('Remote review');
+    const updatedRowsRef = library.rows;
+
+    // Mixed: untracked catalog entry added (200) while tracking stays 304 -> catalog updates, rows ref preserved.
+    const secondMovie: CatalogEntry = {
+      ...entry,
+      id: '8f16f33c-b0d9-4c87-a03f-65b7bb529b01',
+      title: 'Second movie'
+    };
+    catalogTag = 'W/"catalog-2"';
+    currentCatalog = [entry, secondMovie];
+    await library.refresh(false);
+    expect(library.catalog).not.toBe(initialCatalogRef);
+    expect(library.catalog).toHaveLength(2);
+    expect(library.rows).toBe(updatedRowsRef);
+    expect(library.items[0]?.tracking.review).toBe('Remote review');
+
+    // Both 200: tracking catalog-entry overlay applies cleanly on the fresh catalog array.
+    const overlaidEntry: CatalogEntry = { ...entry, title: 'Overlaid title' };
+    catalogTag = 'W/"catalog-3"';
+    trackingTag = 'W/"tracking-3"';
+    currentCatalog = [entry, secondMovie];
+    currentTracking = [
+      { entry: overlaidEntry, tracking: { ...tracking, version: 3, review: 'Overlay check' } }
+    ];
+    await library.refresh(false);
+    expect(library.catalog.find((item) => item.id === entry.id)?.title).toBe('Overlaid title');
+    expect(library.items[0]?.tracking.review).toBe('Overlay check');
+  });
+
+  it('rejects an unexpected 304 when no If-None-Match was sent', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const path = String(input);
+        if (path === '/api/catalog') return new Response(null, { status: 304 });
+        if (path === '/api/explorers/layout') return Response.json({ revision: 1, explorers: [] });
+        if (path === '/api/custom-fields') return Response.json({ definitions: [], values: [] });
+        return Response.json([]);
+      })
+    );
+
+    const library = new Library('user-a');
+    await library.refresh(false);
+    expect(library.stale).toBe(true);
+    expect(library.catalog).toEqual([]);
+  });
+
+  it('invalidates stored ETags after local mutations and destroy/account switch', async () => {
+    const catalogIfNoneMatch: Array<string | null> = [];
+    const trackingIfNoneMatch: Array<string | null> = [];
+    const season: CatalogEntry = {
+      ...series,
+      id: 'fb0b172e-14bf-4512-bf09-47414fda069c',
+      format: 'season',
+      title: 'Season 1',
+      metadata: { parentId: series.id, number: 1, episodeCount: 1, loadedEpisodeNumbers: [1] },
+      references: []
+    };
+    const episode: CatalogEntry = {
+      ...series,
+      id: '1d25a23d-dcae-43e6-ad02-51d0e32cc832',
+      format: 'episode',
+      title: 'Episode 1',
+      metadata: { parentId: season.id, number: 1, runtime: 30 },
+      references: []
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input);
+        if (path === '/api/catalog' && init?.method === 'POST') {
+          const body = JSON.parse(String(init.body)) as { entry: CatalogEntry };
+          return Response.json({ entry: body.entry, library: null });
+        }
+        if (path === '/api/tracking' && init?.method === 'PUT') {
+          const next = JSON.parse(String(init.body)) as Tracking;
+          return Response.json({ entry, tracking: { ...next, version: next.version + 1 } });
+        }
+        if (path === `/api/catalog/tv/${series.id}/seasons/1` && init?.method === 'POST') {
+          return Response.json({ season, episodes: [episode] });
+        }
+        if (path === '/api/catalog') {
+          catalogIfNoneMatch.push(headerOf(init, 'If-None-Match'));
+          return Response.json([entry, series], { headers: { etag: 'W/"catalog-a"' } });
+        }
+        if (path === '/api/tracking') {
+          trackingIfNoneMatch.push(headerOf(init, 'If-None-Match'));
+          return Response.json([{ entry, tracking }], { headers: { etag: 'W/"tracking-a"' } });
+        }
+        if (path === '/api/explorers/layout') return Response.json({ revision: 1, explorers: [] });
+        if (path === '/api/custom-fields') return Response.json({ definitions: [], values: [] });
+        return Response.json([]);
+      })
+    );
+
+    const library = new Library('user-a');
+    await library.refresh(false);
+    expect(catalogIfNoneMatch.at(-1)).toBeNull();
+    expect(trackingIfNoneMatch.at(-1)).toBeNull();
+
+    // Local tracking write clears both ETags so the next refresh does not send stale If-None-Match.
+    await library.saveEntryTracking(
+      entry,
+      { ...tracking, review: 'Local edit' },
+      { base: tracking, tracked: true }
+    );
+    await library.refresh(false);
+    expect(catalogIfNoneMatch.at(-1)).toBeNull();
+    expect(trackingIfNoneMatch.at(-1)).toBeNull();
+
+    // Local add() clears catalogEtag.
+    await library.add(
+      { ...entry, id: '6d8b92f0-95b3-4449-9311-5ff7a4c4b5f1', title: 'Added locally' },
+      false
+    );
+    await library.refresh(false);
+    expect(catalogIfNoneMatch.at(-1)).toBeNull();
+    expect(trackingIfNoneMatch.at(-1)).toBe('W/"tracking-a"');
+
+    // Local loadSeasonEpisodes() clears catalogEtag.
+    await library.loadSeasonEpisodes(series.id, 1);
+    await library.refresh(false);
+    expect(catalogIfNoneMatch.at(-1)).toBeNull();
+
+    // destroy() clears ETags and a new account instance starts without ETags.
+    await library.destroy();
+    const other = new Library('user-b');
+    await other.refresh(false);
+    expect(catalogIfNoneMatch.at(-1)).toBeNull();
+    expect(trackingIfNoneMatch.at(-1)).toBeNull();
+  });
+
+  it('coalesces overlapping focus events without blocking immediate refresh after server changes', async () => {
+    const firstCatalogGate = Promise.withResolvers<Response>();
+    const focusCatalogGate = Promise.withResolvers<Response>();
+    let catalogCalls = 0;
+    let trackingCalls = 0;
+    let fieldPrefCalls = 0;
+    let review = 'Initial';
+    let trackingTag = 'W/"tracking-1"';
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input);
+        if (path === '/api/catalog') {
+          catalogCalls += 1;
+          if (catalogCalls === 1) return firstCatalogGate.promise;
+          if (catalogCalls === 2) return focusCatalogGate.promise;
+          if (headerOf(init, 'If-None-Match') === 'W/"catalog-1"')
+            return new Response(null, { status: 304, headers: { etag: 'W/"catalog-1"' } });
+          return Response.json([entry], { headers: { etag: 'W/"catalog-1"' } });
+        }
+        if (path === '/api/tracking') {
+          trackingCalls += 1;
+          if (headerOf(init, 'If-None-Match') === trackingTag)
+            return new Response(null, { status: 304, headers: { etag: trackingTag } });
+          return Response.json([{ entry, tracking: { ...tracking, review } }], {
+            headers: { etag: trackingTag }
+          });
+        }
+        if (path === '/api/explorers/fields') {
+          fieldPrefCalls += 1;
+          return Response.json({ overrides: {} });
+        }
+        if (path === '/api/explorers/presets?kind=filter') {
+          return Response.json({ kind: 'filter', revision: 1, defaultId: null, presets: [] });
+        }
+        if (path === '/api/explorers/presets?kind=display') {
+          return Response.json({ kind: 'display', revision: 1, defaultId: null, presets: [] });
+        }
+        if (path === '/api/explorers/layout') return Response.json({ revision: 1, explorers: [] });
+        if (path === '/api/custom-fields') return Response.json({ definitions: [], values: [] });
+        return Response.json([]);
+      })
+    );
+
+    const library = new Library('user-a');
+    const stop = library.start();
+    try {
+      expect(catalogCalls).toBe(1);
+      expect(trackingCalls).toBe(1);
+
+      // Rapid focus burst while initial start() refresh is still in flight -> coalesced.
+      window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new Event('focus'));
+      expect(catalogCalls).toBe(1);
+      expect(trackingCalls).toBe(1);
+
+      firstCatalogGate.resolve(Response.json([entry], { headers: { etag: 'W/"catalog-1"' } }));
+      await vi.waitFor(() => expect(library.loading).toBe(false));
+      expect(library.items[0]?.tracking.review).toBe('Initial');
+      const fieldsAfterStart = fieldPrefCalls;
+
+      // Server changes out-of-band; immediate focus refresh picks it up and coalesces rapid duplicates.
+      review = 'Updated elsewhere';
+      trackingTag = 'W/"tracking-2"';
+      window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new Event('focus'));
+      expect(catalogCalls).toBe(2);
+      expect(trackingCalls).toBe(2);
+
+      focusCatalogGate.resolve(
+        new Response(null, { status: 304, headers: { etag: 'W/"catalog-1"' } })
+      );
+      await vi.waitFor(() => expect(library.items[0]?.tracking.review).toBe('Updated elsewhere'));
+      expect(fieldPrefCalls).toBeLessThanOrEqual(fieldsAfterStart + 1);
+    } finally {
+      stop();
+    }
+  });
+
+  it('allows focus refresh immediately after a write supersedes an older in-flight refresh', async () => {
+    const staleCatalog = Promise.withResolvers<Response>();
+    let catalogCalls = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input);
+        if (path === '/api/tracking' && init?.method === 'PUT') {
+          const body = JSON.parse(String(init.body)) as Tracking;
+          return Response.json({ entry, tracking: { ...body, version: body.version + 1 } });
+        }
+        if (path === '/api/catalog') {
+          catalogCalls += 1;
+          if (catalogCalls === 2) return staleCatalog.promise;
+          return Response.json([entry], { headers: { etag: 'W/"catalog-1"' } });
+        }
+        if (path === '/api/tracking') {
+          return Response.json(
+            [{ entry, tracking: { ...tracking, version: 2, review: 'Fresh' } }],
+            {
+              headers: { etag: 'W/"tracking-2"' }
+            }
+          );
+        }
+        if (path === '/api/explorers/fields') return Response.json({ overrides: {} });
+        if (path === '/api/explorers/presets?kind=filter')
+          return Response.json({ kind: 'filter', revision: 1, defaultId: null, presets: [] });
+        if (path === '/api/explorers/presets?kind=display')
+          return Response.json({ kind: 'display', revision: 1, defaultId: null, presets: [] });
+        if (path === '/api/explorers/layout') return Response.json({ revision: 1, explorers: [] });
+        if (path === '/api/custom-fields') return Response.json({ definitions: [], values: [] });
+        return Response.json([]);
+      })
+    );
+
+    const library = new Library('user-a');
+    const stop = library.start();
+    try {
+      await vi.waitFor(() => expect(library.loading).toBe(false));
+      const inFlight = library.refresh(false);
+      expect(catalogCalls).toBe(2);
+
+      // A local write supersedes the older in-flight refresh.
+      await library.saveEntryTracking(
+        entry,
+        { ...tracking, review: 'Local' },
+        { base: tracking, tracked: true }
+      );
+
+      // A focus event arriving before the superseded refresh settles must still start a fresh read.
+      window.dispatchEvent(new Event('focus'));
+      expect(catalogCalls).toBe(3);
+      await vi.waitFor(() => expect(library.items[0]?.tracking.review).toBe('Fresh'));
+
+      staleCatalog.resolve(Response.json([entry], { headers: { etag: 'W/"catalog-stale"' } }));
+      await inFlight;
+      expect(library.items[0]?.tracking.review).toBe('Fresh');
+    } finally {
+      stop();
+    }
+  });
+});
