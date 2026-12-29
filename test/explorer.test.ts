@@ -53,10 +53,16 @@ import {
 import {
   clampColumnWidth,
   clearColumnFilter,
+  computeStickyOffsets,
   cycleHeaderSort,
   hasColumnFilter,
   inspectColumnFilter,
+  normalizeTableSettings,
+  orderPinnedTableFields,
+  patchColumnOption,
   reorderTableColumn,
+  resetColumnCustomization,
+  resolveColumnPresentation,
   upsertColumnFilter
 } from '../src/lib/explorer-table-header';
 import { trackEntry } from '../src/lib/tracking';
@@ -767,6 +773,29 @@ test('explorer config and mutation schemas strictly validate versioned payloads'
     { ...defaultExplorerDisplayConfig(), tableSettings: { widths: { status: 40 } } },
     { ...defaultExplorerDisplayConfig(), tableSettings: { widths: { status: 900 } } },
     { ...defaultExplorerDisplayConfig(), tableSettings: { widths: { '': 180 } } },
+    { ...defaultExplorerDisplayConfig(), tableSettings: { density: 'tiny' } },
+    { ...defaultExplorerDisplayConfig(), tableSettings: { thumbnails: 'yes' } },
+    { ...defaultExplorerDisplayConfig(), tableSettings: { columnOptions: { status: {} } } },
+    {
+      ...defaultExplorerDisplayConfig(),
+      tableSettings: { columnOptions: { status: { alias: '   ' } } }
+    },
+    {
+      ...defaultExplorerDisplayConfig(),
+      tableSettings: { columnOptions: { status: { alias: 'x'.repeat(61) } } }
+    },
+    {
+      ...defaultExplorerDisplayConfig(),
+      tableSettings: { columnOptions: { status: { align: 'justify' } } }
+    },
+    {
+      ...defaultExplorerDisplayConfig(),
+      tableSettings: { columnOptions: { title: { pin: 'right' } } }
+    },
+    {
+      ...defaultExplorerDisplayConfig(),
+      tableSettings: { columnOptions: { title: { pin: 'left' } } }
+    },
     {
       ...defaultExplorerDisplayConfig(),
       cardSettings: { ...defaultExplorerDisplayConfig().cardSettings, fields: ['status', 'status'] }
@@ -779,9 +808,29 @@ test('explorer config and mutation schemas strictly validate versioned payloads'
   expect(
     explorerDisplayConfigSchema.parse({
       ...defaultExplorerDisplayConfig('table'),
-      tableSettings: { columns: ['title', 'rating', 'status'], widths: { title: 320, rating: 180 } }
+      tableSettings: {
+        columns: ['title', 'rating', 'status'],
+        widths: { title: 320, rating: 180 },
+        density: 'compact',
+        thumbnails: true,
+        columnOptions: {
+          title: { alias: '  Name  ', align: 'center', wrap: false, truncate: true },
+          rating: { alias: 'Score', align: 'right', pin: 'right' },
+          status: { pin: 'left', wrap: true }
+        }
+      }
     }).tableSettings
-  ).toEqual({ columns: ['title', 'rating', 'status'], widths: { title: 320, rating: 180 } });
+  ).toEqual({
+    columns: ['title', 'rating', 'status'],
+    widths: { title: 320, rating: 180 },
+    density: 'compact',
+    thumbnails: true,
+    columnOptions: {
+      title: { alias: 'Name', align: 'center', wrap: false, truncate: true },
+      rating: { alias: 'Score', align: 'right', pin: 'right' },
+      status: { pin: 'left', wrap: true }
+    }
+  });
   expect(
     explorerDisplayConfigSchema.parse({
       ...defaultExplorerDisplayConfig('cards'),
@@ -1662,6 +1711,29 @@ test('preset detail formatters summarize filter and display preset configs', () 
     },
     { key: 'statusBar', label: 'Status bar', value: 'Shown' }
   ]);
+  expect(
+    displayPresetSettings(
+      {
+        ...defaultExplorerDisplayConfig('table'),
+        tableSettings: {
+          density: 'compact',
+          thumbnails: true,
+          columns: ['title', 'status', 'rating'],
+          widths: { title: 300 },
+          columnOptions: {
+            status: { pin: 'left', alias: 'State', wrap: true },
+            rating: { pin: 'right', align: 'right' }
+          }
+        }
+      },
+      context
+    )[2]
+  ).toEqual({
+    key: 'tableSettings',
+    label: 'Table settings',
+    value:
+      'Compact density; Thumbnails shown; Columns: Title, Status, Rating; Pinned: 1 left, 1 right; 1 alias; 2 formatted columns; 1 resized column'
+  });
 });
 
 test('table header helpers cycle sorts, reorder columns safely, clamp widths, and edit column filters', () => {
@@ -1725,6 +1797,116 @@ test('table header helpers cycle sorts, reorder columns safely, clamp widths, an
   });
   expect(filter.children).toHaveLength(1);
   expect(clearColumnFilter(filter, statusField.id).children).toEqual([]);
+});
+
+test('table column presentation, pinning zones, sticky offsets, and normalization stay canonical', () => {
+  const titleField = explorerFields.find((f) => f.id === 'title')!;
+  const statusField = explorerFields.find((f) => f.id === 'status')!;
+  const ratingField = explorerFields.find((f) => f.id === 'rating')!;
+  const priorityField = explorerFields.find((f) => f.id === 'priority')!;
+  const favField = explorerFields.find((f) => f.id === 'favourite')!;
+
+  // Defaults: title wraps & stays pinned left; text cells truncate; graphical cells skip text flow.
+  expect(resolveColumnPresentation(titleField)).toMatchObject({
+    label: 'Title',
+    hasAlias: false,
+    align: 'left',
+    wrap: true,
+    truncate: false,
+    effectivePin: 'left',
+    supportsTextFlow: true,
+    canPin: false,
+    canHide: false
+  });
+  expect(resolveColumnPresentation(statusField)).toMatchObject({
+    label: 'Status',
+    wrap: false,
+    truncate: true,
+    effectivePin: null,
+    supportsTextFlow: true,
+    canPin: true,
+    canHide: true
+  });
+  expect(resolveColumnPresentation(ratingField)).toMatchObject({
+    supportsTextFlow: false,
+    wrap: false,
+    truncate: false
+  });
+  expect(resolveColumnPresentation(favField).supportsTextFlow).toBe(false);
+
+  // Patching & normalizing prunes default values so clearing options returns to `{}`.
+  let settings = patchColumnOption({}, 'status', {
+    alias: '  State  ',
+    align: 'center',
+    wrap: true,
+    pin: 'left'
+  });
+  settings = patchColumnOption(settings, 'rating', { pin: 'right', align: 'right', wrap: true });
+  expect(settings).toEqual({
+    columnOptions: {
+      status: { alias: 'State', align: 'center', wrap: true, pin: 'left' },
+      rating: { align: 'right', pin: 'right' }
+    }
+  });
+  expect(
+    normalizeTableSettings({
+      density: 'comfortable',
+      thumbnails: false,
+      widths: {},
+      columnOptions: { title: { wrap: true, truncate: false, align: 'left' } }
+    })
+  ).toEqual({});
+
+  // Pin ordering places title + left-pinned first, center in middle, right-pinned at end.
+  const ordered = orderPinnedTableFields(
+    [titleField, priorityField, ratingField, statusField, favField],
+    settings.columnOptions
+  );
+  expect(ordered.map((f) => f.id)).toEqual(['title', 'status', 'priority', 'favourite', 'rating']);
+
+  // Sticky offsets accumulate left-to-right and right-to-left with edge flags on boundaries.
+  const offsets = computeStickyOffsets([
+    { id: 'title', effectivePin: 'left', width: 220 },
+    { id: 'status', effectivePin: 'left', width: 140 },
+    { id: 'priority', effectivePin: null, width: 150 },
+    { id: 'favourite', effectivePin: 'right', width: 96 },
+    { id: 'rating', effectivePin: 'right', width: 160 }
+  ]);
+  expect(offsets.get('title')).toEqual({ side: 'left', offset: 0, edge: false });
+  expect(offsets.get('status')).toEqual({ side: 'left', offset: 220, edge: true });
+  expect(offsets.has('priority')).toBe(false);
+  expect(offsets.get('favourite')).toEqual({ side: 'right', offset: 160, edge: true });
+  expect(offsets.get('rating')).toEqual({ side: 'right', offset: 0, edge: false });
+
+  // Reordering stays within a column's pin zone and blocks cross-zone drops.
+  expect(
+    reorderTableColumn(
+      ['title', 'priority', 'rating', 'status', 'favourite'],
+      'priority',
+      'status',
+      'before',
+      true,
+      settings.columnOptions
+    )
+  ).toBeNull();
+  expect(
+    reorderTableColumn(
+      ['title', 'priority', 'rating', 'status', 'favourite'],
+      'favourite',
+      'priority',
+      'before',
+      true,
+      settings.columnOptions
+    )
+  ).toEqual(['title', 'favourite', 'priority', 'rating', 'status']);
+
+  // Resetting a single column clears both its width and options cleanly.
+  expect(
+    resetColumnCustomization({ ...settings, widths: { status: 210, rating: 190 } }, 'status')
+  ).toEqual({
+    widths: { rating: 190 },
+    columnOptions: { rating: { align: 'right', pin: 'right' } }
+  });
 });
 
 test('resolveTableFields and resolveCardFields honor explicit order and intersect with enabled fields non-destructively', () => {
@@ -1955,44 +2137,23 @@ test('explorer status helpers format selection, filter, and sort chips and mutat
     'title'
   ]);
 
-  // Preset baseline diffing hides unchanged selection, filter rules, and sorts.
+  // Default preset rules still surface active filter and sort chips.
   const trackedPreset = defaultExplorerQueryConfig(true);
-  expect(buildSelectionChip(null, context, trackedPreset.selectedIds)).toBeNull();
-  expect(buildSelectionChip([movie.id], context, [movie.id])).toBeNull();
-  expect(buildSelectionChip([movie.id], context, [show.id])?.label).toBe('Selection: 1 entry');
-  expect(buildFilterChips(trackedPreset.filter, context.fields, trackedPreset.filter)).toEqual([]);
-  expect(buildFilterChips(trackedPreset.filter, context.fields, null)).toEqual([]);
-  expect(
-    buildFilterChips(
-      {
-        kind: 'group',
-        op: 'all',
-        children: [
-          ...trackedPreset.filter.children,
-          { kind: 'predicate', fieldId: 'tag', operator: 'contains', value: 'sci-fi' }
-        ]
-      },
-      context.fields,
-      trackedPreset.filter
-    )
-  ).toEqual([
+  expect(buildSelectionChip(null, context)).toBeNull();
+  expect(buildFilterChips(trackedPreset.filter, context.fields)).toEqual([
     {
-      key: 'child-1',
-      index: 1,
-      label: 'Tag: sci-fi',
-      title: 'Tag contains sci-fi',
+      key: 'child-0',
+      index: 0,
+      label: 'Tracked: Yes',
+      title: 'Tracked is Yes',
       invalid: false
     }
   ]);
-  expect(buildSortChips(trackedPreset.sorts, context.fields, trackedPreset.sorts)).toEqual([]);
-  expect(buildSortChips(trackedPreset.sorts, context.fields, null)).toEqual([]);
   expect(
-    buildSortChips(
-      [{ fieldId: 'recent', direction: 'asc', missing: 'last' }],
-      context.fields,
-      trackedPreset.sorts
-    ).map((chip) => `${chip.label}:${chip.direction}`)
-  ).toEqual(['Recent:asc']);
+    buildSortChips(trackedPreset.sorts, context.fields).map(
+      (chip) => `${chip.label}:${chip.direction}`
+    )
+  ).toEqual(['Recent:desc']);
 });
 
 test('discovered Explorer fields have valid categories, unique kebab-case cliFlags, and ownership metadata', () => {

@@ -7,7 +7,7 @@
   import { Button } from './components/ui/button/index.js';
   import { Input } from './components/ui/input/index.js';
   import { Label } from './components/ui/label/index.js';
-  import type { ExplorerField } from './explorer';
+  import type { ExplorerField, TableSettings } from './explorer';
   import type { ExplorerFieldPreferences } from './explorer-field-preferences.svelte';
   import { prefersReducedMotion, safeSlide } from './motion';
 
@@ -16,6 +16,7 @@
     fields,
     configuredIds,
     defaultIds = [],
+    columnOptions,
     fieldPreferences,
     onchange,
     onOpenGlobalFields
@@ -24,6 +25,7 @@
     fields: readonly ExplorerField[];
     configuredIds: readonly string[] | undefined;
     defaultIds?: readonly string[];
+    columnOptions?: TableSettings['columnOptions'];
     fieldPreferences?: ExplorerFieldPreferences;
     onchange: (next: string[] | undefined) => void;
     onOpenGlobalFields?: () => void;
@@ -67,14 +69,19 @@
     if (!activeIds) return [];
     return activeIds.map((fieldId, index) => {
       const field = fieldById.get(fieldId);
-      const pinned = mode === 'table' && fieldId === 'title';
+      const isTitle = mode === 'table' && fieldId === 'title';
+      const option = mode === 'table' ? columnOptions?.[fieldId] : undefined;
+      const alias = option?.alias?.trim();
+      const pin = isTitle ? 'left' : option?.pin;
       const disabledGlobally = Boolean(field && !isEnabled(field));
       return {
         fieldId,
         index,
         field,
         label: field?.label ?? fieldId,
-        pinned,
+        alias,
+        pin,
+        pinnedTitle: isTitle,
         disabledGlobally,
         unavailable: !field
       };
@@ -318,11 +325,14 @@
                 (item.disabledGlobally || item.unavailable) && 'text-muted-foreground line-through'
               ]}
             >
-              {item.label}
+              {item.alias ? `${item.alias} (${item.label})` : item.label}
             </span>
-            {#if item.pinned}
-              <span class="shrink-0 text-[11px] text-muted-foreground">Pinned</span>
-            {:else if item.disabledGlobally}
+            {#if item.pin}
+              <span class="shrink-0 text-[11px] text-muted-foreground">
+                {item.pinnedTitle ? 'Pinned' : item.pin === 'left' ? 'Pinned left' : 'Pinned right'}
+              </span>
+            {/if}
+            {#if !item.pinnedTitle && item.disabledGlobally}
               <span class="shrink-0 text-[11px] text-muted-foreground">Disabled globally</span>
               {#if fieldPreferences}
                 <Button
@@ -335,12 +345,12 @@
                   Enable
                 </Button>
               {/if}
-            {:else if item.unavailable}
+            {:else if !item.pinnedTitle && item.unavailable}
               <span class="shrink-0 text-[11px] text-muted-foreground">Unavailable</span>
             {/if}
           </div>
 
-          {#if !item.pinned}
+          {#if !item.pinnedTitle}
             <div class="inline-flex shrink-0 items-center gap-0.5">
               <Button
                 variant="ghost"

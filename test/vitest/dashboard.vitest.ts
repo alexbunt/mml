@@ -2476,7 +2476,7 @@ describe('Dashboard.svelte', () => {
 
     await screen.findByText('3 movies');
 
-    // Card view shows inline status bar above cards, with no chips while matching the applied preset.
+    // Card view shows inline status bar above cards, including active chips from the applied preset.
     const cardsBar = screen.getByRole('region', { name: 'Explorer status' });
     expect(cardsBar.getAttribute('data-status-bar')).toBe('cards');
     const resultsRegion = screen.getByRole('region', { name: 'Results' });
@@ -2484,14 +2484,15 @@ describe('Dashboard.svelte', () => {
       Boolean(cardsBar.compareDocumentPosition(resultsRegion) & Node.DOCUMENT_POSITION_FOLLOWING)
     ).toBe(true);
     expect(within(cardsBar).getByText('3 movies')).toBeTruthy();
-    await vi.waitFor(() =>
-      expect(within(cardsBar).queryByRole('list', { name: 'Active filters' })).toBeNull()
-    );
-    expect(within(cardsBar).queryByRole('list', { name: 'Active sorts' })).toBeNull();
-    expect(within(cardsBar).queryByRole('button', { name: 'Tracked: Yes' })).toBeNull();
+    expect(within(cardsBar).getByRole('list', { name: 'Active filters' })).toBeTruthy();
+    expect(within(cardsBar).getByRole('button', { name: 'Tracked: Yes' })).toBeTruthy();
+    expect(within(cardsBar).getByRole('list', { name: 'Active sorts' })).toBeTruthy();
+    expect(
+      within(cardsBar).getByRole('button', { name: 'Sort by Recent descending, flip direction' })
+    ).toBeTruthy();
     expect(getCardTitles(container)).toEqual(['Zodiac', 'Dune', 'Arrival']);
 
-    // Modifying filters shows only the rules that differ from the applied preset, aligned on the right.
+    // Modifying filters adds chips alongside the preset rules, aligned on the right.
     await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
     await vi.waitFor(() =>
       expect((screen.getByLabelText('Filter preset') as HTMLSelectElement).disabled).toBe(false)
@@ -2499,7 +2500,7 @@ describe('Dashboard.svelte', () => {
     await fireEvent.change(screen.getByLabelText('Filter by tag'), { target: { value: 'sci-fi' } });
     expect(within(cardsBar).getByText('2 movies')).toBeTruthy();
     expect(within(cardsBar).getByRole('button', { name: 'Tag: sci-fi' })).toBeTruthy();
-    expect(within(cardsBar).queryByRole('button', { name: 'Tracked: Yes' })).toBeNull();
+    expect(within(cardsBar).getByRole('button', { name: 'Tracked: Yes' })).toBeTruthy();
     const chipsContainer = cardsBar.querySelector('[data-status-chips]');
     expect(chipsContainer?.className).toContain('ml-auto');
     expect(chipsContainer?.className).toContain('justify-end');
@@ -2528,13 +2529,13 @@ describe('Dashboard.svelte', () => {
       chipsContainer?.contains(within(cardsBar).getByRole('list', { name: 'Active sorts' }))
     ).toBe(true);
 
-    // Remove tag filter via chip × so all 3 movies are visible (Zodiac has low priority, Arrival/Dune have high).
+    // Remove tag filter via chip × so all 3 movies are visible (Tracked: Yes remains active).
     await fireEvent.click(
       within(cardsBar).getByRole('button', { name: 'Remove filter Tag: sci-fi' })
     );
     expect(within(cardsBar).getByText('3 movies')).toBeTruthy();
     expect(within(cardsBar).queryByRole('button', { name: 'Tag: sci-fi' })).toBeNull();
-    expect(within(cardsBar).queryByRole('list', { name: 'Active filters' })).toBeNull();
+    expect(within(cardsBar).getByRole('button', { name: 'Tracked: Yes' })).toBeTruthy();
 
     // Flip Title sort direction via chip click: Priority asc, then Title desc => Dune, Arrival, Zodiac.
     await fireEvent.click(
@@ -2546,7 +2547,9 @@ describe('Dashboard.svelte', () => {
     expect(getCardTitles(container)).toEqual(['Dune', 'Arrival', 'Zodiac']);
 
     // Drag Title chip (index 1) onto Priority chip (index 0) to promote Title ahead of Priority.
-    const sortChipEls = cardsBar.querySelectorAll<HTMLElement>('[data-status-chip="sort"]');
+    const sortChipEls = cardsBar.querySelectorAll<HTMLElement>(
+      '.chip-slot:not([inert]) > [data-status-chip="sort"]'
+    );
     expect(sortChipEls.length).toBe(2);
     expect(sortChipEls[0].getAttribute('draggable')).toBe('true');
     const dataTransfer = {
@@ -2600,13 +2603,15 @@ describe('Dashboard.svelte', () => {
     ).toBeTruthy();
     expect(tableBar.querySelector('[data-status-chips]')?.className).toContain('ml-auto');
 
-    // Resetting Filters clears all chips back to the preset state.
+    // Resetting Filters restores the preset's active filter and sort chips.
     await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
     await vi.waitFor(() =>
-      expect(within(tableBar).queryByRole('list', { name: 'Active sorts' })).toBeNull()
+      expect(
+        within(tableBar).getByRole('button', { name: 'Sort by Recent descending, flip direction' })
+      ).toBeTruthy()
     );
-    expect(within(tableBar).queryByRole('list', { name: 'Active filters' })).toBeNull();
+    expect(within(tableBar).getByRole('button', { name: 'Tracked: Yes' })).toBeTruthy();
 
     // Toggling Show status bar off in Display hides the bar, keeps plain count, and persists.
     await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
@@ -2813,22 +2818,21 @@ describe('Dashboard.svelte', () => {
     });
     expect(rowTitles()).toEqual(['Open Alpha', 'Open Middle', 'Open Zulu']);
 
-    // 2. Column filter popover filters and clears directly from the column header.
-    const statusFilterBtn = within(table).getByRole('button', { name: 'Filter Status column' });
-    await fireEvent.click(statusFilterBtn);
-    const filterDialog = within(screen.getByRole('dialog', { name: 'Filter Status column' }));
+    // 2. Column three-dot menu filters and clears directly from the column header.
+    await fireEvent.click(within(table).getByRole('button', { name: 'Column options for Status' }));
+    const filterDialog = within(screen.getByRole('dialog', { name: 'Column options for Status' }));
     await fireEvent.change(filterDialog.getByLabelText('Value'), {
       target: { value: 'completed' }
     });
-    await fireEvent.click(filterDialog.getByRole('button', { name: 'Apply' }));
+    await fireEvent.click(filterDialog.getByRole('button', { name: 'Apply filter' }));
     expect(rowTitles()).toEqual(['Open Middle', 'Open Zulu']);
 
-    await fireEvent.click(within(table).getByRole('button', { name: 'Filter Status column' }));
-    const clearDialog = within(screen.getByRole('dialog', { name: 'Filter Status column' }));
-    await fireEvent.click(clearDialog.getByRole('button', { name: 'Clear' }));
+    await fireEvent.click(within(table).getByRole('button', { name: 'Column options for Status' }));
+    const clearDialog = within(screen.getByRole('dialog', { name: 'Column options for Status' }));
+    await fireEvent.click(clearDialog.getByRole('button', { name: 'Clear filter' }));
     expect(rowTitles()).toHaveLength(3);
 
-    // 3. Edge resize handle resizes column width and double-click resets it.
+    // 3. Edge resize handle resizes column width, double-click fits to contents, and menu resets width.
     const titleHeader = within(table).getByRole('columnheader', { name: 'Title' });
     vi.spyOn(titleHeader, 'getBoundingClientRect').mockReturnValue({
       left: 0,
@@ -2853,6 +2857,11 @@ describe('Dashboard.svelte', () => {
     ).toBeTruthy();
 
     await fireEvent.dblClick(titleResize);
+    expect(table.style.getPropertyValue('--table-columns')).toMatch(/^\d+px /);
+
+    await fireEvent.click(within(table).getByRole('button', { name: 'Column options for Title' }));
+    const titleMenu = within(screen.getByRole('dialog', { name: 'Column options for Title' }));
+    await fireEvent.click(titleMenu.getByRole('button', { name: 'Reset width' }));
     expect(table.style.getPropertyValue('--table-columns')).toContain('minmax(200px, 2fr)');
 
     // 4. Dragging a non-title column header reorders in both directions even while translated with the pointer.
@@ -2906,6 +2915,121 @@ describe('Dashboard.svelte', () => {
 
     const afterLeft = headers();
     expect(afterLeft.indexOf('Status')).toBe(afterLeft.indexOf('Rating') - 1);
+  });
+
+  it('supports heading menus, local aliases, presentation controls, pinning, density, thumbnails, and table reset', async () => {
+    const movie = makeLibraryEntry(
+      {
+        title: 'Pinning Feature Film With A Long Title',
+        year: 2024,
+        poster: 'https://image.tmdb.org/t/p/w500/pinning.jpg'
+      },
+      { status: 'completed', rating: 8, priority: 'high', tags: ['sci-fi', 'classic'] }
+    );
+    renderDashboard([movie]);
+
+    await screen.findByText('1 movie');
+    await setLayout('Table');
+    const displayRegion = screen.getByRole('region', { name: 'Display settings' });
+    const displayPanel = within(displayRegion);
+    const table = screen.getByRole('table');
+
+    // Columns <details> starts collapsed with a live visible/pinned summary.
+    const columnsDetails = displayRegion.querySelector('details');
+    expect(columnsDetails).not.toBeNull();
+    expect(columnsDetails?.open).toBe(false);
+    expect(columnsDetails?.querySelector('summary')?.textContent).toContain('Columns ·');
+    expect(columnsDetails?.querySelector('summary')?.textContent).toContain('1 pinned');
+
+    // Density and thumbnails update table attributes and render posters without changing card settings.
+    expect(table.getAttribute('data-density')).toBe('comfortable');
+    expect(table.querySelector('.table-thumb')).toBeNull();
+    const densityGroup = within(displayPanel.getByRole('group', { name: 'Table density' }));
+    await fireEvent.click(densityGroup.getByRole('button', { name: 'Compact' }));
+    expect(table.getAttribute('data-density')).toBe('compact');
+    await fireEvent.click(displayPanel.getByLabelText('Show thumbnails'));
+    expect(table.querySelector('.table-thumb .poster')).not.toBeNull();
+
+    // Rating heading menu hides incompatible text-overflow controls while exposing alias, alignment, and pinning.
+    await fireEvent.click(within(table).getByRole('button', { name: 'Column options for Rating' }));
+    let menu = within(screen.getByRole('dialog', { name: 'Column options for Rating' }));
+    expect(menu.queryByLabelText('Wrap text')).toBeNull();
+    expect(menu.queryByLabelText('Truncate')).toBeNull();
+    const aliasInput = menu.getByLabelText('Heading alias');
+    await fireEvent.input(aliasInput, { target: { value: 'Score' } });
+    await fireEvent.blur(aliasInput);
+    await fireEvent.click(
+      within(menu.getByRole('group', { name: 'Text alignment' })).getByRole('button', {
+        name: 'Right'
+      })
+    );
+    await fireEvent.click(
+      within(menu.getByRole('group', { name: 'Pin column' })).getByRole('button', {
+        name: 'Right'
+      })
+    );
+    await fireEvent.click(menu.getByRole('button', { name: 'Close column options' }));
+
+    // Alias updates only the table heading; Rating remains canonical in Filters/Cards.
+    const currentTable = () => screen.getByRole('table');
+    const headers = () =>
+      within(currentTable())
+        .getAllByRole('columnheader')
+        .map((h) => h.getAttribute('aria-label'));
+    expect(headers()).toContain('Score');
+    expect(headers()).not.toContain('Rating');
+    expect(headers().at(-1)).toBe('Score');
+    const scoreHeader = within(currentTable()).getByRole('columnheader', { name: 'Score' });
+    expect(scoreHeader.getAttribute('data-align')).toBe('right');
+    expect(scoreHeader.getAttribute('data-pin')).toBe('right');
+
+    // Text column heading menu exposes wrap & truncate toggles and pin-left.
+    await fireEvent.click(
+      within(currentTable()).getByRole('button', { name: 'Column options for Status' })
+    );
+    menu = within(screen.getByRole('dialog', { name: 'Column options for Status' }));
+    await fireEvent.click(menu.getByLabelText('Wrap text'));
+    await fireEvent.click(menu.getByLabelText('Truncate'));
+    await fireEvent.click(
+      within(menu.getByRole('group', { name: 'Pin column' })).getByRole('button', {
+        name: 'Left'
+      })
+    );
+    await fireEvent.click(menu.getByRole('button', { name: 'Close column options' }));
+
+    expect(headers().slice(0, 2)).toEqual(['Title', 'Status']);
+    const statusCell = currentTable().querySelector<HTMLElement>('td[data-field-id="status"]');
+    expect(statusCell?.classList.contains('cell-flow-wrap')).toBe(true);
+    expect(statusCell?.getAttribute('data-pin')).toBe('left');
+    expect(columnsDetails?.querySelector('summary')?.textContent).toContain('3 pinned');
+
+    // Title heading menu does not expose Hide column or Pin column buttons.
+    await fireEvent.click(
+      within(currentTable()).getByRole('button', { name: 'Column options for Title' })
+    );
+    menu = within(screen.getByRole('dialog', { name: 'Column options for Title' }));
+    expect(menu.queryByRole('button', { name: 'Hide column' })).toBeNull();
+    expect(menu.queryByRole('group', { name: 'Pin column' })).toBeNull();
+    await fireEvent.click(menu.getByRole('button', { name: 'Close column options' }));
+
+    // Switching to Cards keeps card settings independent and canonical field names intact.
+    await setLayout('Cards');
+    const cardsDisplay = within(screen.getByRole('region', { name: 'Display settings' }));
+    expect(cardsDisplay.queryByRole('group', { name: 'Table density' })).toBeNull();
+    await setLayout('Table');
+    expect(currentTable().getAttribute('data-density')).toBe('compact');
+    expect(headers()).toContain('Score');
+
+    // Reset table defaults clears density, thumbnails, pins, and aliases in one click.
+    await fireEvent.click(
+      within(screen.getByRole('region', { name: 'Display settings' })).getByRole('button', {
+        name: 'Reset table defaults'
+      })
+    );
+    expect(currentTable().getAttribute('data-density')).toBe('comfortable');
+    expect(currentTable().querySelector('.table-thumb')).toBeNull();
+    expect(headers()).toContain('Rating');
+    expect(headers()).not.toContain('Score');
   });
 
   it('animates moved, added, and hidden table columns and skips animation when reduced motion is enabled', () => {

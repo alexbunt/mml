@@ -149,10 +149,42 @@ const tableWidthsSchema = z
   .record(z.string().min(1).max(100), tableWidthSchema)
   .refine((record) => Object.keys(record).length <= 100, 'Too many column widths.');
 
+export const tableDensityValues = ['compact', 'comfortable', 'spacious'] as const;
+export type TableDensity = (typeof tableDensityValues)[number];
+
+export const tableColumnAlignValues = ['left', 'center', 'right'] as const;
+export type TableColumnAlign = (typeof tableColumnAlignValues)[number];
+
+export const tableColumnPinValues = ['left', 'right'] as const;
+export type TableColumnPin = (typeof tableColumnPinValues)[number];
+
+const tableColumnOptionSchema = z
+  .strictObject({
+    alias: z.string().trim().min(1).max(60).optional(),
+    align: z.enum(tableColumnAlignValues).optional(),
+    wrap: z.boolean().optional(),
+    truncate: z.boolean().optional(),
+    pin: z.enum(tableColumnPinValues).optional()
+  })
+  .refine((option) => Object.keys(option).length > 0, 'Empty column options are not allowed.');
+export type TableColumnOption = z.infer<typeof tableColumnOptionSchema>;
+
+const tableColumnOptionsSchema = z
+  .record(z.string().min(1).max(100), tableColumnOptionSchema)
+  .refine((record) => Object.keys(record).length <= 100, 'Too many column options.')
+  .refine(
+    (record) => record.title?.pin === undefined,
+    'Title column stays pinned left and cannot set an explicit pin.'
+  );
+
 const tableSettingsSchema = z.strictObject({
   columns: displayFieldListSchema.optional(),
-  widths: tableWidthsSchema.optional()
+  widths: tableWidthsSchema.optional(),
+  density: z.enum(tableDensityValues).optional(),
+  thumbnails: z.boolean().optional(),
+  columnOptions: tableColumnOptionsSchema.optional()
 });
+export type TableSettings = z.infer<typeof tableSettingsSchema>;
 
 function defaultCardSettings(): z.infer<typeof cardSettingsSchema> {
   return {

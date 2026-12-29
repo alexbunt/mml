@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Grid2X2, List } from '@lucide/svelte';
+  import { Grid2X2, List, RotateCcw } from '@lucide/svelte';
   import { Button } from './components/ui/button/index.js';
   import * as Card from './components/ui/card/index.js';
   import { Checkbox } from './components/ui/checkbox/index.js';
@@ -10,7 +10,16 @@
   import ExplorerPresetBar from './ExplorerPresetBar.svelte';
   import { slidingThumb } from './motion';
   import type { PresetDialogMode } from './ExplorerPresets.svelte';
-  import { defaultTableFields, type ExplorerContext, type ExplorerDisplayConfig } from './explorer';
+  import {
+    defaultTableFields,
+    resolveTableFields,
+    tableDensityValues,
+    type ExplorerContext,
+    type ExplorerDisplayConfig,
+    type TableDensity,
+    type TableSettings
+  } from './explorer';
+  import { effectiveTableDensity, normalizeTableSettings } from './explorer-table-header';
   import type { ExplorerFieldPreferences } from './explorer-field-preferences.svelte';
   import type { ExplorerPresets } from './explorer-presets.svelte';
   import type { ExplorerController } from './explorer-store.svelte';
@@ -42,31 +51,68 @@
   const id = $props.id();
   const isGrid = $derived(controller.working.display.layout === 'cards');
   const showStatusBar = $derived(controller.working.display.statusBar);
+  const tableSettings = $derived(controller.working.display.tableSettings);
+  const tableDensity = $derived(effectiveTableDensity(tableSettings));
+  const showTableThumbnails = $derived(Boolean(tableSettings.thumbnails));
+  const isEnabled = (field: ExplorerContext['fields'][number]) =>
+    fieldPreferences ? fieldPreferences.isEnabled(field) : true;
   const defaultColumnIds = $derived(
     defaultTableFields(context.fields, (field) =>
       fieldPreferences ? fieldPreferences.isEnabled(field) : Boolean(field.present)
     ).map((field) => field.id)
   );
+  const visibleTableFields = $derived(
+    resolveTableFields(context.fields, tableSettings.columns, isEnabled, (field) =>
+      fieldPreferences ? isEnabled(field) : Boolean(field.present)
+    )
+  );
+  const visibleFieldIds = $derived(new Set(visibleTableFields.map((field) => field.id)));
+  const pinnedColumnCount = $derived.by(() => {
+    let count = visibleFieldIds.has('title') ? 1 : 0;
+    for (const [fieldId, opt] of Object.entries(tableSettings.columnOptions ?? {})) {
+      if (fieldId !== 'title' && visibleFieldIds.has(fieldId) && opt.pin) count += 1;
+    }
+    return count;
+  });
+  const customizedColumnCount = $derived(Object.keys(tableSettings.columnOptions ?? {}).length);
+  const resizedWidthCount = $derived(Object.keys(tableSettings.widths ?? {}).length);
+  const hasTableCustomizations = $derived(Object.keys(tableSettings).length > 0);
+  const columnsSummary = $derived.by(() => {
+    const parts = [`${visibleTableFields.length} visible`, `${pinnedColumnCount} pinned`];
+    if (customizedColumnCount > 0) parts.push(`${customizedColumnCount} customized`);
+    if (resizedWidthCount > 0) parts.push(`${resizedWidthCount} resized`);
+    return `Columns · ${parts.join(' · ')}`;
+  });
 
   function setLayout(cards: boolean) {
     controller.updateDisplay({ layout: cards ? 'cards' : 'table' }, { immediate: true });
   }
 
-  function updateTableColumns(columns: string[] | undefined) {
-    const next = { ...controller.working.display.tableSettings };
-    if (columns === undefined) delete next.columns;
-    else next.columns = columns;
-    controller.updateDisplay({ tableSettings: next }, { immediate: true });
+  function updateTableSettings(patch: Partial<TableSettings>) {
+    controller.updateDisplay(
+      { tableSettings: normalizeTableSettings({ ...tableSettings, ...patch }) },
+      { immediate: true }
+    );
   }
 
-  const resizedWidthCount = $derived(
-    Object.keys(controller.working.display.tableSettings.widths ?? {}).length
-  );
+  function updateTableColumns(columns: string[] | undefined) {
+    updateTableSettings({ columns });
+  }
+
+  function setTableDensity(density: TableDensity) {
+    updateTableSettings({ density });
+  }
+
+  function setTableThumbnails(thumbnails: boolean) {
+    updateTableSettings({ thumbnails });
+  }
 
   function resetTableWidths() {
-    const next = { ...controller.working.display.tableSettings };
-    delete next.widths;
-    controller.updateDisplay({ tableSettings: next }, { immediate: true });
+    updateTableSettings({ widths: undefined });
+  }
+
+  function resetTableDefaults() {
+    controller.updateDisplay({ tableSettings: {} }, { immediate: true });
   }
 
   function updateCardFields(fields: string[] | undefined) {
@@ -157,28 +203,79 @@
   {:else}
     <Separator />
     <div class="display-section">
-      <span class="section-label" aria-hidden="true">Columns</span>
-      <div class="min-w-0 space-y-2">
-        <ExplorerDisplayFields
-          mode="table"
-          fields={context.fields}
-          configuredIds={controller.working.display.tableSettings.columns}
-          defaultIds={defaultColumnIds}
-          {fieldPreferences}
-          onchange={updateTableColumns}
-          onOpenGlobalFields={onOpenFieldAvailability}
-        />
-        {#if resizedWidthCount > 0}
+      <span class="section-label" aria-hidden="true">Table</span>
+      <div class="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
+        <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Table density">
+          {#each tableDensityValues as density (density)}
+            <Button
+              variant="secondary"
+              size="sm"
+              class={[
+                'h-[30px] text-[12.5px] font-semibold',
+                tableDensity === density && 'bg-primary/15 text-primary hover:bg-primary/25'
+              ]}
+              aria-pressed={tableDensity === density}
+              onclick={() => setTableDensity(density)}
+            >
+              {density[0].toUpperCase() + density.slice(1)}
+            </Button>
+          {/each}
+        </div>
+        <div class="flex min-h-8 items-center gap-2">
+          <Checkbox
+            id="{id}-table-thumbnails"
+            checked={showTableThumbnails}
+            onCheckedChange={(checked) => setTableThumbnails(Boolean(checked))}
+          />
+          <Label
+            for="{id}-table-thumbnails"
+            class="cursor-pointer text-[13px] font-normal text-foreground"
+          >
+            Show thumbnails
+          </Label>
+        </div>
+        {#if hasTableCustomizations}
           <Button
             variant="ghost"
             size="sm"
-            class="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
-            onclick={resetTableWidths}
+            class="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+            onclick={resetTableDefaults}
           >
-            Reset column widths ({resizedWidthCount})
+            <RotateCcw class="size-3" aria-hidden="true" />Reset table defaults
           </Button>
         {/if}
       </div>
+    </div>
+    <Separator />
+    <div class="display-section">
+      <span class="section-label" aria-hidden="true">Columns</span>
+      <details class="min-w-0">
+        <summary class="min-h-8 cursor-pointer text-[13px] leading-8 text-foreground select-none">
+          {columnsSummary}
+        </summary>
+        <div class="min-w-0 space-y-2 pt-2">
+          <ExplorerDisplayFields
+            mode="table"
+            fields={context.fields}
+            configuredIds={tableSettings.columns}
+            defaultIds={defaultColumnIds}
+            columnOptions={tableSettings.columnOptions}
+            {fieldPreferences}
+            onchange={updateTableColumns}
+            onOpenGlobalFields={onOpenFieldAvailability}
+          />
+          {#if resizedWidthCount > 0}
+            <Button
+              variant="ghost"
+              size="sm"
+              class="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+              onclick={resetTableWidths}
+            >
+              Reset column widths ({resizedWidthCount})
+            </Button>
+          {/if}
+        </div>
+      </details>
     </div>
   {/if}
   <Separator />

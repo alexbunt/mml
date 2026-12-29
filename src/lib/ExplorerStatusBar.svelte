@@ -24,7 +24,6 @@
     countText,
     context,
     query,
-    baseline,
     onOpenFilters,
     onClearSelection,
     onRemoveFilter,
@@ -36,7 +35,6 @@
     countText: string;
     context: ExplorerContext;
     query: ExplorerQueryConfig;
-    baseline: ExplorerQueryConfig | null;
     onOpenFilters: () => void;
     onClearSelection: () => void;
     onRemoveFilter: (index: number | null) => void;
@@ -46,11 +44,9 @@
   } = $props();
 
   const isTable = $derived(variant === 'table');
-  const selectionChip = $derived(
-    baseline ? buildSelectionChip(query.selectedIds, context, baseline.selectedIds) : null
-  );
+  const selectionChip = $derived(buildSelectionChip(query.selectedIds, context));
   const filterChips = $derived.by(() => {
-    const built = buildFilterChips(query.filter, context.fields, baseline ? baseline.filter : null);
+    const built = buildFilterChips(query.filter, context.fields);
     const seen = new Map<string, number>();
     return built.map((chip) => {
       const sig = `${chip.label}|${chip.title}|${chip.invalid ? 1 : 0}`;
@@ -60,7 +56,7 @@
     });
   });
   const sortChips = $derived.by(() => {
-    const built = buildSortChips(query.sorts, context.fields, baseline ? baseline.sorts : null);
+    const built = buildSortChips(query.sorts, context.fields);
     const seen = new Map<string, number>();
     return built.map((chip) => {
       const count = seen.get(chip.fieldId) ?? 0;

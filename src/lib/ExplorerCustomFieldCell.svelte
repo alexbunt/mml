@@ -29,7 +29,7 @@
     customOptionLabels,
     type CustomFieldDefinition
   } from './custom-fields';
-  import type { ExplorerField } from './explorer';
+  import type { ExplorerField, TableColumnAlign } from './explorer';
   import { currencyAffix } from './iso-currency';
 
   let {
@@ -39,6 +39,7 @@
     draft,
     editing,
     displayValue,
+    align = 'left',
     onEdit,
     onChange,
     onSave,
@@ -50,6 +51,7 @@
     draft: CustomDraft | undefined;
     editing: boolean;
     displayValue: string;
+    align?: TableColumnAlign;
     onEdit: () => void;
     onChange: (draft: CustomDraft, value: CustomFieldValue) => void;
     onSave: (entry: CatalogEntry, definition: CustomFieldDefinition) => void;
@@ -251,14 +253,21 @@
 {#if editing && draft}
   {@render editor(draft)}
 {:else if !applies}
-  <span class="text-muted-foreground">Inapplicable</span>
+  <span class="cell-value text-muted-foreground">Inapplicable</span>
 {:else}
   <Button
     variant="ghost"
-    class="inline-cell h-auto min-h-7.5 w-full justify-start"
+    class={[
+      'inline-cell h-auto min-h-7.5 w-full min-w-0',
+      align === 'center'
+        ? 'justify-center text-center'
+        : align === 'right'
+          ? 'justify-end text-right'
+          : 'justify-start text-left'
+    ]}
     aria-label="Edit {field.label} for {entry.title}"
     onclick={onEdit}
   >
-    {displayValue}
+    <span class="cell-value" title={displayValue}>{displayValue}</span>
   </Button>
 {/if}

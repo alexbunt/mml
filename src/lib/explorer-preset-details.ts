@@ -84,12 +84,36 @@ export function displayPresetSettings(
     config.cardSettings.fields === undefined
       ? cardBase
       : `${cardBase}, fields: ${formatDisplayFieldList(config.cardSettings.fields, context?.fields)}`;
-  const widthCount = Object.keys(config.tableSettings.widths ?? {}).length;
+  const { columns, widths, density, thumbnails, columnOptions } = config.tableSettings;
+  const widthCount = Object.keys(widths ?? {}).length;
+  const optionEntries = Object.entries(columnOptions ?? {});
+  const pinnedLeftCount = optionEntries.filter(([, opt]) => opt.pin === 'left').length;
+  const pinnedRightCount = optionEntries.filter(([, opt]) => opt.pin === 'right').length;
+  const aliasCount = optionEntries.filter(([, opt]) => Boolean(opt.alias)).length;
+  const formattedCount = optionEntries.filter(
+    ([, opt]) => opt.align !== undefined || opt.wrap !== undefined || opt.truncate !== undefined
+  ).length;
   const tableParts: string[] = [];
-  if (config.tableSettings.columns !== undefined) {
-    tableParts.push(
-      `Columns: ${formatDisplayFieldList(config.tableSettings.columns, context?.fields)}`
-    );
+  if (density && density !== 'comfortable') {
+    tableParts.push(`${density[0].toUpperCase() + density.slice(1)} density`);
+  }
+  if (thumbnails) {
+    tableParts.push('Thumbnails shown');
+  }
+  if (columns !== undefined) {
+    tableParts.push(`Columns: ${formatDisplayFieldList(columns, context?.fields)}`);
+  }
+  if (pinnedLeftCount > 0 || pinnedRightCount > 0) {
+    const pinParts: string[] = [];
+    if (pinnedLeftCount > 0) pinParts.push(`${pinnedLeftCount} left`);
+    if (pinnedRightCount > 0) pinParts.push(`${pinnedRightCount} right`);
+    tableParts.push(`Pinned: ${pinParts.join(', ')}`);
+  }
+  if (aliasCount > 0) {
+    tableParts.push(`${aliasCount} ${aliasCount === 1 ? 'alias' : 'aliases'}`);
+  }
+  if (formattedCount > 0) {
+    tableParts.push(`${formattedCount} formatted ${formattedCount === 1 ? 'column' : 'columns'}`);
   }
   if (widthCount > 0) {
     tableParts.push(`${widthCount} resized ${widthCount === 1 ? 'column' : 'columns'}`);

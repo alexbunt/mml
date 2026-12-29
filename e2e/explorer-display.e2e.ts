@@ -726,3 +726,216 @@ test('manages Display presets, defaults, fallback, and reload persistence', asyn
     })
   ).toHaveAttribute('aria-pressed', 'true');
 });
+
+test('customizes table pinning while scrolling, aliases, fit-to-contents, density, thumbnails, reset, and reload round-trips', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 720, height: 700 });
+  await signUp(page, uniqueUser('table-customize'));
+  await seedMovies(page, [
+    {
+      title: 'A Very Long Feature Title For Fitting Widths Accurately',
+      status: 'completed',
+      rating: 9,
+      priority: 'high',
+      tags: ['sci-fi', 'space-opera']
+    },
+    {
+      title: 'Short Film',
+      status: 'backlog',
+      rating: 6,
+      priority: 'low',
+      tags: ['indie']
+    }
+  ]);
+
+  const panel = await setLayout(page, 'Table');
+  const table = page.getByRole('table');
+  await expect(table).toBeVisible();
+
+  // Status bar shows active preset filter & sort chips even before modifying the preset.
+  const statusBar = page.getByRole('region', { name: 'Explorer status' });
+  await expect(statusBar.getByRole('button', { name: 'Tracked: Yes', exact: true })).toBeVisible();
+  await expect(
+    statusBar.getByRole('button', {
+      name: 'Sort by Recent descending, flip direction',
+      exact: true
+    })
+  ).toBeVisible();
+
+  // Columns <details> starts collapsed with a live visible/pinned summary.
+  const columnsDetails = panel.locator('details').filter({ hasText: 'Columns ·' });
+  await expect(columnsDetails).not.toHaveAttribute('open', '');
+  await expect(columnsDetails.locator('summary')).toContainText('1 pinned');
+
+  // Density & thumbnails controls live in Display panel and update row height & posters.
+  const densityGroup = panel.getByRole('group', { name: 'Table density' });
+  await densityGroup.getByRole('button', { name: 'Spacious', exact: true }).click();
+  await expect(table).toHaveAttribute('data-density', 'spacious');
+  const spaciousHeight = (await table.locator('tbody tr').first().boundingBox())!.height;
+
+  await densityGroup.getByRole('button', { name: 'Compact', exact: true }).click();
+  await expect(table).toHaveAttribute('data-density', 'compact');
+  const compactHeight = (await table.locator('tbody tr').first().boundingBox())!.height;
+  expect(spaciousHeight).toBeGreaterThan(compactHeight);
+
+  await expect(table.locator('.table-thumb')).toHaveCount(0);
+  await panel.getByLabel('Show thumbnails').check();
+  await expect(table.locator('.table-thumb .poster').first()).toBeVisible();
+
+  // Open Status three-dot menu: filter at top, then pin left + wrap text.
+  const statusHeader = table.getByRole('columnheader', { name: 'Status', exact: true });
+  await statusHeader.hover();
+  await table.getByRole('button', { name: 'Column options for Status', exact: true }).click();
+  let menu = page.getByRole('dialog', { name: 'Column options for Status', exact: true });
+  await expect(menu).toBeVisible();
+  await menu.getByLabel('Value').selectOption('completed');
+  await menu.getByRole('button', { name: 'Apply filter', exact: true }).click();
+  await expect(menu).toBeHidden();
+  await expect(table.locator('tbody tr')).toHaveCount(1);
+
+  // Clear filter, enable wrap, disable truncate, and pin Status to the left.
+  await statusHeader.hover();
+  await table.getByRole('button', { name: 'Column options for Status', exact: true }).click();
+  menu = page.getByRole('dialog', { name: 'Column options for Status', exact: true });
+  await menu.getByRole('button', { name: 'Clear filter', exact: true }).click();
+  await expect(table.locator('tbody tr')).toHaveCount(2);
+
+  await statusHeader.hover();
+  await table.getByRole('button', { name: 'Column options for Status', exact: true }).click();
+  menu = page.getByRole('dialog', { name: 'Column options for Status', exact: true });
+  await menu.getByLabel('Wrap text').check();
+  await menu.getByLabel('Truncate').uncheck();
+  await menu
+    .getByRole('group', { name: 'Pin column' })
+    .getByRole('button', { name: 'Left', exact: true })
+    .click();
+  await menu.getByRole('button', { name: 'Close column options', exact: true }).click();
+  await expect(table.locator('td[data-field-id="status"]').first()).toHaveClass(/cell-flow-wrap/);
+
+  // Alias Rating -> Score, align right, pin right; verify incompatible wrap/truncate hidden.
+  const ratingHeader = table.getByRole('columnheader', { name: 'Rating', exact: true });
+  await ratingHeader.hover();
+  await table.getByRole('button', { name: 'Column options for Rating', exact: true }).click();
+  menu = page.getByRole('dialog', { name: 'Column options for Rating', exact: true });
+  await expect(menu.getByLabel('Wrap text')).toHaveCount(0);
+  await expect(menu.getByLabel('Truncate')).toHaveCount(0);
+  const aliasInput = menu.getByLabel('Heading alias');
+  await aliasInput.fill('Score');
+  await aliasInput.press('Enter');
+  menu = page.getByRole('dialog', { name: 'Column options for Score', exact: true });
+  await menu
+    .getByRole('group', { name: 'Text alignment' })
+    .getByRole('button', { name: 'Right', exact: true })
+    .click();
+  await menu
+    .getByRole('group', { name: 'Pin column' })
+    .getByRole('button', { name: 'Right', exact: true })
+    .click();
+  await menu.getByRole('button', { name: 'Close column options', exact: true }).click();
+
+  const scoreHeader = table.getByRole('columnheader', { name: 'Score', exact: true });
+  await expect(scoreHeader).toBeVisible();
+  await expect(scoreHeader).toHaveAttribute('data-align', 'right');
+  await expect(scoreHeader).toHaveAttribute('data-pin', 'right');
+  await expect(columnsDetails.locator('summary')).toContainText('3 pinned');
+
+  // Double-click Title resize seam fits width tightly to contents.
+  const titleHeader = table.getByRole('columnheader', { name: 'Title', exact: true });
+  const titleWidthBefore = (await titleHeader.boundingBox())!.width;
+  await table.getByRole('separator', { name: 'Resize Title column', exact: true }).dblclick();
+  await expect
+    .poll(async () => (await titleHeader.boundingBox())!.width)
+    .toBeGreaterThan(titleWidthBefore + 20);
+  const fittedTitleWidth = (await titleHeader.boundingBox())!.width;
+
+  // Verify sticky pinning while horizontally scrolling a narrow viewport.
+  const results = page.getByRole('region', { name: 'Results' });
+  const resultsBox = (await results.boundingBox())!;
+  const pinnedTitleBefore = (await titleHeader.boundingBox())!;
+  const pinnedStatusBefore = (await statusHeader.boundingBox())!;
+  const pinnedScoreBefore = (await scoreHeader.boundingBox())!;
+  const unpinnedPriority = table.getByRole('columnheader', { name: 'Priority', exact: true });
+  const priorityBefore = (await unpinnedPriority.boundingBox())!;
+
+  const scrolled = await results.evaluate((el) => {
+    el.scrollLeft = el.scrollWidth - el.clientWidth;
+    return el.scrollLeft;
+  });
+  expect(scrolled).toBeGreaterThan(40);
+
+  const pinnedTitleAfter = (await titleHeader.boundingBox())!;
+  const pinnedStatusAfter = (await statusHeader.boundingBox())!;
+  const pinnedScoreAfter = (await scoreHeader.boundingBox())!;
+  const priorityAfter = (await unpinnedPriority.boundingBox())!;
+
+  expect(Math.abs(pinnedTitleAfter.x - pinnedTitleBefore.x)).toBeLessThan(2);
+  expect(Math.abs(pinnedStatusAfter.x - pinnedStatusBefore.x)).toBeLessThan(2);
+  expect(pinnedStatusAfter.x).toBeGreaterThanOrEqual(
+    pinnedTitleAfter.x + pinnedTitleAfter.width - 2
+  );
+  expect(
+    Math.abs(pinnedScoreAfter.x + pinnedScoreAfter.width - (resultsBox.x + resultsBox.width))
+  ).toBeLessThan(18);
+  expect(Math.abs(pinnedScoreAfter.x - pinnedScoreBefore.x)).toBeLessThan(2);
+  expect(priorityBefore.x - priorityAfter.x).toBeGreaterThan(40);
+
+  // Local alias does not mutate underlying field definitions in Filters or Cards.
+  await ensureFiltersOpen(page);
+  await expect(page.getByLabel('Sort field').locator('option', { hasText: 'Rating' })).toHaveCount(
+    1
+  );
+  await expect(page.getByLabel('Sort field').locator('option', { hasText: 'Score' })).toHaveCount(
+    0
+  );
+
+  // Switching Cards <-> Table keeps card settings independent and preserves table customization.
+  await setLayout(page, 'Cards');
+  await expect(page.locator('section.cards')).toBeVisible();
+  await setLayout(page, 'Table');
+  await expect(table).toHaveAttribute('data-density', 'compact');
+  await expect(table.locator('.table-thumb .poster').first()).toBeVisible();
+  await expect(scoreHeader).toBeVisible();
+
+  // Persist across Display preset save and full page reload.
+  const displayPanel = await ensureDisplayOpen(page);
+  await displayPanel.getByRole('button', { name: 'Save as…', exact: true }).click();
+  const saveDialog = page.getByRole('dialog', { name: 'Save display preset' });
+  await saveDialog.getByRole('textbox', { name: 'Preset title' }).fill('Pinned compact');
+  await saveDialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(saveDialog).toBeHidden();
+  await expect(page.getByText('Saving view…')).toHaveCount(0);
+
+  await page.reload();
+  const reloadedTable = page.getByRole('table');
+  await expect(reloadedTable).toBeVisible();
+  await expect(reloadedTable).toHaveAttribute('data-density', 'compact');
+  await expect(reloadedTable.locator('.table-thumb .poster').first()).toBeVisible();
+  await expect(
+    reloadedTable.getByRole('columnheader', { name: 'Score', exact: true })
+  ).toHaveAttribute('data-pin', 'right');
+  await expect(
+    reloadedTable.getByRole('columnheader', { name: 'Status', exact: true })
+  ).toHaveAttribute('data-pin', 'left');
+  expect(
+    Math.abs(
+      (await reloadedTable.getByRole('columnheader', { name: 'Title', exact: true }).boundingBox())!
+        .width - fittedTitleWidth
+    )
+  ).toBeLessThan(4);
+
+  // Reset table defaults clears pins, aliases, density, thumbnails, and fitted widths.
+  const reloadedPanel = await ensureDisplayOpen(page);
+  await reloadedPanel.getByRole('button', { name: 'Reset table defaults', exact: true }).click();
+  await expect(reloadedTable).toHaveAttribute('data-density', 'comfortable');
+  await expect(reloadedTable.locator('.table-thumb')).toHaveCount(0);
+  await expect(
+    reloadedTable.getByRole('columnheader', { name: 'Rating', exact: true })
+  ).toBeVisible();
+  await expect(reloadedTable.getByRole('columnheader', { name: 'Score', exact: true })).toHaveCount(
+    0
+  );
+  await expect(
+    reloadedPanel.locator('details').filter({ hasText: 'Columns ·' }).locator('summary')
+  ).toContainText('1 pinned');
+});
