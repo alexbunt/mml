@@ -186,7 +186,7 @@ jobs:
   e2e-webkit:
     name: Playwright E2E (webkit ${{ matrix.shard }}/2)
     needs: build
-    if: github.event_name == 'push'
+    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     timeout-minutes: 15
     runs-on: ubuntu-latest
     container:
