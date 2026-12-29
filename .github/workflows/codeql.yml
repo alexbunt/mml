@@ -12,6 +12,7 @@ on:
       - ready_for_review
   schedule:
     - cron: '30 6 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: read
