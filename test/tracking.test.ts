@@ -824,6 +824,24 @@ test('Library groups an episode under its untracked series even when its season 
   expect(groupLibrary([watched], [season])).toEqual([{ root: season, items: [watched] }]);
 });
 
+test('Library groups with a catalog map and aliases without including deleted entries', () => {
+  const watched = trackEntry(episode, 1);
+  const removed = trackEntry(season, 2);
+  removed.tracking.deleted = true;
+  const catalog = new Map([anime, season, episode].map((entry) => [entry.id, entry]));
+  const aliases = new Map([[episode.id, season.id]]);
+  expect(groupLibrary([watched, removed, watched], catalog, aliases)).toEqual([
+    { root: anime, items: [watched] }
+  ]);
+});
+
+test('Queue ties use UUID order and preserve identical IDs', () => {
+  const first = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', queueOrder: 1, label: 'first' };
+  const second = { ...first, label: 'second' };
+  const earlier = { id: '11111111-1111-4111-8111-111111111111', queueOrder: 1, label: 'earlier' };
+  expect(sortQueue([first, second, earlier])).toEqual([earlier, first, second]);
+});
+
 test('Library groups both hierarchies in input order without changing or duplicating Tracking', () => {
   const watched = trackEntry(episode, 1);
   const collected = trackEntry(chapter, 2);

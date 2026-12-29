@@ -19,6 +19,7 @@
   import type { Session } from './auth-client';
   import type { CatalogEntry } from './catalog';
   import {
+    buildCatalogIndex,
     isReleased,
     isTmdbSeason,
     seasonEpisodesLoaded,
@@ -33,7 +34,12 @@
   import MediaExplorer from './MediaExplorer.svelte';
   import MediaPoster from './MediaPoster.svelte';
   import ExplorerPresets, { type PresetDialogMode } from './ExplorerPresets.svelte';
-  import { prepareExplorer, type ExplorerPresetKind } from './explorer';
+  import {
+    prepareExplorer,
+    prepareExplorerMedia,
+    scopeExplorerMedia,
+    type ExplorerPresetKind
+  } from './explorer';
   import type { ExplorerController } from './explorer-store.svelte';
   import {
     changeStatus,
@@ -122,40 +128,29 @@
     if (!library.layoutError) renaming = undefined;
   }
 
-  const explorer = $derived(
-    prepareExplorer({
+  const catalogIndex = $derived(buildCatalogIndex(library.catalog));
+  const media = $derived(
+    prepareExplorerMedia({
       catalog: library.catalog,
+      catalogIndex,
       items: library.items,
-      records: library.records,
+      records: library.records
+    })
+  );
+  const scopeAliases = $derived(new Map(Object.entries(library.explorerScope?.aliases ?? {})));
+  const scopedMedia = $derived(
+    scopeExplorerMedia(media, library.explorerScope?.hiddenIds ?? [], scopeAliases)
+  );
+  const libraryExplorer = $derived(
+    prepareExplorer({
+      media: scopedMedia,
       ownedEditionIds: library.ownedEditionIds,
       customDefinitions: library.customDefinitions,
       customValues: library.customValues
     })
   );
-  const libraryExplorer = $derived.by(() => {
-    const hiddenIds = library.explorerScope?.hiddenIds ?? [];
-    const aliasEntries = Object.entries(library.explorerScope?.aliases ?? {});
-    if (!hiddenIds.length && !aliasEntries.length) return explorer;
-    const hidden = new Set(hiddenIds);
-    const aliases = new Map(aliasEntries);
-    const visible = (id: string) => !hidden.has(id) && !hidden.has(aliases.get(id) ?? id);
-    const catalog = library.catalog.filter((entry) => visible(entry.id));
-    const permitted = new Set(catalog.map((entry) => entry.id));
-    return prepareExplorer({
-      catalog,
-      items: library.items.filter((item) => visible(item.entry.id) && permitted.has(item.entry.id)),
-      records: library.records.filter(
-        (item) => visible(item.entry.id) && permitted.has(item.entry.id)
-      ),
-      aliases,
-      ownedEditionIds: library.ownedEditionIds,
-      customDefinitions: library.customDefinitions,
-      customValues: library.customValues
-    });
-  });
-  const catalogIndex = $derived(explorer.catalogIndex);
-  const rollups = $derived(explorer.rollups);
-  const seriesWithNonTvParts = $derived(explorer.nonTvSeries);
+  const rollups = $derived(media.rollups);
+  const seriesWithNonTvParts = $derived(media.nonTvSeries);
   const layoutBusy = $derived(library.layoutPending || library.layoutRetryable);
 
   const watching = $derived(
@@ -168,7 +163,7 @@
     )
   );
   const watchingSeries = $derived(
-    explorer.groups.flatMap(({ root }) => {
+    media.groups.flatMap(({ root }) => {
       const rollup = rollups.get(root.id);
       return root.format === 'series' &&
         rollup?.status === 'in-progress' &&
@@ -199,7 +194,11 @@
           finished: !!h.finished
         }))
       )
-      .sort((a, b) => (b.day ?? '').localeCompare(a.day ?? ''))
+      .sort((a, b) => {
+        const left = a.day ?? '';
+        const right = b.day ?? '';
+        return left < right ? 1 : left > right ? -1 : 0;
+      })
   );
 
   function identifiableNext(series: SeriesEntry, next: EpisodeEntry) {

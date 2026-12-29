@@ -144,11 +144,22 @@ export class Library {
       const entry = this.catalogById.get(row.entryId);
       if (entry) records.push({ entry, tracking: row.tracking });
     }
-    return records.sort((a, b) => b.tracking.updatedAt.localeCompare(a.tracking.updatedAt));
+    return records.sort((a, b) => {
+      const aTime = a.tracking.updatedAt;
+      const bTime = b.tracking.updatedAt;
+      return aTime > bTime ? -1 : aTime < bTime ? 1 : 0;
+    });
   });
   private recordById = $derived(new Map(this.records.map((item) => [item.entry.id, item])));
   items = $derived(this.records.filter((item) => !item.tracking.deleted));
-  groups = $derived(groupLibrary(this.items, this.catalog));
+  private libraryReferences = $derived.by(() => {
+    const references = new Set<string>();
+    for (const { entry } of this.items) {
+      for (const reference of entry.references) references.add(providerReferenceKey(reference));
+    }
+    return references;
+  });
+  groups = $derived(groupLibrary(this.items, this.catalogById));
 
   constructor(owner: string) {
     this.owner = owner;
@@ -185,11 +196,7 @@ export class Library {
 
   isInLibrary(entry: Pick<CatalogEntry, 'id' | 'references'>): boolean {
     if (this.itemFor(entry.id)) return true;
-    if (!entry.references.length) return false;
-    const refs = new Set(entry.references.map(providerReferenceKey));
-    return this.items.some(({ entry: current }) =>
-      current.references.some((ref) => refs.has(providerReferenceKey(ref)))
-    );
+    return entry.references.some((ref) => this.libraryReferences.has(providerReferenceKey(ref)));
   }
 
   start() {
@@ -467,10 +474,7 @@ export class Library {
         this.stale = false;
         if (!this.retryableWrite) this.warning = '';
         if (revalidate) {
-          const groups = trackingResult.modified
-            ? groupLibrary(trackingResult.data, this.catalog)
-            : this.groups;
-          for (const { root } of groups) {
+          for (const { root } of this.groups) {
             if (root.format === 'series' || root.format === 'movie') {
               void this.refreshMedia(root).catch(() => {});
             }

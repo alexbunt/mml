@@ -45,7 +45,7 @@
     radius: number;
     pending?: boolean;
     openGroup?: boolean;
-    trackedIds: ReadonlySet<string>;
+    trackedIds: Pick<ReadonlySet<string>, 'has'>;
     rollups: ReadonlyMap<string, SeriesRollup>;
     seriesWithNonTvParts: ReadonlySet<string>;
     displayStatus: (item: LibraryEntry) => string;

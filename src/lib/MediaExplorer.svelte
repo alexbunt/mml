@@ -54,6 +54,7 @@
   import type { ExplorerPresets } from './explorer-presets.svelte';
   import {
     queryExplorer,
+    sortExplorerRows,
     validateExplorerFilter,
     type ExplorerContext,
     type ExplorerField,
@@ -609,7 +610,7 @@
   const isList = $derived(isGrid && cardLayout === 'list');
   const rollups = $derived(context.rollups);
   const source = $derived(context.active);
-  const trackedIds = $derived(new Set(context.active.map((item) => item.entry.id)));
+  const trackedIds = $derived(context.activeById);
   function itemStatus(item: LibraryEntry) {
     return trackedIds.has(item.entry.id) ? displayStatus(item) : 'Untracked';
   }
@@ -657,7 +658,7 @@
   const filtered = $derived(
     result.matches.map(({ entry, tracking }) => (tracking ? { entry, tracking } : draftFor(entry)))
   );
-  const groups = $derived(groupLibrary(filtered, context.catalog, context.aliases));
+  const groups = $derived(groupLibrary(filtered, context.catalogIndex.byId, context.aliases));
   function expandsTvParts(root: CatalogEntry, items: readonly LibraryEntry[]): boolean {
     return (
       items.some(({ entry }) => entry.id !== root.id) &&
@@ -674,8 +675,11 @@
           items.some(({ entry }) => entry.format === 'season' || entry.format === 'episode')))
     );
   }
+  function rowEntry(row: ResultRow): CatalogEntry {
+    return row.expanded ? row.items[0].entry : row.root;
+  }
   function rowIdOf(row: ResultRow): string {
-    return row.expanded ? row.items[0].entry.id : row.root.id;
+    return rowEntry(row).id;
   }
   const resultRows = $derived.by<ResultRow[]>(() => {
     const nextRows: ResultRow[] = groups.flatMap(({ root, items }) =>
@@ -689,18 +693,7 @@
         : [{ root, items }]
     );
     if (!isGrid && activeSorts.some((sort) => sort.fieldId.startsWith('custom.'))) {
-      const ids = new Set(nextRows.map(rowIdOf));
-      const ranked = queryExplorer({
-        context,
-        moveLeadingThe,
-        scopeIds: ids,
-        filters: { sorts: activeSorts },
-        library: true
-      }).matches;
-      const rank = new Map(ranked.map((match, index) => [match.entry.id, index]));
-      nextRows.sort(
-        (a, b) => (rank.get(rowIdOf(a)) ?? Infinity) - (rank.get(rowIdOf(b)) ?? Infinity)
-      );
+      sortExplorerRows(context, nextRows, activeSorts, rowEntry, moveLeadingThe);
     }
     const limit = controller.working.query.limit;
     return limit == null || activeGroups.length ? nextRows : nextRows.slice(0, limit);

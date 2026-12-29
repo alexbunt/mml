@@ -1112,6 +1112,26 @@ describe('ExplorerPresets', () => {
   );
 });
 
+describe('Library membership index', () => {
+  it('tracks reference membership as rows and catalog change, excluding deleted rows', () => {
+    const library = new Library('user-a');
+    const referenced = {
+      ...entry,
+      references: [{ provider: 'tmdb' as const, mediaType: 'movie' as const, externalId: '42' }]
+    };
+    const candidate = { ...referenced, id: '11111111-1111-4111-8111-111111111111' };
+    library.catalog = [referenced];
+    library.rows = [{ entryId: referenced.id, tracking }];
+    expect(library.isInLibrary(candidate)).toBe(true);
+    library.rows = [{ entryId: referenced.id, tracking: { ...tracking, deleted: true } }];
+    expect(library.isInLibrary(candidate)).toBe(false);
+    library.rows = [{ entryId: referenced.id, tracking }];
+    library.catalog = [{ ...referenced, references: [] }];
+    expect(library.isInLibrary(candidate)).toBe(false);
+    expect(library.isInLibrary(referenced)).toBe(true);
+  });
+});
+
 describe('Library ETag / 304 and focus refresh coalescing', () => {
   function headerOf(init: RequestInit | undefined, name: string): string | null {
     return new Headers(init?.headers).get(name);
@@ -1199,6 +1219,21 @@ describe('Library ETag / 304 and focus refresh coalescing', () => {
     await library.refresh(false);
     expect(library.catalog.find((item) => item.id === entry.id)?.title).toBe('Overlaid title');
     expect(library.items[0]?.tracking.review).toBe('Overlay check');
+
+    const refreshMedia = vi.spyOn(library, 'refreshMedia').mockResolvedValue();
+    trackingTag = 'W/"tracking-4"';
+    currentTracking = [{ entry: overlaidEntry, tracking: { ...tracking, deleted: true } }];
+    await library.refresh();
+    expect(library.groups).toEqual([]);
+    expect(refreshMedia).not.toHaveBeenCalled();
+
+    trackingTag = 'W/"tracking-5"';
+    currentTracking = [{ entry: overlaidEntry, tracking }];
+    await library.refresh();
+    expect(refreshMedia).toHaveBeenCalledWith(library.groups[0].root);
+    const groups = library.groups;
+    await library.refresh();
+    expect(library.groups).toBe(groups);
   });
 
   it('rejects an unexpected 304 when no If-None-Match was sent', async () => {
