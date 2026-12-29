@@ -76,6 +76,33 @@ Browsing and editing require a connection to your instance. If a connection fail
 
    Database migrations run automatically on startup. Open **http://localhost:3000**.
 
+#### Back up and restore
+
+From the Compose directory, make a database backup while PostgreSQL is running:
+
+```bash
+umask 077
+backup="$HOME/mml-$(date -u +%Y%m%dT%H%M%SZ).dump"
+docker compose exec -T db pg_dump -U mml -d mml --format=custom > "$backup"
+```
+
+Store the dump and `.env` securely outside the checkout. Keep the original `BETTER_AUTH_SECRET` with the backup so restored OAuth tokens remain readable. A dump contains private library and account data.
+
+If upgrading from an older PostgreSQL image or volume layout, take the dump using the old working Compose configuration first. Keep the old volume untouched until you verify the restore.
+
+Restore into a **fresh Compose project with an empty database volume**. Use the same PostgreSQL major version for recovery, or a supported newer version when upgrading. Keep the restore private and stop the original app first if it uses the same host port. Copy the backed-up `.env` to the restore directory and set `backup` to the full path to the dump. Start only PostgreSQL so the app cannot run migrations before the restore:
+
+```bash
+export COMPOSE_PROJECT_NAME=mml-restore # Choose an unused project name.
+docker compose up -d --wait db
+docker compose exec -T db pg_restore -U mml -d mml --single-transaction < "$backup"
+docker compose up -d --build
+```
+
+Sign in and verify your Library and administrator access before switching traffic to the restored instance.
+
+To test the procedure without touching your own data, run `bash test/compose-smoke.sh` with Docker Compose, `curl`, `jq`, and OpenSSL installed and port 3000 free. It uses a fresh clone of the current commit with the local Dockerfile and Compose configuration, and removes its disposable projects and dump when done.
+
 ### Option 2: Local Development with Nix (`devenv`)
 
 Requires [Nix](https://nixos.org/) and [devenv](https://devenv.sh/):

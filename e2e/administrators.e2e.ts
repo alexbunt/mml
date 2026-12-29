@@ -150,7 +150,8 @@ test.describe('Instance administrators on a fresh database', () => {
           overview: '',
           metadata: { runtime: null },
           classifications: [],
-          references: []
+          references: [],
+          editions: []
         };
         await addToLibrary(admin, entry);
         const memberItem = await addToLibrary(member, entry);
