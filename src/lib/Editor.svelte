@@ -659,7 +659,9 @@
   function startNewEdit() {
     if (!item) return;
     const current = recordFor(library.canonicalIdOf(item.entry.id));
+    const previousTab = editorTab;
     loadCatalogEntry(item.entry, current);
+    editorTab = previousTab;
   }
 
   function copyConflictDraft() {

@@ -2032,9 +2032,17 @@ test.skipIf(!integration)(
         { id: baseId + 2, season_number: 1, name: 'Season 1', episode_count: 1 }
       ]
     });
-    const seriesImport = await db.transaction((tx) =>
-      importTmdbTvSeries(tx, detail, '2026-04-01T12:00:00.000Z')
-    );
+    const provider = `season-test-${crypto.randomUUID()}`;
+    const seriesImport = await db.transaction(async (tx) => {
+      const imported = await importTmdbTvSeries(tx, detail, '2026-04-01T12:00:00.000Z');
+      if ('entry' in imported) {
+        await tx
+          .update(fetchJobs)
+          .set({ provider })
+          .where(eq(fetchJobs.parentId, imported.entry.id));
+      }
+      return imported;
+    });
     if (!('entry' in seriesImport)) throw new Error('expected series import');
     const [specials, season] = seriesImport.seasons;
     const seriesId = seriesImport.entry.id;
@@ -2085,17 +2093,19 @@ test.skipIf(!integration)(
     });
     const staleStep = await processNextFetchJob({
       database: db,
-      provider: 'tmdb',
+      provider,
       parentId: seriesId,
       runJob: async () => {
         const outcome = await loadAndImportTmdbSeason(season.id, baseId, 1, db, async () => {
-          const refreshed = await db.transaction((tx) =>
-            importTmdbTvSeries(
+          const refreshed = await db.transaction(async (tx) => {
+            const imported = await importTmdbTvSeries(
               tx,
               { ...detail, seasons: [{ ...detail.seasons[1], episodeCount: 2 }] },
               '2026-04-02T12:00:00.000Z'
-            )
-          );
+            );
+            await tx.update(fetchJobs).set({ provider }).where(eq(fetchJobs.parentId, seriesId));
+            return imported;
+          });
           expect(refreshed).toMatchObject({ seasons: [{ metadata: { episodeCount: 2 } }] });
           return { ok: true, data: staleDetail };
         });
@@ -2116,7 +2126,7 @@ test.skipIf(!integration)(
     });
     const finalStep = await processNextFetchJob({
       database: db,
-      provider: 'tmdb',
+      provider,
       parentId: seriesId,
       runJob: async () =>
         seasonOutcomeToFetchResult(
