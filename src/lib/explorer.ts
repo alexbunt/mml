@@ -56,8 +56,11 @@ export {
 export {
   formatLeadingThe,
   prepareExplorer,
+  prepareExplorerMedia,
   queryExplorer,
   resolveExplorerSelection,
+  scopeExplorerMedia,
+  sortExplorerRows,
   type ExplorerCandidate,
   type ExplorerContext,
   type ExplorerResultGroup

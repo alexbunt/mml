@@ -50,13 +50,35 @@ export type CustomFieldValueRecord = {
   version: number;
 };
 
+export function isCustomFieldValueRecord(value: unknown): value is CustomFieldValueRecord {
+  if (!value || typeof value !== 'object') return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.entryId === 'string' &&
+    typeof record.fieldId === 'string' &&
+    typeof record.version === 'number' &&
+    Number.isInteger(record.version) &&
+    record.version >= 0 &&
+    'value' in record
+  );
+}
+
 type LayoutAction =
   | { kind: 'add'; id: string; name: string }
   | { kind: 'rename'; id: string; name: string }
   | { kind: 'remove'; id: string }
   | { kind: 'reorder'; ids: string[] };
 
-const MAX_REFRESH_POLL_ATTEMPTS = 120;
+const MAX_MEDIA_REFRESHES = 4;
+const REFRESH_POLL_TIMEOUT_MS = 120_000;
+const REFRESH_POLL_DELAYS_MS = [1000, 2000, 5000] as const;
+const REFRESH_RELOAD_DELAY_MS = 50;
+
+function wait(ms: number): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setTimeout(resolve, ms);
+  return promise;
+}
 
 class RequestError extends Error {
   constructor(
@@ -73,10 +95,16 @@ export class Library {
   private sessionGeneration = 0;
   private generation = 0;
   private readGeneration = 0;
+  private activeRefresh: Promise<void> | null = null;
+  private catalogEtag: string | null = null;
+  private trackingEtag: string | null = null;
   private failedWrite?: () => Promise<unknown>;
   private failedWriteKey?: string;
   private seasonLoads = new Map<string, Promise<EpisodeEntry[]>>();
   private catalogRefreshes = new Map<string, Promise<void>>();
+  private mediaRefreshSlots = 0;
+  private mediaRefreshWaiters: (() => void)[] = [];
+  private pendingMediaReload: Promise<void> | null = null;
   private explorerMap = new Map<string, ExplorerController>();
   private layoutRevision = -1;
   private failedLayout?: { key: string; body: LayoutAction & { revision: number } };
@@ -116,11 +144,22 @@ export class Library {
       const entry = this.catalogById.get(row.entryId);
       if (entry) records.push({ entry, tracking: row.tracking });
     }
-    return records.sort((a, b) => b.tracking.updatedAt.localeCompare(a.tracking.updatedAt));
+    return records.sort((a, b) => {
+      const aTime = a.tracking.updatedAt;
+      const bTime = b.tracking.updatedAt;
+      return aTime > bTime ? -1 : aTime < bTime ? 1 : 0;
+    });
   });
   private recordById = $derived(new Map(this.records.map((item) => [item.entry.id, item])));
   items = $derived(this.records.filter((item) => !item.tracking.deleted));
-  groups = $derived(groupLibrary(this.items, this.catalog));
+  private libraryReferences = $derived.by(() => {
+    const references = new Set<string>();
+    for (const { entry } of this.items) {
+      for (const reference of entry.references) references.add(providerReferenceKey(reference));
+    }
+    return references;
+  });
+  groups = $derived(groupLibrary(this.items, this.catalogById));
 
   constructor(owner: string) {
     this.owner = owner;
@@ -157,17 +196,14 @@ export class Library {
 
   isInLibrary(entry: Pick<CatalogEntry, 'id' | 'references'>): boolean {
     if (this.itemFor(entry.id)) return true;
-    if (!entry.references.length) return false;
-    const refs = new Set(entry.references.map(providerReferenceKey));
-    return this.items.some(({ entry: current }) =>
-      current.references.some((ref) => refs.has(providerReferenceKey(ref)))
-    );
+    return entry.references.some((ref) => this.libraryReferences.has(providerReferenceKey(ref)));
   }
 
   start() {
     this.active = true;
     const stopFieldPreferences = this.fieldPreferences.start();
     const focus = () => {
+      if (!this.active || this.activeRefresh) return;
       this.fieldPreferences.refresh();
       void this.refresh();
     };
@@ -178,12 +214,22 @@ export class Library {
       this.active = false;
       ++this.sessionGeneration;
       ++this.generation;
+      this.catalogRefreshes.clear();
+      this.pendingMediaReload = null;
+      this.activeRefresh = null;
+      this.catalogEtag = null;
+      this.trackingEtag = null;
       this.clearExplorers();
       window.removeEventListener('focus', focus);
     };
   }
 
   private clearState() {
+    this.catalogRefreshes.clear();
+    this.pendingMediaReload = null;
+    this.activeRefresh = null;
+    this.catalogEtag = null;
+    this.trackingEtag = null;
     this.rows = [];
     this.catalog = [];
     this.customDefinitions = [];
@@ -334,74 +380,123 @@ export class Library {
     return data as T;
   }
 
-  async refresh(revalidate = true): Promise<void> {
+  private async conditionalResponse<T>(
+    res: Response,
+    sentEtag: string | null,
+    fallback: string
+  ): Promise<
+    { modified: false; etag: string | null } | { modified: true; data: T; etag: string | null }
+  > {
+    if (res.status === 304 && sentEtag) {
+      return { modified: false, etag: res.headers.get('etag') ?? sentEtag };
+    }
+    const data = await this.response<T>(res, fallback);
+    return { modified: true, data, etag: res.headers.get('etag') };
+  }
+
+  refresh(revalidate = true): Promise<void> {
     if (revalidate) {
       void this.filterPresets.refresh();
       void this.displayPresets.refresh();
     }
     const read = ++this.readGeneration;
     const generation = this.generation;
+    const catalogEtag = this.catalogEtag;
+    const trackingEtag = this.trackingEtag;
     this.syncing = true;
-    try {
-      const [catalogRes, trackingRes, ownershipRes, explorersRes, customRes] = await Promise.all([
-        this.request('catalog'),
-        this.request('tracking'),
-        this.request('ownership'),
-        this.request('explorers/layout'),
-        this.request('custom-fields')
-      ]);
-      const [catalog, tracking, owned, explorers, customFields] = await Promise.all([
-        this.response<CatalogEntry[]>(catalogRes, 'Could not load catalog.'),
-        this.response<LibraryEntry[]>(trackingRes, 'Could not load library.'),
-        this.response<string[]>(ownershipRes, 'Could not load ownership.'),
-        this.response<ExplorerStack>(explorersRes, 'Could not load explorer views.'),
-        this.response<{
-          definitions?: CustomFieldDefinition[];
-          values?: CustomFieldValueRecord[];
-        }>(customRes, 'Could not load custom fields.')
-      ]);
-      if (!this.active || generation !== this.generation || read !== this.readGeneration) return;
-      if (!Array.isArray(catalog)) throw new Error('Could not load catalog.');
-      const rows = tracking.map(({ entry, tracking }) => ({ entryId: entry.id, tracking }));
-      const ownedEditionIds = new Set(owned);
-      const layout = explorerStackSchema.parse(explorers);
-      if (tracking.length) {
-        const indexes = new Map<string, number>();
-        for (let i = 0; i < catalog.length; i++) indexes.set(catalog[i].id, i);
-        for (const { entry } of tracking) {
-          const index = indexes.get(entry.id);
-          if (index !== undefined) catalog[index] = entry;
+    const promise = (async () => {
+      try {
+        const [catalogRes, trackingRes, ownershipRes, explorersRes, customRes] = await Promise.all([
+          this.request(
+            'catalog',
+            catalogEtag ? { headers: { 'If-None-Match': catalogEtag } } : undefined
+          ),
+          this.request(
+            'tracking',
+            trackingEtag ? { headers: { 'If-None-Match': trackingEtag } } : undefined
+          ),
+          this.request('ownership'),
+          this.request('explorers/layout'),
+          this.request('custom-fields')
+        ]);
+        const [catalogResult, trackingResult, owned, explorers, customFields] = await Promise.all([
+          this.conditionalResponse<CatalogEntry[]>(
+            catalogRes,
+            catalogEtag,
+            'Could not load catalog.'
+          ),
+          this.conditionalResponse<LibraryEntry[]>(
+            trackingRes,
+            trackingEtag,
+            'Could not load library.'
+          ),
+          this.response<string[]>(ownershipRes, 'Could not load ownership.'),
+          this.response<ExplorerStack>(explorersRes, 'Could not load explorer views.'),
+          this.response<{
+            definitions?: CustomFieldDefinition[];
+            values?: CustomFieldValueRecord[];
+          }>(customRes, 'Could not load custom fields.')
+        ]);
+        if (!this.active || generation !== this.generation || read !== this.readGeneration) return;
+        if (catalogResult.modified && !Array.isArray(catalogResult.data))
+          throw new Error('Could not load catalog.');
+        if (trackingResult.modified && !Array.isArray(trackingResult.data))
+          throw new Error('Could not load library.');
+        const ownedEditionIds = new Set(owned);
+        const layout = explorerStackSchema.parse(explorers);
+        if (catalogResult.modified) {
+          const catalog = catalogResult.data;
+          if (trackingResult.modified && trackingResult.data.length) {
+            const indexes = new Map<string, number>();
+            for (let i = 0; i < catalog.length; i++) indexes.set(catalog[i].id, i);
+            for (const { entry } of trackingResult.data) {
+              const index = indexes.get(entry.id);
+              if (index !== undefined) catalog[index] = entry;
+            }
+          }
+          this.catalog = catalog;
         }
-      }
-      this.catalog = catalog;
-      this.customDefinitions = Array.isArray(customFields?.definitions)
-        ? customFields.definitions
-        : [];
-      this.customValueRecords = Array.isArray(customFields?.values) ? customFields.values : [];
-      this.rows = rows;
-      this.ownedEditionIds = ownedEditionIds;
-      if (layout.scope) this.explorerScope = layout.scope;
-      if (!this.layoutPending && !this.failedLayout) this.applyLayout(layout);
-      this.stale = false;
-      if (!this.retryableWrite) this.warning = '';
-      if (revalidate) {
-        for (const { root } of groupLibrary(tracking, this.catalog)) {
-          if (root.format === 'series' || root.format === 'movie') {
-            void this.refreshMedia(root).catch(() => {});
+        if (trackingResult.modified) {
+          this.rows = trackingResult.data.map(({ entry, tracking }) => ({
+            entryId: entry.id,
+            tracking
+          }));
+        }
+        this.catalogEtag = catalogResult.etag;
+        this.trackingEtag = trackingResult.etag;
+        this.customDefinitions = Array.isArray(customFields?.definitions)
+          ? customFields.definitions
+          : [];
+        this.customValueRecords = Array.isArray(customFields?.values) ? customFields.values : [];
+        this.ownedEditionIds = ownedEditionIds;
+        if (layout.scope) this.explorerScope = layout.scope;
+        if (!this.layoutPending && !this.failedLayout) this.applyLayout(layout);
+        this.stale = false;
+        if (!this.retryableWrite) this.warning = '';
+        if (revalidate) {
+          for (const { root } of this.groups) {
+            if (root.format === 'series' || root.format === 'movie') {
+              void this.refreshMedia(root).catch(() => {});
+            }
           }
         }
+      } catch (error) {
+        if (this.active && generation === this.generation && read === this.readGeneration) {
+          this.stale = true;
+          this.warning = error instanceof Error ? error.message : 'Could not load data.';
+        }
+      } finally {
+        if (generation === this.generation && read === this.readGeneration) {
+          this.activeRefresh = null;
+        }
+        if (this.active && read === this.readGeneration) {
+          this.loading = false;
+          this.syncing = false;
+        }
       }
-    } catch (error) {
-      if (this.active && generation === this.generation && read === this.readGeneration) {
-        this.stale = true;
-        this.warning = error instanceof Error ? error.message : 'Could not load data.';
-      }
-    } finally {
-      if (this.active && read === this.readGeneration) {
-        this.loading = false;
-        this.syncing = false;
-      }
-    }
+    })();
+    this.activeRefresh = promise;
+    return promise;
   }
 
   refreshMedia(entry: MediaEntry, force = false): Promise<void> {
@@ -414,37 +509,69 @@ export class Library {
     if (existing) return existing;
     const sessionGen = this.sessionGeneration;
     const run = async () => {
-      const path = `catalog/${format}/${id}/refresh`;
-      const job = await this.response<{ jobId: string; status: string }>(
-        await this.request(path, { method: 'POST' }),
-        'Could not refresh from TMDB.'
-      );
-      let status = job.status;
-      let attempts = 0;
-      while (
-        this.active &&
-        sessionGen === this.sessionGeneration &&
-        (status === 'queued' || status === 'running') &&
-        attempts < MAX_REFRESH_POLL_ATTEMPTS
-      ) {
-        attempts += 1;
+      if (this.mediaRefreshSlots >= MAX_MEDIA_REFRESHES) {
         const { promise, resolve } = Promise.withResolvers<void>();
-        setTimeout(resolve, 1000);
+        this.mediaRefreshWaiters.push(resolve);
         await promise;
-        if (!this.active || sessionGen !== this.sessionGeneration) return;
-        const result = await this.response<{ status: string; message?: string }>(
-          await this.request(`${path}?jobId=${encodeURIComponent(job.jobId)}`),
-          'Could not check TMDB refresh.'
-        );
-        status = result.status;
-        if (status === 'failed') throw new Error(result.message || 'Could not refresh from TMDB.');
+      } else {
+        this.mediaRefreshSlots++;
       }
-      if (this.active && sessionGen === this.sessionGeneration && status === 'completed')
-        await this.refresh(false);
+
+      let completed: boolean;
+      try {
+        completed = await this.pollCatalogEntry(`catalog/${format}/${id}/refresh`, sessionGen);
+      } finally {
+        const next = this.mediaRefreshWaiters.shift();
+        if (next) next();
+        else this.mediaRefreshSlots--;
+      }
+      if (completed && this.active && sessionGen === this.sessionGeneration)
+        await this.reloadAfterMediaRefresh(sessionGen);
     };
-    const promise = run().finally(() => this.catalogRefreshes.delete(id));
+    const promise = run().finally(() => {
+      if (this.catalogRefreshes.get(id) === promise) this.catalogRefreshes.delete(id);
+    });
     this.catalogRefreshes.set(id, promise);
     return promise;
+  }
+
+  private async pollCatalogEntry(path: string, sessionGen: number): Promise<boolean> {
+    if (!this.active || sessionGen !== this.sessionGeneration) return false;
+    type Status = { status: string; message?: string };
+    const job = await this.response<Status & { jobId: string }>(
+      await this.request(path, { method: 'POST' }),
+      'Could not refresh from TMDB.'
+    );
+    let result: Status = job;
+    const deadline = Date.now() + REFRESH_POLL_TIMEOUT_MS;
+    const statusPath = `${path}?jobId=${encodeURIComponent(job.jobId)}`;
+    for (let i = 0; result.status === 'queued' || result.status === 'running'; i++) {
+      if (!this.active || sessionGen !== this.sessionGeneration) return false;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return false;
+      const delay = REFRESH_POLL_DELAYS_MS[Math.min(i, REFRESH_POLL_DELAYS_MS.length - 1)];
+      await wait(Math.min(delay, remaining));
+      if (!this.active || sessionGen !== this.sessionGeneration) return false;
+      result = await this.response<Status>(
+        await this.request(statusPath),
+        'Could not check TMDB refresh.'
+      );
+    }
+    if (result.status === 'failed')
+      throw new Error(result.message || 'Could not refresh from TMDB.');
+    return result.status === 'completed';
+  }
+
+  private reloadAfterMediaRefresh(sessionGen: number): Promise<void> {
+    return (this.pendingMediaReload ??= (async () => {
+      await wait(REFRESH_RELOAD_DELAY_MS);
+      while (this.active && sessionGen === this.sessionGeneration && this.activeRefresh)
+        await this.activeRefresh;
+      if (!this.active || sessionGen !== this.sessionGeneration) return;
+      // Completions after this read starts must schedule a trailing read.
+      this.pendingMediaReload = null;
+      await this.refresh(false);
+    })());
   }
 
   async retry(): Promise<unknown> {
@@ -481,6 +608,7 @@ export class Library {
         if (!this.active || sessionGen !== this.sessionGeneration)
           throw new Error('Session changed.');
         ++this.generation;
+        this.activeRefresh = null;
         this.failedWrite = undefined;
         this.failedWriteKey = undefined;
         this.retryableWrite = false;
@@ -510,6 +638,30 @@ export class Library {
     return send();
   }
 
+  applyCustomFieldValue(record: CustomFieldValueRecord): boolean {
+    if (!this.active) return false;
+    const normalized: CustomFieldValueRecord = {
+      entryId: record.entryId.toLowerCase(),
+      fieldId: record.fieldId.toLowerCase(),
+      value: structuredClone(record.value),
+      version: record.version
+    };
+    const index = this.customValueRecords.findIndex(
+      (item) => item.entryId === normalized.entryId && item.fieldId === normalized.fieldId
+    );
+    if (index >= 0) {
+      if (this.customValueRecords[index].version > normalized.version) return true;
+      const next = [...this.customValueRecords];
+      next[index] = normalized;
+      this.customValueRecords = next;
+    } else {
+      this.customValueRecords = [...this.customValueRecords, normalized];
+    }
+    ++this.generation;
+    this.activeRefresh = null;
+    return true;
+  }
+
   private applyItems(items: LibraryEntry[]) {
     const entries = new Map(this.catalog.map((entry) => [entry.id, entry]));
     const rows = new Map(this.rows.map((row) => [row.entryId, row]));
@@ -519,6 +671,8 @@ export class Library {
     }
     this.catalog = [...entries.values()];
     this.rows = [...rows.values()];
+    this.catalogEtag = null;
+    this.trackingEtag = null;
   }
 
   async setOwned(editionId: string, owned: boolean) {
@@ -555,6 +709,7 @@ export class Library {
       for (const entry of [data.entry, ...data.seasons, ...data.episodes])
         entries.set(entry.id, entry);
       this.catalog = [...entries.values()];
+      this.catalogEtag = null;
       if (data.library) this.applyItems([data.library]);
       return data;
     });
@@ -594,6 +749,8 @@ export class Library {
       const entries = new Map(this.catalog.map((entry) => [entry.id, entry]));
       for (const entry of [season, ...episodes]) entries.set(entry.id, entry);
       this.catalog = [...entries.values()];
+      this.catalogEtag = null;
+      this.activeRefresh = null;
       ++this.readGeneration;
       return episodes;
     })().finally(() => this.seasonLoads.delete(key));
@@ -798,6 +955,7 @@ export class Library {
       const entries = new Map(this.catalog.map((item) => [item.id, item]));
       entries.set(result.entry.id, result.entry);
       this.catalog = [...entries.values()];
+      this.catalogEtag = null;
       if (result.library) this.applyItems([result.library]);
       return result;
     });

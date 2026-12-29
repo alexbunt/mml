@@ -13,6 +13,7 @@
   import { Badge } from './components/ui/badge/index.js';
   import { Button } from './components/ui/button/index.js';
   import { flushSync, onDestroy, tick, untrack } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
   import type { Attachment } from 'svelte/attachments';
   import { createVirtualizer, defaultRangeExtractor } from '@tanstack/svelte-virtual';
   import type { CatalogEntry } from './catalog';
@@ -28,12 +29,7 @@
   import InlineEditor from './InlineEditor.svelte';
   import FavouriteIcon from './FavouriteIcon.svelte';
   import RatingStar from './RatingStar.svelte';
-  import {
-    playResultTransition,
-    prefersReducedMotion,
-    snapshotResultPositions,
-    type ResultSnapshot
-  } from './motion';
+  import { playResultTransition, prefersReducedMotion, snapshotResultPositions } from './motion';
   import TagChip from './TagChip.svelte';
   import {
     flipSortDirection,
@@ -41,7 +37,7 @@
     removeSortRule,
     reorderSorts
   } from './explorer-status';
-  import type { Library } from './library.svelte';
+  import { isCustomFieldValueRecord, type Library } from './library.svelte';
   import {
     customFieldApplies,
     customFieldValueSchema,
@@ -54,6 +50,7 @@
   import type { ExplorerPresets } from './explorer-presets.svelte';
   import {
     queryExplorer,
+    sortExplorerRows,
     validateExplorerFilter,
     type ExplorerContext,
     type ExplorerField,
@@ -137,7 +134,36 @@
   let cellBusy = $state.raw<Record<string, boolean>>({});
   let cellErrors = $state.raw<Record<string, string>>({});
   let hoverRating = $state.raw<{ key: string; score: number }>();
-  let customDrafts = $state<Record<string, CustomDraft>>({});
+  class Draft implements CustomDraft {
+    value = $state<CustomFieldValue>(null);
+    entry: CatalogEntry;
+    fieldId: string;
+    fieldLabel: string;
+    definitionVersion: number;
+    expectedVersion: number | null;
+    operationId = $state(crypto.randomUUID());
+    error = $state<string>();
+    conflict = $state(false);
+    conflictReady = $state(false);
+    busy = $state(false);
+
+    constructor(
+      entry: CatalogEntry,
+      fieldId: string,
+      fieldLabel: string,
+      value: CustomFieldValue,
+      definitionVersion: number,
+      expectedVersion: number | null
+    ) {
+      this.entry = entry;
+      this.fieldId = fieldId;
+      this.fieldLabel = fieldLabel;
+      this.value = value;
+      this.definitionVersion = definitionVersion;
+      this.expectedVersion = expectedVersion;
+    }
+  }
+  const customDrafts = new SvelteMap<string, CustomDraft>();
 
   const fieldById = $derived(new Map(context.fields.map((field) => [field.id, field])));
   const customDefById = $derived(
@@ -159,7 +185,7 @@
     )
   );
   const customDraftAlerts = $derived(
-    Object.entries(customDrafts)
+    Array.from(customDrafts.entries())
       .map(([key, draft]) => ({
         key,
         draft,
@@ -184,17 +210,19 @@
     rowIndex?: number
   ) {
     const key = customKey(entry.id, definition.id);
-    if (!customDrafts[key]) {
+    if (!customDrafts.has(key)) {
       const record = customRecord(entry.id, definition.id);
-      customDrafts[key] = {
-        entry,
-        fieldId: definition.id,
-        fieldLabel: definition.label,
-        value: structuredClone(record?.value ?? null),
-        definitionVersion: definition.version,
-        expectedVersion: record?.version ?? null,
-        operationId: crypto.randomUUID()
-      };
+      customDrafts.set(
+        key,
+        new Draft(
+          entry,
+          definition.id,
+          definition.label,
+          structuredClone(record?.value ?? null),
+          definition.version,
+          record?.version ?? null
+        )
+      );
     }
     editingCell = { rowId, fieldId: `custom.${definition.id}`, rowIndex };
   }
@@ -233,7 +261,7 @@
     overwrite = false
   ) {
     const key = customKey(entry.id, definition.id);
-    const draft = customDrafts[key];
+    const draft = customDrafts.get(key);
     if (!draft || draft.busy) return;
     const parsed = customFieldValueSchema(definition).safeParse(draft.value);
     if (!parsed.success) {
@@ -280,16 +308,20 @@
         }
         return;
       }
-      delete customDrafts[key];
+      customDrafts.delete(key);
       closeCell();
-      await library.refresh(false);
+      if (isCustomFieldValueRecord(data?.value) && library.applyCustomFieldValue) {
+        library.applyCustomFieldValue(data.value);
+      } else {
+        await library.refresh(false);
+      }
     } catch (error) {
       draft.error = error instanceof Error ? error.message : 'Could not save custom field.';
     } finally {
-      if (customDrafts[key]) customDrafts[key].busy = false;
+      if (customDrafts.has(key)) draft.busy = false;
     }
   }
-  let cellPulses = $state<Record<string, 'saved' | 'reverted'>>({});
+  let cellPulses = $state.raw<Record<string, 'saved' | 'reverted'>>({});
   const pulseTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   function cellPulseFor(kind: InlineField | undefined, entryId: string) {
@@ -576,9 +608,9 @@
   const activeFilter = $derived(controller.working.query.filter);
   const activeSorts = $derived(controller.working.query.sorts);
   const activeGroups = $derived(controller.working.query.groups ?? []);
-  let collapsedGroups = $state<Record<string, boolean>>({});
+  const collapsedGroups = new SvelteMap<string, boolean>();
   function updateGroups(groups: ExplorerGroupRule[]) {
-    collapsedGroups = {};
+    collapsedGroups.clear();
     controller.updateQuery({ groups }, { immediate: true });
   }
   function hasInvalidCustomOption(group: ExplorerFilterGroup): boolean {
@@ -605,7 +637,7 @@
   const isList = $derived(isGrid && cardLayout === 'list');
   const rollups = $derived(context.rollups);
   const source = $derived(context.active);
-  const trackedIds = $derived(new Set(context.active.map((item) => item.entry.id)));
+  const trackedIds = $derived(context.activeById);
   function itemStatus(item: LibraryEntry) {
     return trackedIds.has(item.entry.id) ? displayStatus(item) : 'Untracked';
   }
@@ -653,7 +685,7 @@
   const filtered = $derived(
     result.matches.map(({ entry, tracking }) => (tracking ? { entry, tracking } : draftFor(entry)))
   );
-  const groups = $derived(groupLibrary(filtered, context.catalog, context.aliases));
+  const groups = $derived(groupLibrary(filtered, context.catalogIndex.byId, context.aliases));
   function expandsTvParts(root: CatalogEntry, items: readonly LibraryEntry[]): boolean {
     return (
       items.some(({ entry }) => entry.id !== root.id) &&
@@ -670,8 +702,11 @@
           items.some(({ entry }) => entry.format === 'season' || entry.format === 'episode')))
     );
   }
+  function rowEntry(row: ResultRow): CatalogEntry {
+    return row.expanded ? row.items[0].entry : row.root;
+  }
   function rowIdOf(row: ResultRow): string {
-    return row.expanded ? row.items[0].entry.id : row.root.id;
+    return rowEntry(row).id;
   }
   const resultRows = $derived.by<ResultRow[]>(() => {
     const nextRows: ResultRow[] = groups.flatMap(({ root, items }) =>
@@ -685,18 +720,7 @@
         : [{ root, items }]
     );
     if (!isGrid && activeSorts.some((sort) => sort.fieldId.startsWith('custom.'))) {
-      const ids = new Set(nextRows.map(rowIdOf));
-      const ranked = queryExplorer({
-        context,
-        moveLeadingThe,
-        scopeIds: ids,
-        filters: { sorts: activeSorts },
-        library: true
-      }).matches;
-      const rank = new Map(ranked.map((match, index) => [match.entry.id, index]));
-      nextRows.sort(
-        (a, b) => (rank.get(rowIdOf(a)) ?? Infinity) - (rank.get(rowIdOf(b)) ?? Infinity)
-      );
+      sortExplorerRows(context, nextRows, activeSorts, rowEntry, moveLeadingThe);
     }
     const limit = controller.working.query.limit;
     return limit == null || activeGroups.length ? nextRows : nextRows.slice(0, limit);
@@ -713,7 +737,7 @@
           : 'movies'
     }`
   );
-  let openGroups = $state<Record<string, boolean>>({});
+  const openGroups = new SvelteMap<string, boolean>();
   const rows = $derived(resultRows.map((row) => ({ id: rowIdOf(row), original: row })));
   let previousRowIds: string[] = [];
   $effect.pre(() => {
@@ -772,7 +796,7 @@
         const groupPath = [...path, group];
         const depth = path.length;
         items.push({ kind: 'heading', group, depth, key: `heading:${group.key}`, path: groupPath });
-        if (collapsedGroups[group.key]) continue;
+        if (collapsedGroups.get(group.key)) continue;
         if (group.children.length) {
           visit(group.children, groupPath);
           continue;
@@ -939,72 +963,41 @@
       });
     });
   });
-  const resultOrderKey = $derived(rows.map((row) => row.id).join('\n'));
   const resultLayoutKey = $derived(
     `${isGrid ? (isShelf ? 'shelf' : 'cards') : 'table'}:${activeGroups.length}`
   );
-  let lastResultOrderKey: string | null = null;
-  let lastResultLayoutKey: string | null = null;
-  let lastResultIds = new Set<string>();
-  let pendingResultSnapshot: ResultSnapshot | null = null;
   let resultAnimVersion = 0;
-
-  $effect.pre(() => {
-    const orderKey = resultOrderKey;
-    const layoutKey = resultLayoutKey;
-    const nextIds = new Set(rows.map((row) => row.id));
-    if (
-      lastResultOrderKey !== null &&
-      lastResultLayoutKey === layoutKey &&
-      lastResultOrderKey !== orderKey
-    ) {
-      pendingResultSnapshot = snapshotResultPositions(viewport, layoutKey, lastResultIds, nextIds);
-    } else {
-      pendingResultSnapshot = null;
-    }
-    lastResultOrderKey = orderKey;
-    lastResultLayoutKey = layoutKey;
-    lastResultIds = nextIds;
-  });
-
   let measurementVersion = 0;
-  $effect(() => {
-    void resultOrderKey;
-    const layoutKey = resultLayoutKey;
-    const snapshot = pendingResultSnapshot;
-    pendingResultSnapshot = null;
-    if (!snapshot) return;
-    const version = ++resultAnimVersion;
-    untrack(() => {
-      void tick().then(() => {
-        if (version !== resultAnimVersion) return;
-        playResultTransition(viewport, snapshot, layoutKey);
-      });
-    });
-  });
 
   $effect(() => {
     void columnCount;
     void isGrid;
-    const shelf = isShelf;
+    void isShelf;
     void isList;
     void cardSettings.width;
     void cardSettings.spacing;
     void cardSettings.artwork;
     void viewportWidth;
+    const shelf = isShelf;
     const version = ++measurementVersion;
-    untrack(() => {
-      $virtualizer.measure();
+    const frame = requestAnimationFrame(() => {
+      untrack(() => $virtualizer.measure());
       void tick().then(() => {
-        if (version !== measurementVersion) return;
-        viewport?.querySelectorAll<HTMLElement>('.virtual-row[data-index]').forEach((node) => {
-          $virtualizer.resizeItem(
-            Number(node.dataset.index),
-            shelf ? node.offsetWidth : node.offsetHeight
-          );
+        if (version !== measurementVersion || !viewport) return;
+        const sizes = Array.from(
+          viewport.querySelectorAll<HTMLElement>('.virtual-row[data-index]'),
+          (node) =>
+            [Number(node.dataset.index), shelf ? node.offsetWidth : node.offsetHeight] as const
+        );
+        untrack(() => {
+          for (const [index, size] of sizes) $virtualizer.resizeItem(index, size);
         });
       });
     });
+    return () => {
+      ++measurementVersion;
+      cancelAnimationFrame(frame);
+    };
   });
 
   let previousColumns = 0;
@@ -1089,29 +1082,6 @@
     previousCardLayout = layout;
   });
 
-  const fitResults: Attachment<HTMLElement> = (node) => {
-    let frame = 0;
-    const update = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        const top = node.getBoundingClientRect().top;
-        if (top >= 0 && top < window.innerHeight) {
-          node.style.maxHeight = `${Math.max(120, Math.min(window.innerHeight * 0.7, window.innerHeight - top - 8))}px`;
-        }
-      });
-    };
-    const observer = new ResizeObserver(update);
-    observer.observe(document.body);
-    window.addEventListener('resize', update);
-    window.addEventListener('scroll', update, { passive: true });
-    update();
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-      window.removeEventListener('resize', update);
-      window.removeEventListener('scroll', update);
-    };
-  };
   const measureRow: Attachment<HTMLElement> = (node) => {
     untrack(() => $virtualizer.measureElement(node));
     return () => untrack(() => $virtualizer.measureElement(null));
@@ -1258,7 +1228,16 @@
     controller.updateQuery({ filter }, { immediate: true });
   }
   function updateSorts(next: ExplorerSortRule[]) {
+    const layoutKey = resultLayoutKey;
+    const ids = prefersReducedMotion() ? null : new Set(rows.map((row) => row.id));
+    const snapshot = ids ? snapshotResultPositions(viewport, layoutKey, ids, ids) : null;
+    const version = ++resultAnimVersion;
     controller.updateQuery({ sorts: next }, { immediate: true });
+    if (snapshot)
+      void tick().then(() => {
+        if (version === resultAnimVersion)
+          playResultTransition(viewport, snapshot, resultLayoutKey);
+      });
   }
   async function resetFilters() {
     if (!(await controller.resetFilters())) return;
@@ -1338,14 +1317,14 @@
     {field}
     {definition}
     {entry}
-    draft={customDrafts[customKey(entry.id, definition.id)]}
+    draft={customDrafts.get(customKey(entry.id, definition.id))}
     editing={editingCell?.rowId === rowId && editingCell.fieldId === field.id}
     displayValue={customValueLabel(definition, customRecord(entry.id, definition.id)?.value)}
     onEdit={() => editCustom(entry, definition, rowId, rowIndex)}
     onChange={changeCustom}
     onSave={(savedEntry, savedDef) => void saveCustom(savedEntry, savedDef)}
     onCancel={() => {
-      delete customDrafts[customKey(entry.id, definition.id)];
+      customDrafts.delete(customKey(entry.id, definition.id));
       closeCell();
     }}
   />
@@ -1529,8 +1508,8 @@
   {#if info.groupedDetails}
     <details
       class="group"
-      open={!!openGroups[info.root.id]}
-      ontoggle={(event) => (openGroups[info.root.id] = event.currentTarget.open)}
+      open={!!openGroups.get(info.root.id)}
+      ontoggle={(event) => openGroups.set(info.root.id, event.currentTarget.open)}
     >
       <summary>{info.root.title}</summary>
       {#each info.items as child (child.entry.id)}
@@ -1651,13 +1630,13 @@
         <button
           type="button"
           class="group-toggle"
-          aria-expanded={!collapsedGroups[group.key]}
-          aria-label="{collapsedGroups[group.key]
+          aria-expanded={!collapsedGroups.get(group.key)}
+          aria-label="{collapsedGroups.get(group.key)
             ? 'Expand'
             : 'Collapse'} {group.label}, {group.count} entries"
-          onclick={() => (collapsedGroups[group.key] = !collapsedGroups[group.key])}
+          onclick={() => collapsedGroups.set(group.key, !collapsedGroups.get(group.key))}
         >
-          {#if collapsedGroups[group.key]}
+          {#if collapsedGroups.get(group.key)}
             <ChevronRight class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           {:else}
             <ChevronDown class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -1806,7 +1785,7 @@
     fit={cardSettings.fit}
     radius={cardSettings.radius}
     {pending}
-    openGroup={!!openGroups[row.root.id]}
+    openGroup={!!openGroups.get(row.root.id)}
     {trackedIds}
     {rollups}
     {seriesWithNonTvParts}
@@ -1818,7 +1797,7 @@
     {openEditor}
     {draftFor}
     {completeSeries}
-    onToggleGroup={(rootId, open) => (openGroups[rootId] = open)}
+    onToggleGroup={(rootId, open) => openGroups.set(rootId, open)}
   />
 {/snippet}
 
@@ -1932,7 +1911,7 @@
       variant="secondary"
       disabled={draft.busy}
       onclick={() => {
-        delete customDrafts[key];
+        customDrafts.delete(key);
       }}
     >
       Discard draft
@@ -2121,7 +2100,6 @@
     tabindex="0"
     bind:this={viewport}
     bind:clientWidth={viewportWidth}
-    {@attach fitResults}
     onkeydown={(event) => {
       if (
         event.target !== viewport ||

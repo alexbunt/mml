@@ -22,8 +22,11 @@ import {
   filterPresetStateSchema,
   formatLeadingThe,
   prepareExplorer,
+  prepareExplorerMedia,
   queryExplorer,
   resolveExplorerSelection,
+  scopeExplorerMedia,
+  sortExplorerRows,
   type ExplorerDisplayConfig,
   type ExplorerFieldValue,
   type ExplorerFilterNode,
@@ -435,6 +438,39 @@ test('custom currency filters and sorts preserve exact decimal order', () => {
   ).toEqual([first.id]);
 });
 
+test('sorts collapsed and expanded rows by the displayed entry, including missing and inapplicable values', () => {
+  const field: CustomFieldDefinition = {
+    id: 'b0000000-0000-4000-8000-000000000008',
+    label: 'Score',
+    type: 'number',
+    mediaTypes: ['series', 'episode', 'movie'],
+    version: 1
+  };
+  const context = prepareExplorer({
+    catalog,
+    items: [trackEntry(first, 1)],
+    customDefinitions: [field],
+    customValues: new Map([
+      [show.id, new Map([[field.id, 0]])],
+      [first.id, new Map([[field.id, 10]])]
+    ])
+  });
+  const rows = [
+    { root: show, entry: first },
+    { root: show, entry: season },
+    { root: show, entry: show },
+    { root: movie, entry: movie }
+  ];
+  sortExplorerRows(
+    context,
+    rows,
+    [{ fieldId: `custom.${field.id}`, direction: 'asc', missing: 'last' }],
+    (row) => row.entry,
+    true
+  );
+  expect(rows.map(({ entry }) => entry.id)).toEqual([show.id, first.id, movie.id, season.id]);
+});
+
 test('custom fields get human-readable kebab-case cliFlags with collision handling and UUID aliases', () => {
   const defs: CustomFieldDefinition[] = [
     {
@@ -597,6 +633,37 @@ test('caught-up status derives from supplied tracking without creating a parent 
   expect(
     queryExplorer({ catalog, items: [firstItem], filters: { status: 'caught-up' } }).items
   ).toEqual([]);
+});
+
+test('scoped preparation hides inventory and follows aliases without changing library rollups', () => {
+  const watched = trackEntry(first, 1);
+  watched.tracking.status = 'completed';
+  const tracked = trackEntry(show, 2);
+  const unused = { ...show, ...fields(81, 'No consumption') };
+  const formerShow = fields(82, 'Former title').id;
+  const formerEpisode = fields(83, 'Former episode').id;
+  const media = prepareExplorerMedia({ catalog: [...catalog, unused], items: [tracked, watched] });
+  const scoped = prepareExplorer({
+    media: scopeExplorerMedia(
+      media,
+      [first.id],
+      new Map([
+        [formerShow, show.id],
+        [formerEpisode, first.id]
+      ])
+    )
+  });
+
+  expect(media.rollups.get(show.id)?.watched).toBe(1);
+  expect(scoped.rollups.get(show.id)?.watched).toBe(0);
+  expect(scoped.rollups.has(unused.id)).toBe(false);
+  expect(scoped.groups).toEqual([{ root: show, items: [tracked] }]);
+  expect(
+    queryExplorer({
+      context: scoped,
+      filters: { selectedIds: [formerShow, formerEpisode] }
+    }).matches.map(({ entry }) => entry.id)
+  ).toEqual([show.id]);
 });
 
 test('explorer config and mutation schemas strictly validate versioned payloads', () => {
@@ -1172,16 +1239,20 @@ test('rules distinguish favourites, non-favourites and absent tracking after a s
   }
 });
 
-test('discovers later nested fields, preserving numeric array comparisons and missing order', () => {
-  const extra = (entry: CatalogEntry, scores: number[]) => ({
+test('discovers nested edition fields, preserving numeric array comparisons and missing order', () => {
+  const withEditions = (entry: CatalogEntry, runtimes: number[]): CatalogEntry => ({
     ...entry,
-    reviews: scores.map((score) => ({ score }))
+    editions: runtimes.map((runtime, i) => ({
+      id: fields(i + 90, entry.title).id,
+      title: `Edition ${i + 1}`,
+      runtime
+    }))
   });
-  const entries = [movie, extra(first, [10, 2]), extra(second, [2, 12])];
+  const entries = [movie, withEditions(first, [10, 2]), withEditions(second, [2, 12])];
   const context = prepareExplorer({ catalog: entries, items: [] });
   const config = defaultExplorerConfig(false);
   config.query.selectedIds = entries.map((entry) => entry.id);
-  const fieldId = 'catalog.reviews.score';
+  const fieldId = 'catalog.editions.runtime';
   config.query.sorts = [{ fieldId, direction: 'asc', missing: 'last' }];
   const matches = () =>
     queryExplorer({ context, filters: explorerConfigToFilters(config) }).matches.map(

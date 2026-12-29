@@ -146,13 +146,19 @@ function libraryRoot(
 
 export function groupLibrary(
   items: readonly LibraryEntry[],
-  catalog: readonly CatalogEntry[],
+  catalog: readonly CatalogEntry[] | ReadonlyMap<string, CatalogEntry>,
   aliases?: ReadonlyMap<string, string>
 ): { root: CatalogEntry; items: LibraryEntry[] }[] {
   if (!items.length) return [];
-  const entries = new Map<string, CatalogEntry>();
-  for (const item of items) entries.set(item.entry.id, item.entry);
-  for (const entry of catalog) entries.set(entry.id, entry);
+  let entries: ReadonlyMap<string, CatalogEntry>;
+  if ('get' in catalog) {
+    entries = catalog;
+  } else {
+    const combined = new Map<string, CatalogEntry>();
+    for (const item of items) combined.set(item.entry.id, item.entry);
+    for (const entry of catalog) combined.set(entry.id, entry);
+    entries = combined;
+  }
 
   const seen = new Set<string>();
   const groups = new Map<string, { root: CatalogEntry; items: LibraryEntry[] }>();
@@ -367,9 +373,13 @@ function withQueueOrder<T extends OrderedQueueItem | QueueEntry>(item: T, queueO
 }
 
 export function sortQueue<T extends OrderedQueueItem | QueueEntry>(items: readonly T[]): T[] {
-  return [...items].sort(
-    (a, b) => queueOrderOf(a) - queueOrderOf(b) || queueId(a).localeCompare(queueId(b))
-  );
+  return [...items].sort((a, b) => {
+    const order = queueOrderOf(a) - queueOrderOf(b);
+    if (order) return order;
+    const aId = queueId(a);
+    const bId = queueId(b);
+    return aId < bId ? -1 : aId > bId ? 1 : 0;
+  });
 }
 
 export function selectQueue<T extends QueueEntry>(

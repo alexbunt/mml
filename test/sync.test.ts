@@ -2196,9 +2196,18 @@ test.skipIf(!integration)(
       }
     };
     let fail = true;
+    let activeSeasons = 0;
+    let peakSeasons = 0;
+    const failureBatch: string[] = [];
     const fetcher = (async (path: string, schema: { parse: (value: unknown) => unknown }) => {
-      if (fail && path.endsWith('/season/1'))
-        return { ok: false, kind: 'upstream', message: 'TMDB unavailable' };
+      if (fail && path.includes('/season/')) {
+        failureBatch.push(path);
+        peakSeasons = Math.max(peakSeasons, ++activeSeasons);
+        await Promise.resolve();
+        activeSeasons--;
+        if (path.endsWith('/season/1'))
+          return { ok: false, kind: 'upstream', message: 'TMDB unavailable' };
+      }
       return { ok: true, data: schema.parse(responses[path]) };
     }) as unknown as typeof tmdbSafe;
     const payload = { seriesId: imported.entry.id, tmdbSeriesId: base };
@@ -2211,9 +2220,32 @@ test.skipIf(!integration)(
       kind: 'unconfigured',
       message: 'TMDB is not configured'
     });
+    const seriesPath = `tv/${base}`;
+    const twoSeasons = responses[seriesPath] as { seasons: unknown[] };
+    responses[seriesPath] = {
+      ...twoSeasons,
+      seasons: [
+        ...twoSeasons.seasons,
+        ...[2, 3, 4].map((number) => ({
+          id: base + 10 + number,
+          season_number: number,
+          episode_count: 0
+        }))
+      ]
+    };
+    for (const number of [2, 3, 4]) {
+      responses[`${seriesPath}/season/${number}`] = {
+        id: base + 10 + number,
+        season_number: number,
+        episodes: []
+      };
+    }
     expect(await refreshTmdbSeries(payload, { database: db, job }, fetcher)).toMatchObject({
       kind: 'retryable'
     });
+    expect(peakSeasons).toBe(4);
+    expect(failureBatch).toEqual([0, 1, 2, 3].map((number) => `${seriesPath}/season/${number}`));
+    responses[seriesPath] = twoSeasons;
     const [unchanged] = await findCatalogClaims(db, [imported.entry.id], []);
     expect(unchanged).toMatchObject({
       title: 'Before',

@@ -186,8 +186,10 @@ for (const layout of ['Cards', 'Table'] as const) {
     await library.getByLabel('Group bucket').first().selectOption({ label: 'Initial' });
     await library.getByRole('button', { name: 'Filters', exact: true }).click();
     await setLayout(library, layout);
+    await library.getByRole('button', { name: 'Display', exact: true }).click();
 
     const results = library.getByRole('region', { name: 'Results', exact: true });
+    await results.scrollIntoViewIfNeeded();
     const first = results.getByText('Alpha movie 00', { exact: true }).first();
     const last = results.getByText('Zulu movie 59', { exact: true }).first();
     await expect(first).toBeInViewport();

@@ -120,46 +120,107 @@ function describe(schema: z.core.$ZodType, path: string, multiple = false): void
 describe(catalogEntrySchema, 'catalog');
 describe(trackingSchema, 'tracking');
 
-export function discoverLeaves(catalog: readonly CatalogEntry[], items: readonly LibraryEntry[]) {
-  const leaves = new Map(schemaLeaves);
-  const present = new Set<string>();
-  function visit(value: unknown, path: string, multiple = false): void {
-    if (path.length > 100) return;
-    if (schemaLeaves.has(path)) {
-      if (
-        value !== null &&
-        value !== undefined &&
-        value !== '' &&
-        (!Array.isArray(value) || value.length > 0)
-      ) {
-        present.add(path);
-      }
-      return;
-    }
-    if (Array.isArray(value)) {
-      for (const item of value) visit(item, path, true);
-    } else if (value !== null && typeof value === 'object') {
-      for (const key in value) {
-        if (Object.hasOwn(value, key)) visit(Reflect.get(value, key), `${path}.${key}`, multiple);
-      }
-    } else {
-      const type = typeof value;
-      if (type === 'string' || type === 'number' || type === 'boolean') {
-        leaves.set(path, { type, multiple });
-        present.add(path);
-      }
-    }
-  }
-  for (const entry of catalog) visit(entry, 'catalog');
-  for (const { tracking } of items) visit(tracking, 'tracking');
-  return { leaves, present };
+type DiscoveryNode = {
+  children: Map<string, DiscoveryNode>;
+  leaf?: { index: number; suggest: boolean };
+};
+type Discovery = {
+  present: Uint8Array;
+  suggestions: (Set<string> | undefined)[];
+  complete: Uint8Array;
+};
+type Probe = (value: unknown, state: Discovery) => boolean;
+
+function childOf(node: DiscoveryNode, key: string): DiscoveryNode {
+  let child = node.children.get(key);
+  if (!child) node.children.set(key, (child = { children: new Map() }));
+  return child;
 }
 
-export function readLeaf(
-  value: unknown,
-  path: readonly string[],
-  index = 0
-): Scalar | Scalar[] | null {
+function buildDiscovery() {
+  const root: DiscoveryNode = { children: new Map() };
+  let index = 0;
+  for (const [key, leaf] of schemaLeaves) {
+    let node = root;
+    for (const part of key.split('.')) node = childOf(node, part);
+    node.leaf = {
+      index: index++,
+      suggest: leaf.multiple && leaf.type === 'string' && !leaf.choices
+    };
+  }
+
+  let branchCount = 0;
+  function compile(node: DiscoveryNode): Probe {
+    if (node.leaf) {
+      const { index, suggest } = node.leaf;
+      if (!suggest) {
+        return (value, { present }) => {
+          if (present[index]) return true;
+          if (value == null || value === '' || (Array.isArray(value) && !value.length))
+            return false;
+          present[index] = 1;
+          return true;
+        };
+      }
+      return (value, { present, suggestions }) => {
+        if (Array.isArray(value)) {
+          if (value.length) present[index] = 1;
+          for (const item of value) {
+            if (item.length > 0 && item.length <= 200) (suggestions[index] ??= new Set()).add(item);
+          }
+        } else if (typeof value === 'string' && value.length) {
+          present[index] = 1;
+          if (value.length <= 200) (suggestions[index] ??= new Set()).add(value);
+        }
+        return false;
+      };
+    }
+
+    const branch = branchCount++;
+    const children = [...node.children].map(([key, child]) => ({ key, probe: compile(child) }));
+    const visit: Probe = (value, state) => {
+      if (state.complete[branch]) return true;
+      if (Array.isArray(value)) {
+        for (const item of value) if (visit(item, state)) return true;
+      } else if (value != null) {
+        const row = value as Record<string, unknown>;
+        let complete = true;
+        for (const { key, probe } of children) {
+          if (!probe(row[key], state)) complete = false;
+        }
+        // A branch without suggestions (e.g. history) needs no more rows once found.
+        if (complete) state.complete[branch] = 1;
+        return complete;
+      }
+      return false;
+    };
+    return visit;
+  }
+  const catalog = compile(root.children.get('catalog')!);
+  const tracking = compile(root.children.get('tracking')!);
+  return { catalog, tracking, branchCount };
+}
+
+const discovery = buildDiscovery();
+
+function collectDiscovery(catalog: readonly CatalogEntry[], items: readonly LibraryEntry[]) {
+  const state: Discovery = {
+    present: new Uint8Array(schemaLeaves.size),
+    suggestions: [],
+    complete: new Uint8Array(discovery.branchCount)
+  };
+  let hasNonMovies = false;
+  let hasEditions = false;
+  for (const entry of catalog) {
+    discovery.catalog(entry, state);
+    hasNonMovies ||= entry.format !== 'movie';
+    hasEditions ||= Boolean(entry.editions?.length);
+  }
+  for (const { tracking } of items) discovery.tracking(tracking, state);
+  return { ...state, hasNonMovies, hasEditions };
+}
+
+function readLeaf(value: unknown, path: readonly string[], index = 0): Scalar | Scalar[] | null {
   if (Array.isArray(value)) {
     return value.flatMap((item) => readLeaf(item, path, index) ?? []);
   }
@@ -169,8 +230,8 @@ export function readLeaf(
       : null;
   }
   const key = path[index];
-  return value && typeof value === 'object' && Object.hasOwn(value, key)
-    ? readLeaf(Reflect.get(value, key), path, index + 1)
+  return value && typeof value === 'object'
+    ? readLeaf((value as Record<string, unknown>)[key], path, index + 1)
     : null;
 }
 
@@ -349,8 +410,10 @@ export function discoverExplorerFields(
     'tracked',
     ...Object.values(fieldCliAliases).flat()
   ]);
-  const { leaves, present } = discoverLeaves(catalog, items);
-  for (const [key, { type, multiple, choices }] of leaves) {
+  const { present, suggestions, hasNonMovies, hasEditions } = collectDiscovery(catalog, items);
+  let index = 0;
+  for (const [key, { type, multiple, choices }] of schemaLeaves) {
+    const fieldIndex = index++;
     const [source, ...path] = key.split('.');
     const id = savedIds.get(key) ?? key;
     const category: ExplorerFieldCategory = source === 'catalog' ? 'catalog' : 'tracking';
@@ -362,7 +425,7 @@ export function discoverExplorerFields(
       category,
       cliFlag,
       ...(aliases ? { cliAliases: aliases } : {}),
-      present: present.has(key),
+      present: present[fieldIndex] === 1,
       type,
       operators:
         type === 'boolean'
@@ -378,7 +441,13 @@ export function discoverExplorerFields(
                   : textOperators,
       sortable: true,
       options: choices && Array.from(choices, (value) => ({ value, label: humanize(value) })),
-      getValue: ({ entry, tracking }) => readLeaf(source === 'catalog' ? entry : tracking, path)
+      getValue:
+        path.length === 1 && !multiple
+          ? ({ entry, tracking }) =>
+              ((source === 'catalog' ? entry : tracking) as Record<string, Scalar> | null)?.[
+                path[0]
+              ] ?? null
+          : ({ entry, tracking }) => readLeaf(source === 'catalog' ? entry : tracking, path)
     };
     if (id === 'format') {
       field.options = [...field.options!, { value: 'tv', label: 'TV' }];
@@ -393,9 +462,7 @@ export function discoverExplorerFields(
         }
       }));
     } else if (id === 'status') {
-      const labels = catalog.some((entry) => entry.format !== 'movie')
-        ? genericStatusLabels
-        : movieStatusLabels;
+      const labels = hasNonMovies ? genericStatusLabels : movieStatusLabels;
       field.options = options({ ...labels, 'caught-up': 'Caught up' });
       field.getValue = ({ entry, tracking, rollups, childRollupStatus, library }) => {
         if (!tracking) return null;
@@ -418,20 +485,8 @@ export function discoverExplorerFields(
       field.suggestions = field.options;
       if (path.length === 1) field.quick = field.options;
     } else if (multiple && type === 'string') {
-      const values = new Set<string>();
-      const collect = (row: CatalogEntry | Tracking) => {
-        const list = readLeaf(row, path);
-        if (Array.isArray(list)) {
-          for (const value of list) {
-            if (typeof value === 'string' && value.length > 0 && value.length <= 200) {
-              values.add(value);
-            }
-          }
-        }
-      };
-      if (source === 'catalog') for (const entry of catalog) collect(entry);
-      else for (const { tracking } of items) collect(tracking);
-      if (values.size) {
+      const values = suggestions[fieldIndex];
+      if (values?.size) {
         const distinct = [...values].sort().map((value) => ({ value, label: value }));
         field.suggestions = distinct;
         if (path.length === 1) field.quick = distinct;
@@ -439,8 +494,7 @@ export function discoverExplorerFields(
     }
     fields.push(field);
   }
-  const hasOwnershipData =
-    ownedEditionIds.size > 0 || catalog.some((entry) => Boolean(entry.editions?.length));
+  const hasOwnershipData = ownedEditionIds.size > 0 || hasEditions;
   fields.push({
     id: 'owned',
     label: 'Owned',

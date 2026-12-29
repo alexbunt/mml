@@ -14,6 +14,22 @@ import {
 
 export const GET: RequestHandler = async ({ locals }) => {
   const userId = locals.user!.id;
+  const existing = await db.transaction(
+    async (tx) => {
+      const [layout] = await tx
+        .select({ revision: explorerLayouts.revision })
+        .from(explorerLayouts)
+        .where(eq(explorerLayouts.userId, userId));
+      if (!layout) return null;
+      const [explorers, scope] = await Promise.all([
+        selectExplorers(tx, userId),
+        readExplorerScope(tx, userId)
+      ]);
+      return { revision: layout.revision, explorers, scope };
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' }
+  );
+  if (existing) return Response.json(existing);
   return db.transaction(async (tx) => {
     const explorers = await ensureExplorers(tx, userId);
     const [layout] = await tx

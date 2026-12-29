@@ -243,8 +243,8 @@ export function isTmdbSeason(entry: Pick<CatalogEntry, 'format' | 'references'>)
 }
 
 export function seasonEpisodesLoaded(
-  season: SeasonEntry,
-  episodes: readonly EpisodeEntry[]
+  season: Pick<SeasonEntry, 'metadata'>,
+  episodes: readonly Pick<EpisodeEntry, 'metadata' | 'references'>[]
 ): boolean {
   // A Tracking pull can deliver a season and only some of its imported episodes.
   const loaded = season.metadata.loadedEpisodeNumbers;

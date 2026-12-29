@@ -16,7 +16,11 @@
   import * as Dialog from './components/ui/dialog/index.js';
   import * as Tabs from './components/ui/tabs/index.js';
   import type { CatalogEntry, SeriesStatus } from './catalog';
-  import type { Library } from './library.svelte';
+  import {
+    isCustomFieldValueRecord,
+    type CustomFieldValueRecord,
+    type Library
+  } from './library.svelte';
   import SeasonBrowser from './SeasonBrowser.svelte';
   import CustomFieldEditor, { type CustomFieldsState } from './CustomFieldEditor.svelte';
   import { slidingThumb } from './motion';
@@ -169,6 +173,7 @@
       recordFor?: Library['recordFor'];
       customDefinitions?: Library['customDefinitions'];
       customValueRecords?: Library['customValueRecords'];
+      applyCustomFieldValue?: Library['applyCustomFieldValue'];
     };
     initial: LibraryEntry | null;
     untracked?: EditableEntry | null;
@@ -676,6 +681,14 @@
     );
   }
 
+  function handleCustomFieldChange(saved?: CustomFieldValueRecord) {
+    if (isCustomFieldValueRecord(saved) && library.applyCustomFieldValue) {
+      library.applyCustomFieldValue(saved);
+      return;
+    }
+    return library.refresh(false);
+  }
+
   function manageCustomFields() {
     if (!openCustomFields) return;
     if (!hasPendingTracking() && !customFieldEditor?.needsFlush()) {
@@ -933,7 +946,7 @@
       format={item.entry.format}
       {library}
       disabled={busy}
-      onchange={() => library.refresh(false)}
+      onchange={handleCustomFieldChange}
       onstate={(state) => (customState = state)}
       onmanage={openCustomFields ? () => void manageCustomFields() : undefined}
     />
@@ -1078,7 +1091,7 @@
         format={customEntry.format}
         {library}
         standalone={true}
-        onchange={() => library.refresh(false)}
+        onchange={handleCustomFieldChange}
         onstate={(state) => (customState = state)}
         onmanage={openCustomFields ? () => void manageCustomFields() : undefined}
       />

@@ -4,7 +4,12 @@ import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { catalogEntrySchema, type CatalogEntry } from '#lib/catalog.ts';
 import { jsonError, parseIdempotentBody } from '#lib/server/api.ts';
-import { catalogEntryColumns, writeCatalogEntry } from '#lib/server/catalog.ts';
+import {
+  catalogBaseColumns,
+  catalogEntryColumns,
+  hydrateCatalogEntries,
+  writeCatalogEntry
+} from '#lib/server/catalog.ts';
 import {
   createCatalogMembership,
   replayCatalogMembership
@@ -15,21 +20,35 @@ import { catalog, catalogMutations } from '#lib/server/movie-schema.ts';
 
 const additionSchema = z.strictObject({ entry: catalogEntrySchema, track: z.boolean() });
 
+function catalogEtag(rows: readonly { id: string; revision: number }[]) {
+  const hash = createHash('sha256');
+  for (const row of rows) hash.update(`${row.id}:${row.revision}\n`);
+  return `W/"catalog-${hash.digest('hex')}"`;
+}
+
 export const GET: RequestHandler = async ({ request }) => {
+  const match = request.headers.get('If-None-Match');
+  if (match) {
+    const meta = await db
+      .select({ id: catalog.id, revision: catalog.revision })
+      .from(catalog)
+      .where(unblockedCatalogCondition)
+      .orderBy(catalog.id);
+    const etag = catalogEtag(meta);
+    if (match === etag) return new Response(null, { status: 304, headers: { etag } });
+  }
   const rows = await db
-    .select({ entry: catalogEntryColumns, revision: catalog.revision })
+    .select({ entry: catalogBaseColumns, revision: catalog.revision })
     .from(catalog)
     .where(unblockedCatalogCondition)
     .orderBy(catalog.id);
-  const hash = createHash('sha256');
-  for (const row of rows) hash.update(`${row.entry.id}:${row.revision}\n`);
-  const etag = `W/"catalog-${hash.digest('hex')}"`;
-  if (request.headers.get('If-None-Match') === etag)
-    return new Response(null, { status: 304, headers: { etag } });
-  return Response.json(
-    rows.map((row) => row.entry as CatalogEntry),
-    { headers: { etag } }
+  const entries = await hydrateCatalogEntries(
+    db,
+    rows.map((row) => row.entry),
+    { fullTable: true }
   );
+  const etag = catalogEtag(rows.map((row) => ({ id: row.entry.id, revision: row.revision })));
+  return Response.json(entries, { headers: { etag } });
 };
 
 export const POST: RequestHandler = async ({ request, locals }) => {

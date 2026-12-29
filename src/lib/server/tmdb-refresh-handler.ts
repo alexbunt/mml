@@ -3,9 +3,9 @@ import { z } from 'zod';
 import { partId } from '../catalog';
 import { isReleased } from '../tv';
 import {
-  importTmdbTvSeason,
   importTmdbTvSeries,
   lockCatalogClaims,
+  persistTmdbTvSeason,
   refreshTmdbMovieInDb
 } from './catalog';
 import type { DbTransaction } from './db';
@@ -91,18 +91,29 @@ export async function refreshTmdbSeries(
     const seasons: TmdbSeasonEpisodesDetail[] = [];
     const shortSeasons = new Set<number>();
     let incomplete = false;
-    for (const season of detail.data.seasons) {
-      const result = await fetcher(
-        `tv/${tmdbSeriesId}/season/${season.number}`,
-        tmdbSeasonSchemaFor(season, season.number),
-        { lane: 'background', endpoint: 'tv-season' }
+    for (let i = 0; i < detail.data.seasons.length; i += 4) {
+      const batch = detail.data.seasons.slice(i, i + 4);
+      const results = await Promise.all(
+        batch.map((season) =>
+          fetcher(
+            `tv/${tmdbSeriesId}/season/${season.number}`,
+            tmdbSeasonSchemaFor(season, season.number),
+            { lane: 'background', endpoint: 'tv-season' }
+          )
+        )
       );
-      if (!result.ok) return fetchFailure(result);
-      if (season.episodeCount !== undefined && result.data.episodes.length < season.episodeCount) {
-        shortSeasons.add(season.number);
-        if (season.number !== 0 && isReleased(season.airDate)) incomplete = true;
+      for (const [index, result] of results.entries()) {
+        if (!result.ok) return fetchFailure(result);
+        const season = batch[index];
+        if (
+          season.episodeCount !== undefined &&
+          result.data.episodes.length < season.episodeCount
+        ) {
+          shortSeasons.add(season.number);
+          if (season.number !== 0 && isReleased(season.airDate)) incomplete = true;
+        }
+        seasons.push(result.data);
       }
-      seasons.push(result.data);
     }
     return await database.transaction(async (tx): Promise<FetchHandlerResult> => {
       if (!(await lockRefreshLease(tx, job)))
@@ -155,7 +166,7 @@ export async function refreshTmdbSeries(
           (entry) => entry.metadata.number === season.seasonNumber
         );
         if (!savedSeason) throw new PermanentRefreshError('TMDB season identity conflict.');
-        const saved = await importTmdbTvSeason(tx, savedSeason.id, season.episodes);
+        const saved = await persistTmdbTvSeason(tx, savedSeason.id, season.episodes);
         if ('status' in saved) throw new PermanentRefreshError(saved.message);
         if (shortSeasons.has(season.seasonNumber)) {
           const nextMetadata = { ...saved.season.metadata };

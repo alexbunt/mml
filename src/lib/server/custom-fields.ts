@@ -8,7 +8,7 @@ import {
 import {
   accessibleEntry,
   isAccessibleInAncestors,
-  lockCatalogAncestors
+  readCatalogAncestors
 } from './catalog-visibility';
 import { lockAdvisory, type DbTransaction } from './db';
 import {
@@ -128,7 +128,7 @@ export async function readCustomFields(tx: DbTransaction, userId: string, entryI
   const ids = [
     ...new Set([...candidates.map((value) => value.entryId), ...(entryId ? [entryId] : [])])
   ];
-  const entries = ids.length ? await lockCatalogAncestors(tx, ids) : new Map();
+  const entries = ids.length ? await readCatalogAncestors(tx, ids) : new Map();
   if (entryId && !isAccessibleInAncestors(entryId, entries)) return null;
 
   const definitions = await definitionsWithCounts(tx, userId);
@@ -225,6 +225,7 @@ export async function removeChoiceValues(
         isNotNull(customFieldValues.value)
       )
     );
+  const updates: { entryId: string; value: CustomFieldValue; version: number }[] = [];
   for (const row of values) {
     if (row.value === null) continue;
     let value: CustomFieldValue = row.value;
@@ -238,15 +239,30 @@ export async function removeChoiceValues(
       const remaining = value.filter((id) => !removed.has(id));
       value = remaining.length ? remaining : null;
     } else continue;
-    await tx
-      .update(customFieldValues)
-      .set({ value, version: row.version + 1 })
-      .where(
-        and(
-          eq(customFieldValues.userId, userId),
-          eq(customFieldValues.entryId, row.entryId),
-          eq(customFieldValues.fieldId, row.fieldId)
-        )
-      );
+    updates.push({ entryId: row.entryId, value, version: row.version + 1 });
   }
+  if (!updates.length) return;
+  await tx.execute(sql`
+    update ${customFieldValues}
+    set value = next.value, version = next.version
+    from unnest(
+      array[${sql.join(
+        updates.map((u) => sql`${u.entryId}::uuid`),
+        sql`, `
+      )}],
+      array[${sql.join(
+        updates.map((u) =>
+          u.value === null ? sql`null::jsonb` : sql`${JSON.stringify(u.value)}::jsonb`
+        ),
+        sql`, `
+      )}],
+      array[${sql.join(
+        updates.map((u) => sql`${u.version}::integer`),
+        sql`, `
+      )}]
+    ) as next(entry_id, value, version)
+    where ${customFieldValues}.user_id = ${userId}
+      and ${customFieldValues}.field_id = ${previous.id}::uuid
+      and ${customFieldValues}.entry_id = next.entry_id
+  `);
 }

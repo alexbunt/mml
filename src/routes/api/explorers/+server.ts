@@ -6,6 +6,7 @@ import { db } from '#lib/server/db.ts';
 import {
   ensureExplorers,
   lockExplorersOwner,
+  readExistingExplorers,
   readExplorer,
   updateExplorerConfig
 } from '#lib/server/explorers.ts';
@@ -13,6 +14,11 @@ import { explorerMutations } from '#lib/server/movie-schema.ts';
 
 export const GET: RequestHandler = async ({ locals }) => {
   const userId = locals.user!.id;
+  const existing = await db.transaction((tx) => readExistingExplorers(tx, userId), {
+    isolationLevel: 'repeatable read',
+    accessMode: 'read only'
+  });
+  if (existing) return Response.json(existing);
   const explorers = await db.transaction((tx) => ensureExplorers(tx, userId));
   return Response.json(explorers);
 };

@@ -14,9 +14,14 @@ import {
 } from '../src/lib/explorer';
 import {
   attachVerifiedReferenceInDb,
+  catalogBaseColumns,
   catalogEntryColumns,
+  hydrateCatalogEntries,
+  persistTmdbEntries,
   trackingColumns
 } from '../src/lib/server/catalog';
+import { countAffectedEntries, removeChoiceValues } from '../src/lib/server/custom-fields';
+import { enqueueFetchJobs } from '../src/lib/server/fetch-queue';
 import * as authSchema from '../src/lib/server/auth-schema';
 import * as customFieldsSchema from '../src/lib/server/custom-fields-schema';
 import * as mediaSchema from '../src/lib/server/movie-schema';
@@ -797,6 +802,395 @@ test.skipIf(!integration)(
             })
             .execute()
         ).rejects.toHaveProperty('cause.code', '23514');
+      } finally {
+        await sql.end();
+      }
+    });
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  '0021 creates performance indexes and batched hydration/write helpers match PostgreSQL semantics',
+  async () => {
+    await withDisposableDb(async (dbName) => {
+      const sql = connectTo(dbName);
+      try {
+        const db = drizzle(sql, {
+          schema: { ...authSchema, ...mediaSchema, ...customFieldsSchema }
+        });
+        await migrate(db, { migrationsFolder: 'drizzle' });
+
+        // 1. Verify expected indexes from 0021_perf_indexes.sql exist with exact definitions.
+        const indexes = await sql<{ indexname: string; indexdef: string }[]>`
+          SELECT indexname, indexdef
+          FROM pg_indexes
+          WHERE schemaname = 'public'
+            AND indexname IN (
+              'catalog_blocked_idx',
+              'catalog_merge_aliases_entry_id_idx',
+              'fetch_jobs_claim_idx',
+              'fetch_jobs_running_lease_idx',
+              'fetch_jobs_subject_id_idx'
+            )
+          ORDER BY indexname
+        `;
+        const byName = new Map(indexes.map((row) => [row.indexname, row.indexdef]));
+        expect(byName.get('catalog_blocked_idx')).toContain('WHERE blocked');
+        expect(byName.get('catalog_merge_aliases_entry_id_idx')).toContain('(entry_id)');
+        expect(byName.get('fetch_jobs_claim_idx')).toContain(
+          '(provider, status, priority DESC, next_attempt_at, created_at)'
+        );
+        expect(byName.get('fetch_jobs_running_lease_idx')).toContain(
+          "(provider, leased_until) WHERE (status = 'running'::text)"
+        );
+        expect(byName.get('fetch_jobs_subject_id_idx')).toContain(
+          '(subject_id) WHERE (subject_id IS NOT NULL)'
+        );
+
+        // 2. Verify hydrateCatalogEntries matches catalogEntryColumns output identically.
+        const entryA = '11111111-1111-4111-8111-111111111111';
+        const entryB = '22222222-2222-4222-8222-222222222222';
+        const entryC = '33333333-3333-4333-8333-333333333333';
+        await db.insert(catalog).values([
+          {
+            id: entryA,
+            format: 'movie',
+            title: 'Alpha',
+            year: 2020,
+            poster: 'https://image.tmdb.org/t/p/w500/a.jpg',
+            overview: 'First.',
+            classifications: ['sci-fi'],
+            metadata: { runtime: 120 }
+          },
+          {
+            id: entryB,
+            format: 'movie',
+            title: 'Beta',
+            year: null,
+            poster: null,
+            overview: 'Second.',
+            classifications: [],
+            metadata: { runtime: null }
+          },
+          {
+            id: entryC,
+            format: 'series',
+            title: 'Gamma',
+            year: 2024,
+            poster: null,
+            overview: '',
+            classifications: [],
+            metadata: {}
+          }
+        ]);
+        await db.insert(catalogReferences).values([
+          { catalogId: entryA, provider: 'tmdb', mediaType: 'movie', externalId: '200' },
+          { catalogId: entryA, provider: 'imdb', mediaType: 'movie', externalId: 'tt002' },
+          { catalogId: entryA, provider: 'imdb', mediaType: 'movie', externalId: 'tt001' },
+          { catalogId: entryC, provider: 'tmdb', mediaType: 'tv', externalId: '99' }
+        ]);
+        await db.insert(editions).values([
+          {
+            id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+            entryId: entryA,
+            title: 'Director Cut',
+            runtime: 145,
+            pages: null,
+            identifiers: ['ean:123']
+          },
+          {
+            id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+            entryId: entryA,
+            title: 'Theatrical',
+            runtime: null,
+            pages: null,
+            identifiers: null
+          }
+        ]);
+
+        const sqlEntries = (await db
+          .select(catalogEntryColumns)
+          .from(catalog)
+          .orderBy(asc(catalog.id))) as CatalogEntry[];
+        const baseRows = await db.select(catalogBaseColumns).from(catalog).orderBy(asc(catalog.id));
+        const hydratedFull = await hydrateCatalogEntries(db, baseRows, { fullTable: true });
+        const hydratedSubset = await hydrateCatalogEntries(db, baseRows.slice(0, 2));
+
+        expect(hydratedFull).toEqual(sqlEntries);
+        expect(hydratedSubset).toEqual(sqlEntries.slice(0, 2));
+        expect(hydratedFull[0].editions).toEqual([
+          { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', title: 'Theatrical' },
+          {
+            id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+            title: 'Director Cut',
+            runtime: 145,
+            identifiers: ['ean:123']
+          }
+        ]);
+        expect(hydratedFull[1].references).toEqual([]);
+        expect(hydratedFull[1].editions).toEqual([]);
+
+        // 3. Verify bulk persistTmdbEntries updates rows, handles NULLs, bumps revision, adds refs.
+        await persistTmdbEntries(db, [
+          {
+            kind: 'update',
+            entry: {
+              ...sqlEntries[0],
+              title: 'Alpha Reloaded',
+              year: null,
+              poster: null,
+              overview: 'Updated A',
+              metadata: { runtime: 130 }
+            } as CatalogEntry,
+            addedReferences: [{ provider: 'tmdb', mediaType: 'movie', externalId: '201' }]
+          },
+          {
+            kind: 'update',
+            entry: {
+              ...sqlEntries[1],
+              title: 'Beta Reloaded',
+              year: 2025,
+              poster: 'https://image.tmdb.org/t/p/w500/b.jpg',
+              overview: 'Updated B',
+              metadata: { runtime: 95 }
+            } as CatalogEntry
+          }
+        ]);
+        const updatedRows = await db
+          .select({
+            id: catalog.id,
+            title: catalog.title,
+            year: catalog.year,
+            poster: catalog.poster,
+            overview: catalog.overview,
+            metadata: catalog.metadata,
+            revision: catalog.revision
+          })
+          .from(catalog)
+          .orderBy(asc(catalog.id));
+        expect(updatedRows[0]).toEqual({
+          id: entryA,
+          title: 'Alpha Reloaded',
+          year: null,
+          poster: null,
+          overview: 'Updated A',
+          metadata: { runtime: 130 },
+          revision: 2
+        });
+        expect(updatedRows[1]).toEqual({
+          id: entryB,
+          title: 'Beta Reloaded',
+          year: 2025,
+          poster: 'https://image.tmdb.org/t/p/w500/b.jpg',
+          overview: 'Updated B',
+          metadata: { runtime: 95 },
+          revision: 2
+        });
+        const refsAfterPersist = await db
+          .select({ externalId: catalogReferences.externalId })
+          .from(catalogReferences)
+          .where(eq(catalogReferences.catalogId, entryA))
+          .orderBy(asc(catalogReferences.externalId));
+        expect(refsAfterPersist.map((r) => r.externalId)).toEqual(['200', '201', 'tt001', 'tt002']);
+
+        // 4. Verify bulk enqueueFetchJobs handles dedupe, priority GREATEST, nextAttemptAt LEAST, and failed reset.
+        const t1 = new Date('2026-06-01T12:00:00.000Z');
+        const t2 = new Date('2026-06-01T10:00:00.000Z');
+        const jobs = await enqueueFetchJobs(db, [
+          {
+            dedupeKey: 'tmdb:test:1',
+            provider: 'tmdb',
+            endpoint: 'tv-season',
+            kind: 'tmdb.tv_season',
+            subjectId: entryA,
+            payload: { v: 1 },
+            priority: 10,
+            nextAttemptAt: t1
+          },
+          {
+            dedupeKey: 'tmdb:test:1',
+            provider: 'tmdb',
+            endpoint: 'tv-season',
+            kind: 'tmdb.tv_season',
+            subjectId: entryA,
+            payload: { v: 2 },
+            priority: 50,
+            nextAttemptAt: t2
+          },
+          {
+            dedupeKey: 'tmdb:test:2',
+            provider: 'tmdb',
+            endpoint: 'tv-season',
+            kind: 'tmdb.tv_season',
+            subjectId: entryB,
+            payload: { v: 3 },
+            priority: 20,
+            nextAttemptAt: t1
+          }
+        ]);
+        expect(jobs).toHaveLength(3);
+        expect(jobs[0].id).toBe(jobs[1].id);
+        const storedJobs = await db.select().from(fetchJobs).orderBy(asc(fetchJobs.dedupeKey));
+        expect(storedJobs).toHaveLength(2);
+        expect(storedJobs[0]).toMatchObject({
+          dedupeKey: 'tmdb:test:1',
+          payload: { v: 2 },
+          priority: 50,
+          nextAttemptAt: t2,
+          status: 'queued',
+          generation: 1
+        });
+        await db
+          .update(fetchJobs)
+          .set({ status: 'failed', attempts: 3, lastError: 'boom' })
+          .where(eq(fetchJobs.dedupeKey, 'tmdb:test:2'));
+        await enqueueFetchJobs(db, [
+          {
+            dedupeKey: 'tmdb:test:1',
+            provider: 'tmdb',
+            endpoint: 'tv-season',
+            kind: 'tmdb.tv_season',
+            subjectId: entryA,
+            payload: { v: 4 },
+            priority: 10,
+            nextAttemptAt: t1
+          },
+          {
+            dedupeKey: 'tmdb:test:2',
+            provider: 'tmdb',
+            endpoint: 'tv-season',
+            kind: 'tmdb.tv_season',
+            subjectId: entryB,
+            payload: { v: 5 },
+            priority: 30,
+            nextAttemptAt: t1
+          }
+        ]);
+        const updatedJobs = await db.select().from(fetchJobs).orderBy(asc(fetchJobs.dedupeKey));
+        expect(updatedJobs[0]).toMatchObject({
+          priority: 50,
+          nextAttemptAt: t2,
+          payload: { v: 4 },
+          generation: 1
+        });
+        expect(updatedJobs[1]).toMatchObject({
+          status: 'queued',
+          attempts: 0,
+          lastError: null,
+          generation: 2,
+          priority: 30,
+          payload: { v: 5 }
+        });
+
+        // 5. Verify bulk removeChoiceValues writes SQL NULL (not JSONB 'null') and preserves JSONB arrays.
+        const userId = 'user-custom-bulk';
+        const singleFieldId = '44444444-4444-4444-8444-444444444444';
+        const multiFieldId = '55555555-5555-4555-8555-555555555555';
+        const optKeep = '66666666-6666-4666-8666-666666666666';
+        const optDrop = '77777777-7777-4777-8777-777777777777';
+        await sql`
+          INSERT INTO "user" ("id", "name", "email", "email_verified", "admin")
+          VALUES (${userId}, 'Bulk', 'bulk@example.test', true, false)
+        `;
+        await db.insert(customFieldsSchema.customFieldDefinitions).values([
+          {
+            userId,
+            id: singleFieldId,
+            label: 'Single',
+            type: 'single-choice',
+            mediaTypes: null,
+            currency: null,
+            position: 0,
+            version: 0
+          },
+          {
+            userId,
+            id: multiFieldId,
+            label: 'Multi',
+            type: 'multiple-choice',
+            mediaTypes: null,
+            currency: null,
+            position: 1,
+            version: 0
+          }
+        ]);
+        await db.insert(customFieldsSchema.customFieldValues).values([
+          { userId, entryId: entryA, fieldId: singleFieldId, value: optDrop, version: 1 },
+          { userId, entryId: entryB, fieldId: singleFieldId, value: optKeep, version: 2 },
+          {
+            userId,
+            entryId: entryA,
+            fieldId: multiFieldId,
+            value: [optKeep, optDrop],
+            version: 1
+          },
+          { userId, entryId: entryB, fieldId: multiFieldId, value: [optDrop], version: 3 }
+        ]);
+        await db.transaction(async (tx) => {
+          await removeChoiceValues(
+            tx,
+            userId,
+            {
+              id: singleFieldId,
+              label: 'Single',
+              type: 'single-choice',
+              mediaTypes: null,
+              version: 0,
+              options: [
+                { id: optKeep, label: 'Keep' },
+                { id: optDrop, label: 'Drop' }
+              ]
+            },
+            {
+              id: singleFieldId,
+              label: 'Single',
+              type: 'single-choice',
+              mediaTypes: null,
+              version: 1,
+              options: [{ id: optKeep, label: 'Keep' }]
+            }
+          );
+          await removeChoiceValues(
+            tx,
+            userId,
+            {
+              id: multiFieldId,
+              label: 'Multi',
+              type: 'multiple-choice',
+              mediaTypes: null,
+              version: 0,
+              options: [
+                { id: optKeep, label: 'Keep' },
+                { id: optDrop, label: 'Drop' }
+              ]
+            },
+            {
+              id: multiFieldId,
+              label: 'Multi',
+              type: 'multiple-choice',
+              mediaTypes: null,
+              version: 1,
+              options: [{ id: optKeep, label: 'Keep' }]
+            }
+          );
+          const counts = await countAffectedEntries(tx, userId);
+          expect(counts.get(singleFieldId)).toBe(1);
+          expect(counts.get(multiFieldId)).toBe(1);
+        });
+        const finalValues = await db
+          .select()
+          .from(customFieldsSchema.customFieldValues)
+          .orderBy(
+            asc(customFieldsSchema.customFieldValues.fieldId),
+            asc(customFieldsSchema.customFieldValues.entryId)
+          );
+        expect(finalValues).toEqual([
+          { userId, entryId: entryA, fieldId: singleFieldId, value: null, version: 2 },
+          { userId, entryId: entryB, fieldId: singleFieldId, value: optKeep, version: 2 },
+          { userId, entryId: entryA, fieldId: multiFieldId, value: [optKeep], version: 2 },
+          { userId, entryId: entryB, fieldId: multiFieldId, value: null, version: 4 }
+        ]);
       } finally {
         await sql.end();
       }

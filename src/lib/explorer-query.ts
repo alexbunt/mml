@@ -9,6 +9,7 @@ import {
   type ExplorerFieldContext,
   type ExplorerFieldValue,
   type ExplorerFilterNode,
+  type ExplorerSortRule,
   type Scalar
 } from './explorer-fields';
 import { parseQuickFilter } from './explorer-quick-filter';
@@ -27,7 +28,7 @@ import {
   type Tracking,
   type TrackingStatus
 } from './tracking';
-import { buildCatalogIndex, seriesRollup } from './tv';
+import { buildCatalogIndex, seriesRollup, type CatalogIndex, type SeriesRollup } from './tv';
 
 export function resolveExplorerSelection(
   ids: readonly string[],
@@ -50,59 +51,114 @@ export function resolveExplorerSelection(
   return { ids: resolved, unavailableCount: unavailable.size };
 }
 
-export type ExplorerContext = ReturnType<typeof prepareExplorer>;
-
-export function prepareExplorer({
-  catalog,
-  items,
-  records,
-  aliases,
-  ownedEditionIds,
-  customDefinitions,
-  customValues
-}: {
+type ExplorerMediaOptions = {
   catalog: readonly CatalogEntry[];
   items: readonly LibraryEntry[];
   records?: readonly LibraryEntry[];
   aliases?: ReadonlyMap<string, string>;
+  catalogIndex?: CatalogIndex;
+};
+
+type ExplorerFieldOptions = {
   ownedEditionIds?: ReadonlySet<string>;
   customDefinitions?: readonly CustomFieldDefinition[];
   customValues?: ReadonlyMap<string, ReadonlyMap<string, ExplorerFieldValue>>;
-}) {
-  const normalizedOwnedEditionIds: ReadonlySet<string> = ownedEditionIds?.size
-    ? new Set(Array.from(ownedEditionIds, (id) => id.toLowerCase()))
-    : new Set<string>();
-  const index = buildCatalogIndex(catalog);
+};
+
+type ExplorerMedia = {
+  catalog: readonly CatalogEntry[];
+  catalogIndex: CatalogIndex;
+  active: readonly LibraryEntry[];
+  activeById: ReadonlyMap<string, LibraryEntry>;
+  aliases?: ReadonlyMap<string, string>;
+  consumption: ReadonlyMap<string, Tracking>;
+  currentDay: string;
+  groups: { root: CatalogEntry; items: LibraryEntry[] }[];
+  rollups: ReadonlyMap<string, SeriesRollup>;
+  nonTvSeries: Set<string>;
+  childRollupStatus: ReadonlyMap<string, TrackingStatus | 'caught-up'>;
+  trackedRootIds: ReadonlySet<string>;
+};
+
+export type ExplorerContext = ExplorerMedia & {
+  ownedEditionIds: ReadonlySet<string>;
+  fields: readonly ExplorerField[];
+  fieldMap: ReadonlyMap<string, ExplorerField>;
+};
+
+export function prepareExplorerMedia({
+  catalog,
+  items,
+  records = items,
+  aliases,
+  catalogIndex = buildCatalogIndex(catalog)
+}: ExplorerMediaOptions): ExplorerMedia {
+  const consumption = new Map<string, Tracking>();
+  for (const { entry, tracking } of records) consumption.set(entry.id, tracking);
+  return buildExplorerMedia(catalog, catalogIndex, items, consumption, aliases);
+}
+
+function buildExplorerMedia(
+  catalog: readonly CatalogEntry[],
+  index: CatalogIndex,
+  items: readonly LibraryEntry[],
+  consumption: ReadonlyMap<string, Tracking>,
+  aliases?: ReadonlyMap<string, string>,
+  shared?: ExplorerMedia
+): ExplorerMedia {
   const active = items.filter((item) => !item.tracking.deleted && index.byId.has(item.entry.id));
-  const consumptionItems = (records ?? items).filter((item) => index.byId.has(item.entry.id));
-  const consumptionMap = new Map(consumptionItems.map((item) => [item.entry.id, item.tracking]));
-  const allGroups = groupLibrary(active, catalog, aliases);
+  const activeById = new Map<string, LibraryEntry>();
+  for (const item of active) activeById.set(item.entry.id, item);
+  const groups = groupLibrary(active, index.byId, aliases);
   const currentDay = today();
   const rollupIndexes = {
     seasonsBySeries: index.seasonsBySeries,
     episodesBySeason: index.episodesBySeason,
-    consumption: consumptionMap
+    consumption
   };
-  const rollups = new Map(
-    catalog.flatMap((entry) =>
-      entry.format === 'series' && !index.seriesWithNonTvParts.has(entry.id)
-        ? [
-            [
-              entry.id,
-              seriesRollup(entry, catalog, consumptionItems, currentDay, rollupIndexes)
-            ] as const
-          ]
-        : []
+  const rollups = new Map<string, SeriesRollup>();
+  function addRollup(entry: CatalogEntry) {
+    if (
+      entry.format !== 'series' ||
+      index.seriesWithNonTvParts.has(entry.id) ||
+      rollups.has(entry.id)
     )
-  );
+      return;
+    if (shared?.currentDay === currentDay) {
+      const previous = shared.rollups.get(entry.id);
+      const seasons = index.seasonsBySeries.get(entry.id);
+      if (
+        previous &&
+        shared.catalogIndex.seasonsBySeries.get(entry.id) === seasons &&
+        !seasons?.some(
+          ({ id }) =>
+            shared.catalogIndex.episodesBySeason.get(id) !== index.episodesBySeason.get(id)
+        )
+      ) {
+        rollups.set(entry.id, previous);
+        return;
+      }
+    }
+    rollups.set(entry.id, seriesRollup(entry, catalog, active, currentDay, rollupIndexes));
+  }
 
-  const trackedIds = new Set(active.map((item) => item.entry.id));
-  const trackedRootIds = new Set(trackedIds);
+  // Untracked series only display progress if they have retained episode consumption.
+  for (const [id, tracking] of consumption) {
+    if (tracking.status !== 'completed') continue;
+    const episode = index.byId.get(id);
+    if (episode?.format !== 'episode') continue;
+    const season = index.byId.get(episode.metadata.parentId);
+    if (season?.format !== 'season' || season.metadata.number === 0) continue;
+    const parent = index.byId.get(season.metadata.parentId);
+    if (parent) addRollup(parent);
+  }
+  const trackedRootIds = new Set(activeById.keys());
   const childRollupStatus = new Map<string, TrackingStatus | 'caught-up'>();
-  for (const { root, items: children } of allGroups) {
+  for (const item of active) addRollup(item.entry);
+  for (const { root, items: children } of groups) {
     trackedRootIds.add(root.id);
-    const derived =
-      root.format === 'series' && !trackedIds.has(root.id) ? rollups.get(root.id)?.status : null;
+    addRollup(root);
+    const derived = !activeById.has(root.id) && rollups.get(root.id)?.status;
     if (derived) {
       for (const item of children) childRollupStatus.set(item.entry.id, derived);
     }
@@ -111,44 +167,182 @@ export function prepareExplorer({
     catalog,
     catalogIndex: index,
     active,
+    activeById,
     aliases,
-    ownedEditionIds: normalizedOwnedEditionIds,
-    groups: allGroups,
+    consumption,
+    currentDay,
+    groups,
     rollups,
     nonTvSeries: index.seriesWithNonTvParts,
     childRollupStatus,
-    trackedRootIds,
-    fields: discoverExplorerFields(
-      catalog,
-      active,
-      normalizedOwnedEditionIds,
-      customDefinitions,
-      customValues
-    )
+    trackedRootIds
   };
 }
 
-function compare(actual: Scalar, operator: string, value: Scalar): boolean {
-  switch (operator) {
-    case 'eq':
-      return actual === value;
-    case 'neq':
-      return actual !== value;
-    case 'contains':
-      return String(actual).toLowerCase().includes(String(value).toLowerCase());
-    case 'not_contains':
-      return !String(actual).toLowerCase().includes(String(value).toLowerCase());
-    case 'gt':
-      return actual > value;
-    case 'gte':
-      return actual >= value;
-    case 'lt':
-      return actual < value;
-    case 'lte':
-      return actual <= value;
-    default:
-      return false;
+export function scopeExplorerMedia(
+  media: ExplorerMedia,
+  hiddenIds: readonly string[],
+  aliases: ReadonlyMap<string, string>
+): ExplorerMedia {
+  const index = media.catalogIndex;
+  const hidden = new Set(hiddenIds);
+  const removed = new Set<CatalogEntry>();
+  for (const id of hidden) {
+    const entry = index.byId.get(id);
+    if (entry) removed.add(entry);
   }
+  let aliasedTracking = false;
+  for (const [id, target] of aliases) {
+    if (media.activeById.has(id)) aliasedTracking = true;
+    if (hidden.has(target)) {
+      const entry = index.byId.get(id);
+      if (entry) removed.add(entry);
+    }
+  }
+  if (!removed.size && !aliasedTracking) return aliases.size ? { ...media, aliases } : media;
+
+  let catalog = media.catalog;
+  let scopedIndex = index;
+  if (removed.size) {
+    const byId = new Map(index.byId);
+    const seasonParents = new Set<string>();
+    const episodeParents = new Set<string>();
+    let nonTvPartsRemoved = false;
+    for (const entry of removed) {
+      byId.delete(entry.id);
+      if (entry.format === 'season') seasonParents.add(entry.metadata.parentId);
+      else if (entry.format === 'episode') episodeParents.add(entry.metadata.parentId);
+      else if (isPart(entry)) nonTvPartsRemoved = true;
+    }
+    function withoutHidden<T extends CatalogEntry>(
+      buckets: Map<string, T[]>,
+      parents: Set<string>
+    ) {
+      if (!parents.size) return buckets;
+      const scoped = new Map(buckets);
+      for (const parent of parents) {
+        const visible = buckets.get(parent)!.filter((entry) => byId.has(entry.id));
+        if (visible.length) scoped.set(parent, visible);
+        else scoped.delete(parent);
+      }
+      return scoped;
+    }
+    catalog = media.catalog.filter((entry) => byId.has(entry.id));
+    let seriesWithNonTvParts = index.seriesWithNonTvParts;
+    if (nonTvPartsRemoved) {
+      seriesWithNonTvParts = new Set();
+      for (const entry of catalog) {
+        if (isPart(entry) && entry.format !== 'season' && entry.format !== 'episode')
+          seriesWithNonTvParts.add(entry.metadata.parentId);
+      }
+    }
+    scopedIndex = {
+      byId,
+      seasonsBySeries: withoutHidden(index.seasonsBySeries, seasonParents),
+      episodesBySeason: withoutHidden(index.episodesBySeason, episodeParents),
+      seriesWithNonTvParts
+    };
+  }
+  return buildExplorerMedia(catalog, scopedIndex, media.active, media.consumption, aliases, media);
+}
+
+export function prepareExplorer(
+  options: ExplorerFieldOptions & ({ media: ExplorerMedia } | ExplorerMediaOptions)
+): ExplorerContext {
+  const { ownedEditionIds, customDefinitions, customValues } = options;
+  const media = 'media' in options ? options.media : prepareExplorerMedia(options);
+  const owned = new Set<string>();
+  for (const id of ownedEditionIds ?? []) owned.add(id.toLowerCase());
+  const fields = discoverExplorerFields(
+    media.catalog,
+    media.active,
+    owned,
+    customDefinitions,
+    customValues
+  );
+  return {
+    ...media,
+    ownedEditionIds: owned,
+    fields,
+    fieldMap: new Map(fields.map((field) => [field.id, field]))
+  };
+}
+
+type Match = (ctx: ExplorerFieldContext) => boolean;
+
+function compileFilter(
+  node: ExplorerFilterNode,
+  fieldMap: ReadonlyMap<string, ExplorerField>,
+  moveLeadingThe: boolean
+): Match | null {
+  if (node.kind === 'group') {
+    const children: Match[] = [];
+    for (const child of node.children) {
+      const match = compileFilter(child, fieldMap, moveLeadingThe);
+      if (!match) return null;
+      children.push(match);
+    }
+    if (node.op === 'all') {
+      return (ctx) => {
+        for (const match of children) if (!match(ctx)) return false;
+        return true;
+      };
+    }
+    const any = node.op === 'any';
+    return (ctx) => {
+      for (const match of children) if (match(ctx)) return any;
+      return !any;
+    };
+  }
+  const field = fieldMap.get(node.fieldId);
+  const operator = field?.operators.find(({ id }) => id === node.operator);
+  if (!field || !operator || !validPredicate(node, field)) return null;
+  const { id, matches } = operator;
+  const { value } = node;
+  const plain = value as Scalar;
+  const needle = id === 'contains' || id === 'not_contains' ? String(value).toLowerCase() : '';
+  let scalarMatch: ((actual: Scalar) => boolean) | undefined;
+  switch (id) {
+    case 'eq':
+      scalarMatch = (actual) => actual === plain;
+      break;
+    case 'neq':
+      scalarMatch = (actual) => actual !== plain;
+      break;
+    case 'contains':
+      scalarMatch = (actual) => String(actual).toLowerCase().includes(needle);
+      break;
+    case 'not_contains':
+      scalarMatch = (actual) => !String(actual).toLowerCase().includes(needle);
+      break;
+    case 'gt':
+      scalarMatch = (actual) => actual > plain;
+      break;
+    case 'gte':
+      scalarMatch = (actual) => actual >= plain;
+      break;
+    case 'lt':
+      scalarMatch = (actual) => actual < plain;
+      break;
+    case 'lte':
+      scalarMatch = (actual) => actual <= plain;
+      break;
+  }
+  if (!matches && !scalarMatch) return null;
+  const read = titleAware(field.getValue, moveLeadingThe && field.id === 'title');
+  const applicable = field.isApplicable;
+  return (ctx) => {
+    if (applicable && !applicable(ctx)) return false;
+    const actual = read(ctx);
+    if (matches) return matches(actual, value);
+    if (actual === null) return false;
+    if (Array.isArray(actual)) {
+      if (id === 'neq' || id === 'not_contains') return !actual.includes(plain);
+      if (id === 'eq' || id === 'contains') return actual.includes(plain);
+      return actual.some(scalarMatch!);
+    }
+    return scalarMatch!(actual);
+  };
 }
 
 export function formatLeadingThe(title: string): string {
@@ -157,6 +351,111 @@ export function formatLeadingThe(title: string): string {
 }
 
 export type ExplorerCandidate = { entry: CatalogEntry; tracking: Tracking | null };
+
+function titleAware(
+  read: ExplorerField['getValue'],
+  moveLeadingThe: boolean
+): ExplorerField['getValue'] {
+  if (!moveLeadingThe) return read;
+  return (ctx) => {
+    const value = read(ctx);
+    return typeof value === 'string' ? formatLeadingThe(value) : value;
+  };
+}
+
+function makeFieldContext(context: ExplorerContext, library: boolean): ExplorerFieldContext {
+  const { rollups, childRollupStatus, ownedEditionIds } = context;
+  return {
+    entry: undefined!,
+    tracking: null,
+    rollups,
+    childRollupStatus,
+    library,
+    ownedEditionIds
+  };
+}
+
+type CompiledSort = ExplorerSortRule & {
+  read: ExplorerField['getValue'];
+  isApplicable: ExplorerField['isApplicable'];
+  compare: typeof compareValues;
+};
+
+function compileSorts(
+  sorts: readonly ExplorerSortRule[],
+  fields: ReadonlyMap<string, ExplorerField>,
+  moveLeadingThe: boolean
+): CompiledSort[] | null {
+  if (sorts.length > 20) return null;
+  const rules: CompiledSort[] = [];
+  for (const sort of sorts) {
+    const field = fields.get(sort.fieldId);
+    if (!field?.sortable || !sortRuleSchema.safeParse(sort).success) return null;
+    rules.push({
+      ...sort,
+      read: titleAware(
+        field.getSortValue ?? field.getValue,
+        moveLeadingThe && field.id === 'title'
+      ),
+      isApplicable: field.isApplicable,
+      compare: field.compareSortValues ?? compareValues
+    });
+  }
+  return rules;
+}
+
+function sortCandidates<T>(
+  rows: T[],
+  rules: readonly CompiledSort[],
+  ctx: ExplorerFieldContext,
+  candidateOf: (row: T) => ExplorerCandidate
+): void {
+  if (rows.length < 2 || !rules.length) return;
+  // Compute sort keys once per row, keeping inapplicable fields distinct from missing values.
+  const decorated = rows.map((row) => {
+    const { entry, tracking } = candidateOf(row);
+    ctx.entry = entry;
+    ctx.tracking = tracking;
+    const keys = rules.map((sort) => {
+      if (sort.isApplicable && !sort.isApplicable(ctx)) return { rank: 2, value: null };
+      const value = sort.read(ctx);
+      return { rank: value === null || (Array.isArray(value) && !value.length) ? 1 : 0, value };
+    });
+    return { row, id: entry.id, keys };
+  });
+  decorated.sort((a, b) => {
+    for (let i = 0; i < rules.length; i++) {
+      const sort = rules[i];
+      const left = a.keys[i];
+      const right = b.keys[i];
+      if (left.rank || right.rank) {
+        if (!left.rank || !right.rank)
+          return (left.rank ? 1 : -1) * (sort.missing === 'last' ? 1 : -1);
+        if (left.rank !== right.rank) return left.rank - right.rank;
+        continue;
+      }
+      const result = sort.compare(left.value!, right.value!);
+      if (result) return sort.direction === 'asc' ? result : -result;
+    }
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+  for (let i = 0; i < decorated.length; i++) rows[i] = decorated[i].row;
+}
+
+export function sortExplorerRows<T>(
+  context: ExplorerContext,
+  rows: T[],
+  sorts: readonly ExplorerSortRule[],
+  entryOf: (row: T) => CatalogEntry,
+  moveLeadingThe: boolean
+): void {
+  const rules = compileSorts(sorts, context.fieldMap, moveLeadingThe);
+  if (!rules?.length) return;
+  sortCandidates(rows, rules, makeFieldContext(context, true), (row) => {
+    const entry = entryOf(row);
+    return context.activeById.get(entry.id) ?? { entry, tracking: null };
+  });
+}
 export type ExplorerResultGroup = {
   key: string;
   label: string;
@@ -172,32 +471,16 @@ export function queryExplorer(
     library?: boolean;
     fields?: readonly ExplorerField[];
     moveLeadingThe?: boolean;
-  } & (
-    | { context: ExplorerContext }
-    | {
-        catalog: readonly CatalogEntry[];
-        items: readonly LibraryEntry[];
-        records?: readonly LibraryEntry[];
-        aliases?: ReadonlyMap<string, string>;
-        ownedEditionIds?: ReadonlySet<string>;
-        customDefinitions?: readonly CustomFieldDefinition[];
-        customValues?: ReadonlyMap<string, ReadonlyMap<string, ExplorerFieldValue>>;
-      }
-  )
+  } & ({ context: ExplorerContext } | (ExplorerMediaOptions & ExplorerFieldOptions))
 ) {
   const { filters = {}, scopeIds, library = true, moveLeadingThe = true } = options;
   const context = 'context' in options ? options.context : prepareExplorer(options);
-  const {
-    catalog,
-    active,
-    aliases,
-    ownedEditionIds,
-    groups,
-    rollups,
-    childRollupStatus,
-    trackedRootIds
-  } = context;
+  const { catalog, catalogIndex, active, activeById, aliases, groups, rollups, trackedRootIds } =
+    context;
   const fields = options.fields ?? context.fields;
+  const fieldMap = options.fields
+    ? new Map(fields.map((field) => [field.id, field]))
+    : context.fieldMap;
   const parsedTerm = parseQuickFilter(filters.term ?? '', fields);
   const term = parsedTerm.textTerm.toLowerCase();
   const quickPredicates = parsedTerm.predicates;
@@ -206,68 +489,23 @@ export function queryExplorer(
       ? null
       : resolveExplorerSelection(filters.selectedIds, catalog, aliases).ids;
   const explicitEntries = selection !== null || scopeIds !== undefined;
-  const tracked = new Map(active.map((item) => [item.entry.id, item]));
   type Candidate = ExplorerCandidate;
-  const fieldMap = new Map(fields.map((field) => [field.id, field]));
-  const validNode = (node: ExplorerFilterNode): boolean => {
-    if (node.kind === 'group') return node.children.every(validNode);
-    const field = fieldMap.get(node.fieldId);
-    return (
-      !!field &&
-      validPredicate(node, field) &&
-      (['eq', 'neq', 'contains', 'not_contains', 'gt', 'gte', 'lt', 'lte'].includes(
-        node.operator
-      ) ||
-        !!field.operators.find((operator) => operator.id === node.operator)?.matches)
-    );
-  };
   const filter = filters.filter ?? legacyFilter(filters);
   const sorts = filters.sorts ?? (filters.sort ? [legacySort(filters.sort)] : []);
+  const testFilter = boundedFilterSchema.safeParse(filter).success
+    ? compileFilter(filter, fieldMap, moveLeadingThe)
+    : null;
+  const quickTests = quickPredicates.map((predicate) =>
+    compileFilter(predicate, fieldMap, moveLeadingThe)
+  );
+  const sortRules = compileSorts(sorts, fieldMap, moveLeadingThe);
   const valid =
     parsedTerm.errors.length === 0 &&
-    boundedFilterSchema.safeParse(filter).success &&
-    validNode(filter) &&
-    quickPredicates.every(validNode) &&
-    (filters.limit == null || (Number.isSafeInteger(filters.limit) && filters.limit > 0)) &&
-    sorts.length <= 20 &&
-    sorts.every(
-      (sort) => sortRuleSchema.safeParse(sort).success && fieldMap.get(sort.fieldId)?.sortable
-    );
-  const fieldContext = ({ entry, tracking }: Candidate): ExplorerFieldContext => ({
-    entry,
-    tracking,
-    rollups,
-    childRollupStatus,
-    library,
-    ownedEditionIds
-  });
-  const matchesNode = (node: ExplorerFilterNode, candidate: Candidate): boolean => {
-    if (node.kind === 'group') {
-      if (node.op === 'all') return node.children.every((child) => matchesNode(child, candidate));
-      if (node.op === 'any') return node.children.some((child) => matchesNode(child, candidate));
-      return !node.children.some((child) => matchesNode(child, candidate));
-    }
-    const value = node.value;
-    const field = fieldMap.get(node.fieldId)!;
-    const ctx = fieldContext(candidate);
-    if (field.isApplicable && !field.isApplicable(ctx)) return false;
-    const raw = field.getValue(ctx);
-    const actual =
-      moveLeadingThe && field.id === 'title' && typeof raw === 'string'
-        ? formatLeadingThe(raw)
-        : raw;
-    const operator = field.operators.find((item) => item.id === node.operator)!;
-    if (operator.matches) return operator.matches(actual, value);
-    if (actual === null) return false;
-    if (Array.isArray(actual)) {
-      if (node.operator === 'neq' || node.operator === 'not_contains')
-        return !actual.includes(value as Scalar);
-      if (node.operator === 'contains' || node.operator === 'eq')
-        return actual.includes(value as Scalar);
-      return actual.some((item) => compare(item, node.operator, value as Scalar));
-    }
-    return compare(actual, node.operator, value as Scalar);
-  };
+    testFilter !== null &&
+    quickTests.every((test) => test !== null) &&
+    sortRules !== null &&
+    (filters.limit == null || (Number.isSafeInteger(filters.limit) && filters.limit > 0));
+  const ctx = makeFieldContext(context, library);
   const matches: Candidate[] = [];
   const matchesTerm = (title: string) => {
     if (!term) return true;
@@ -281,72 +519,25 @@ export function queryExplorer(
       !matchesTerm(entry.title)
     )
       return;
-    const candidate = item ?? { entry, tracking: null };
-    if (
-      matchesNode(filter, candidate) &&
-      quickPredicates.every((predicate) => matchesNode(predicate, candidate))
-    ) {
-      matches.push(candidate);
-    }
+    ctx.entry = entry;
+    ctx.tracking = item?.tracking ?? null;
+    if (!testFilter!(ctx)) return;
+    for (const test of quickTests) if (!test!(ctx)) return;
+    matches.push(item ?? { entry, tracking: null });
   }
   if (valid) {
     for (const item of active) consider(item.entry, item);
     for (const entry of catalog) {
       if (
-        explicitEntries ? !tracked.has(entry.id) : !isPart(entry) && !trackedRootIds.has(entry.id)
+        explicitEntries
+          ? !activeById.has(entry.id)
+          : !isPart(entry) && !trackedRootIds.has(entry.id)
       )
         consider(entry);
     }
+    sortCandidates(matches, sortRules, ctx, (candidate) => candidate);
+    if (filters.limit != null) matches.splice(filters.limit);
   }
-  if (valid && sorts.length) {
-    const rules = sorts.map((sort) => {
-      const field = fieldMap.get(sort.fieldId)!;
-      const baseRead = field.getSortValue ?? field.getValue;
-      const read =
-        moveLeadingThe && field.id === 'title'
-          ? (ctx: ExplorerFieldContext) => {
-              const raw = baseRead(ctx);
-              return typeof raw === 'string' ? formatLeadingThe(raw) : raw;
-            }
-          : baseRead;
-      return { ...sort, read, isApplicable: field.isApplicable, compare: field.compareSortValues };
-    });
-    // Schwartzian transform: compute sort keys once per candidate instead of O(N log N).
-    const decorated = matches.map((candidate) => {
-      const ctx = fieldContext(candidate);
-      const keys = rules.map((sort) => {
-        const applicable = sort.isApplicable?.(ctx) ?? true;
-        const value = applicable ? sort.read(ctx) : null;
-        const missing = value === null || (Array.isArray(value) && !value.length);
-        return { applicable, value, missing };
-      });
-      return { candidate, keys };
-    });
-    decorated.sort((a, b) => {
-      for (let i = 0; i < rules.length; i++) {
-        const sort = rules[i]!;
-        const left = a.keys[i]!;
-        const right = b.keys[i]!;
-        if (left.missing || right.missing) {
-          if (left.missing !== right.missing)
-            return (left.missing ? 1 : -1) * (sort.missing === 'last' ? 1 : -1);
-          if (left.applicable !== right.applicable) return left.applicable ? -1 : 1;
-          continue;
-        }
-        const result = sort.compare
-          ? sort.compare(left.value!, right.value!)
-          : compareValues(left.value!, right.value!);
-        if (result) return sort.direction === 'asc' ? result : -result;
-      }
-      return a.candidate.entry.id < b.candidate.entry.id
-        ? -1
-        : a.candidate.entry.id > b.candidate.entry.id
-          ? 1
-          : 0;
-    });
-    for (let i = 0; i < decorated.length; i++) matches[i] = decorated[i]!.candidate;
-  }
-  if (valid && filters.limit != null) matches.splice(filters.limit);
 
   const groupRules = filters.groups ?? [];
   const seenGroupFields = new Set<string>();
@@ -379,6 +570,7 @@ export function queryExplorer(
     if (depth >= groupRules.length) return [];
     const rule = groupRules[depth]!;
     const field = fieldMap.get(rule.fieldId)!;
+    const read = titleAware(field.getValue, moveLeadingThe && field.id === 'title');
     const optionIndex = field.options
       ? new Map(field.options.map((option, index) => [option.value, index]))
       : null;
@@ -394,13 +586,10 @@ export function queryExplorer(
       { rank: 0 | 1 | 2; label: string; order: Scalar; matches: Candidate[]; ids: Set<string> }
     >();
     for (const candidate of candidates) {
-      const ctx = fieldContext(candidate);
+      ctx.entry = candidate.entry;
+      ctx.tracking = candidate.tracking;
       const applicable = field.isApplicable?.(ctx) ?? true;
-      const raw = applicable ? field.getValue(ctx) : null;
-      const value =
-        moveLeadingThe && field.id === 'title' && typeof raw === 'string'
-          ? formatLeadingThe(raw)
-          : raw;
+      const value = applicable ? read(ctx) : null;
       const values = Array.isArray(value) ? value : value === null ? [] : [value];
       const members = values.length ? values : [null];
       for (const member of members) {
@@ -494,10 +683,10 @@ export function queryExplorer(
     filters.limit == null;
   const rows = unchanged
     ? active
-    : matches.flatMap(({ entry, tracking }) => (tracking ? [tracked.get(entry.id)!] : []));
+    : matches.flatMap(({ entry, tracking }) => (tracking ? [activeById.get(entry.id)!] : []));
   return {
     items: rows,
-    groups: unchanged ? groups : groupLibrary(rows, catalog, aliases),
+    groups: unchanged ? groups : groupLibrary(rows, catalogIndex.byId, aliases),
     rollups,
     matches,
     resultGroups,

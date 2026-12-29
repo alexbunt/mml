@@ -34,6 +34,25 @@ function ancestorFilter(ids: readonly string[]) {
   )`;
 }
 
+export async function readCatalogAncestors(
+  tx: DbExecutor,
+  ids: readonly string[]
+): Promise<Map<string, CatalogAncestorRow>> {
+  const uniqueIds = [...new Set(ids.map((id) => id.toLowerCase()))];
+  if (!uniqueIds.length) return new Map();
+
+  const rows = await tx
+    .select({
+      id: catalog.id,
+      parentId: catalog.parentId,
+      format: catalog.format,
+      blocked: catalog.blocked
+    })
+    .from(catalog)
+    .where(ancestorFilter(uniqueIds));
+  return new Map(rows.map((row) => [row.id, row]));
+}
+
 export async function lockCatalogAncestors(
   tx: DbExecutor,
   ids: readonly string[],

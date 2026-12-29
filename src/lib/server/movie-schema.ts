@@ -52,6 +52,9 @@ export const catalog = pgTable(
     index('catalog_volume_id_idx')
       .on(table.volumeId)
       .where(sql`${table.volumeId} is not null`),
+    index('catalog_blocked_idx')
+      .on(table.id)
+      .where(sql`${table.blocked}`),
     check(
       'catalog_part_address_check',
       sql`case
@@ -71,10 +74,14 @@ export const catalog = pgTable(
   ]
 );
 
-export const catalogMergeAliases = pgTable('catalog_merge_aliases', {
-  aliasId: uuid('alias_id').primaryKey(),
-  entryId: uuid('entry_id').notNull()
-});
+export const catalogMergeAliases = pgTable(
+  'catalog_merge_aliases',
+  {
+    aliasId: uuid('alias_id').primaryKey(),
+    entryId: uuid('entry_id').notNull()
+  },
+  (table) => [index('catalog_merge_aliases_entry_id_idx').on(table.entryId)]
+);
 
 export const hiddenCatalogEntries = pgTable(
   'hidden_catalog_entries',
@@ -378,10 +385,16 @@ export const fetchJobs = pgTable(
     index('fetch_jobs_claim_idx').on(
       table.provider,
       table.status,
-      table.priority,
+      table.priority.desc().nullsFirst(),
       table.nextAttemptAt,
       table.createdAt
     ),
+    index('fetch_jobs_running_lease_idx')
+      .on(table.provider, table.leasedUntil)
+      .where(sql`${table.status} = 'running'`),
+    index('fetch_jobs_subject_id_idx')
+      .on(table.subjectId)
+      .where(sql`${table.subjectId} is not null`),
     index('fetch_jobs_parent_idx').on(table.parentId)
   ]
 );

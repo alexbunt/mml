@@ -4,7 +4,11 @@ import { z } from 'zod';
 import { explorerPresetKinds, explorerPresetMutationSchema } from '#lib/explorer.ts';
 import { jsonError, parseIdempotentBody } from '#lib/server/api.ts';
 import { db } from '#lib/server/db.ts';
-import { ensureExplorerPresets, readExplorerPresetState } from '#lib/server/explorer-presets.ts';
+import {
+  ensureExplorerPresets,
+  readExistingExplorerPresetState,
+  readExplorerPresetState
+} from '#lib/server/explorer-presets.ts';
 import { lockExplorersOwner } from '#lib/server/explorers.ts';
 import {
   explorerPresetMutations,
@@ -19,9 +23,13 @@ export const GET: RequestHandler = async ({ url, locals }) => {
   const kind = presetKindSchema.safeParse(rawKind);
   if (!kind.success) return jsonError('Invalid preset kind.', 400);
   const userId = locals.user!.id;
+  const existing = await db.transaction(
+    (tx) => readExistingExplorerPresetState(tx, userId, kind.data),
+    { isolationLevel: 'repeatable read', accessMode: 'read only' }
+  );
+  if (existing) return Response.json(existing);
   return db.transaction(async (tx) => {
     await lockExplorersOwner(tx, userId);
-    await ensureExplorerPresets(tx, userId, kind.data);
     return Response.json(await readExplorerPresetState(tx, userId, kind.data));
   });
 };
