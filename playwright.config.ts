@@ -29,7 +29,7 @@ export default defineConfig({
   testDir: './e2e',
   testMatch: '**/*.e2e.ts',
   fullyParallel: true,
-  workers: process.env.CI ? 4 : undefined,
+  workers: Number(process.env.PLAYWRIGHT_WORKERS) || (process.env.CI ? 4 : undefined),
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
   reporter: process.env.CI ? [['list'], ['blob']] : [['list'], ['html', { open: 'never' }]],
