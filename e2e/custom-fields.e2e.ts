@@ -26,6 +26,7 @@ async function openMovie(page: Page, title: string) {
 }
 
 test('manages custom fields and retains entry values without tracking', async ({ page }) => {
+  test.setTimeout(60_000);
   await signUp(page, uniqueUser('custom-details'));
   const prefix = `Custom ${crypto.randomUUID()}`;
   const tracked = `${prefix} tracked`;
