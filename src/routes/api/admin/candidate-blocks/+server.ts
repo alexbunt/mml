@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { catalogTitle, catalogYear, providerReferenceSchema } from '#lib/catalog.ts';
 import { withAdministrator } from '#lib/server/admin.ts';
 import { jsonError } from '#lib/server/api.ts';
-import { candidateBlocks } from '#lib/server/candidate-blocks-schema.ts';
+import { candidateBlocks, catalogBlockEvents } from '#lib/server/candidate-blocks-schema.ts';
 import { normalizeCandidateTitle } from '#lib/server/candidate-blocks.ts';
 import { lockCatalogRemoval } from '#lib/server/db.ts';
 import { catalogReferences } from '#lib/server/movie-schema.ts';
@@ -59,10 +59,17 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         'This result is already in the Catalog. Block it in Catalog management.',
         409
       );
-    await tx
+    const inserted = await tx
       .insert(candidateBlocks)
       .values({ ...parsed.data, normalizedTitle: normalizeCandidateTitle(parsed.data.title) })
-      .onConflictDoNothing();
+      .onConflictDoNothing()
+      .returning({ provider: candidateBlocks.provider });
+    if (inserted.length)
+      await tx.insert(catalogBlockEvents).values({
+        provider: parsed.data.provider,
+        mediaType: parsed.data.mediaType,
+        externalId: parsed.data.externalId
+      });
     const [block] = await tx.select(columns).from(candidateBlocks).where(identity(parsed.data));
     return Response.json(block);
   });

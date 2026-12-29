@@ -24,4 +24,5 @@ blob-report/
 # Coverage & CI reports
 coverage/
 bundle-stats.json
+playwright-results.json
 vitest-results.json

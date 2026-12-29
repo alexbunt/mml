@@ -204,6 +204,20 @@
       "when": 1798574529083,
       "tag": "0028_large_lightspeed",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1798581260063,
+      "tag": "0029_outstanding_sumo",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1798581492856,
+      "tag": "0030_shocking_magma",
+      "breakpoints": true
     }
   ]
 }

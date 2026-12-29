@@ -1,6 +1,6 @@
 import { and, eq, or, sql } from 'drizzle-orm';
 import type { CatalogCandidate, ProviderReference } from '../catalog';
-import { candidateBlocks } from './candidate-blocks-schema';
+import { candidateBlocks, catalogBlockEvents } from './candidate-blocks-schema';
 import type { DbExecutor } from './db';
 import { catalog, catalogReferences } from './movie-schema';
 import { unblockedCatalogCondition } from './catalog-visibility';
@@ -19,6 +19,40 @@ export function referenceCondition(references: readonly ProviderReference[]) {
       )
     )
   );
+}
+
+export async function blockedSince(
+  tx: DbExecutor,
+  since: string,
+  snapshot: string,
+  ids: readonly string[],
+  references: readonly ProviderReference[]
+) {
+  const conditions = [
+    ...ids.map((id) => eq(catalogBlockEvents.catalogId, id)),
+    ...references.map((ref) =>
+      and(
+        eq(catalogBlockEvents.provider, ref.provider),
+        eq(catalogBlockEvents.mediaType, ref.mediaType),
+        eq(catalogBlockEvents.externalId, ref.externalId)
+      )
+    )
+  ];
+  if (!conditions.length) return false;
+  const [event] = await tx
+    .select({ id: catalogBlockEvents.id })
+    .from(catalogBlockEvents)
+    .where(
+      and(
+        or(
+          sql`${catalogBlockEvents.blockedAt} >= ${since}::timestamptz`,
+          sql`not pg_visible_in_snapshot(${catalogBlockEvents.transactionId}::xid8, ${snapshot}::pg_snapshot)`
+        ),
+        or(...conditions)
+      )
+    )
+    .limit(1);
+  return Boolean(event);
 }
 
 export async function isCandidateBlocked(
@@ -44,25 +78,41 @@ export async function isCandidateBlocked(
   return Boolean(blocked);
 }
 
-export async function isReferenceBlocked(tx: DbExecutor, reference: ProviderReference) {
-  const condition = and(
-    eq(catalogReferences.provider, reference.provider),
-    eq(catalogReferences.mediaType, reference.mediaType),
-    eq(catalogReferences.externalId, reference.externalId)
-  );
+export async function hasBlockedReferences(
+  tx: DbExecutor,
+  references: readonly ProviderReference[]
+) {
+  if (!references.length) return false;
   const [candidate] = await tx
     .select({ provider: candidateBlocks.provider })
     .from(candidateBlocks)
-    .where(referenceCondition([reference]))
+    .where(referenceCondition(references))
     .limit(1);
   if (candidate) return true;
   const [hidden] = await tx
     .select({ id: catalog.id })
     .from(catalogReferences)
     .innerJoin(catalog, eq(catalog.id, catalogReferences.catalogId))
-    .where(and(condition, sql`not (${unblockedCatalogCondition})`))
+    .where(
+      and(
+        sql`not (${unblockedCatalogCondition})`,
+        or(
+          ...references.map((ref) =>
+            and(
+              eq(catalogReferences.provider, ref.provider),
+              eq(catalogReferences.mediaType, ref.mediaType),
+              eq(catalogReferences.externalId, ref.externalId)
+            )
+          )
+        )
+      )
+    )
     .limit(1);
   return Boolean(hidden);
+}
+
+export async function isReferenceBlocked(tx: DbExecutor, reference: ProviderReference) {
+  return hasBlockedReferences(tx, [reference]);
 }
 
 export async function filterBlockedCandidates(tx: DbExecutor, candidates: CatalogCandidate[]) {

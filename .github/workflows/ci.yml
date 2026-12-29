@@ -25,6 +25,9 @@ jobs:
     name: Lint, format, typecheck & unit tests
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -53,6 +56,12 @@ jobs:
 
       - name: Write unit coverage summary
         if: ${{ !cancelled() && hashFiles('coverage/lcov.info') != '' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_CAN_PUBLISH: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_ARTIFACT_NAME: Unit Test Coverage
         run: bun scripts/ci-summary.ts lcov coverage/lcov.info "Unit Test Coverage"
 
       - name: Upload unit coverage report
@@ -67,6 +76,9 @@ jobs:
     name: Build production bundle
     if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -85,6 +97,12 @@ jobs:
         run: bun run build
 
       - name: Analyze SPA bundle size
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_CAN_PUBLISH: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_ARTIFACT_NAME: SPA Bundle Size
         run: bun scripts/ci-summary.ts bundle build/client bundle-stats.json
 
       - name: Upload bundle stats
@@ -266,6 +284,9 @@ jobs:
       - e2e-webkit
     if: ${{ !cancelled() && (needs.e2e.result == 'success' || needs.e2e.result == 'failure' || needs.e2e-webkit.result == 'success' || needs.e2e-webkit.result == 'failure') }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -291,6 +312,19 @@ jobs:
         if: ${{ hashFiles('all-blob-reports/*.zip') != '' }}
         run: bunx playwright merge-reports --reporter=html ./all-blob-reports
 
+      - name: Write Playwright summary
+        if: ${{ hashFiles('all-blob-reports/*.zip') != '' }}
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: playwright-results.json
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_CAN_PUBLISH: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_ARTIFACT_NAME: Playwright E2E
+        run: |
+          bunx playwright merge-reports --reporter=json ./all-blob-reports
+          bun scripts/ci-summary.ts playwright playwright-results.json
+
       - name: Upload Playwright report
         if: ${{ hashFiles('all-blob-reports/*.zip') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -304,6 +338,9 @@ jobs:
     needs: build
     if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     services:
       postgres:
         image: postgres:19-alpine
@@ -370,6 +407,12 @@ jobs:
 
       - name: Write integration coverage summary
         if: ${{ !cancelled() && hashFiles('coverage/lcov.info') != '' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_CAN_PUBLISH: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_ARTIFACT_NAME: Integration Test Coverage
         run: bun scripts/ci-summary.ts lcov coverage/lcov.info "Integration & Unit Test Coverage"
 
       - name: Upload integration coverage report
@@ -421,6 +464,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      pull-requests: write
       security-events: write
     steps:
       - name: Checkout repository
@@ -476,6 +520,11 @@ jobs:
 
       - name: Write Trivy vulnerability summary
         if: ${{ !cancelled() && hashFiles('trivy-report.json') != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_CAN_PUBLISH: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           {
             echo "## Docker Image Vulnerabilities (Trivy)"
@@ -489,7 +538,18 @@ jobs:
               ($g | map(select((.FixedVersion // "") != "")) | length) as $fix |
               "| \($s) | \($g | length) | \($fix) | \(($g | length) - $fix) |"
             ' trivy-report.json
-          } >> "$GITHUB_STEP_SUMMARY"
+          } > trivy-summary.md
+          cat trivy-summary.md >> "$GITHUB_STEP_SUMMARY"
+          if [ "$PR_CAN_PUBLISH" = "true" ]; then
+            jq -n \
+              --rawfile body trivy-summary.md \
+              --arg commit "$PR_HEAD_SHA" \
+              '{type: "generic", body: $body, commit_oid: $commit}' |
+              gh api -X PUT \
+                "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/artifacts/Docker%20Vulnerabilities" \
+                --input - >/dev/null ||
+              echo "::warning::Failed to publish Docker Vulnerabilities PR artifact"
+          fi
 
       - name: Generate Trivy SARIF report
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0

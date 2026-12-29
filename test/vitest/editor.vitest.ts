@@ -1973,7 +1973,8 @@ describe('Editor.svelte', () => {
     // Non-admins do not see admin actions but still see Refresh and Untrack.
     cleanup();
     render(Editor, { library, initial: movie, administrator: false, close: vi.fn() });
-    expect(screen.queryByRole('button', { name: 'Permanently remove' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Remove$/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Block$/ })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Correct shared details' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Refresh from TMDB' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Remove movie' })).toBeTruthy();

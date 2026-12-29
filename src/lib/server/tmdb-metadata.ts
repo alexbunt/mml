@@ -1,14 +1,17 @@
+import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   enqueueFetchJob,
   kickFetchQueue,
   lockJobLease,
   registerFetchHandler,
-  renewJobLease
+  renewJobLease,
+  type FetchHandler,
+  type FetchHandlerResult
 } from './fetch-queue';
 import { importMetadata } from './metadata';
-import { accessibleEntry } from './catalog-visibility';
-import { isReferenceBlocked } from './candidate-blocks';
+import { isAccessibleInAncestors, lockCatalogAncestors } from './catalog-visibility';
+import { blockedSince, isReferenceBlocked } from './candidate-blocks';
 import { tmdbSafe } from './tmdb';
 import { upstreamFailureToHandlerResult } from './upstream-fetch';
 
@@ -153,44 +156,62 @@ export async function enqueueTmdbMetadata(
   kickFetchQueue('tmdb');
 }
 
+export async function refreshTmdbMetadata(
+  { entryId, format, tmdbId }: Payload,
+  { database, job }: Parameters<FetchHandler<Payload>['run']>[1],
+  fetcher: typeof tmdbSafe = tmdbSafe
+): Promise<FetchHandlerResult> {
+  const renew = renewJobLease({ database, job });
+  try {
+    const [start] = await database.execute<{ startedAt: string; snapshot: string }>(
+      sql`select clock_timestamp()::text as "startedAt", pg_current_snapshot()::text as snapshot`
+    );
+    const result = await fetcher(
+      `${format}/${tmdbId}?append_to_response=credits`,
+      detailSchema.refine((detail) => detail.id === tmdbId),
+      {
+        lane: 'background',
+        endpoint: `${format}-detail`
+      }
+    );
+    if (!result.ok) return upstreamFailureToHandlerResult(result);
+    const scopes = ['person', 'company', `${format}-genre`, 'collection'].map((scope) => ({
+      provider: 'tmdb',
+      scope
+    }));
+    let cancelled = false;
+    const reference = { provider: 'tmdb', mediaType: format, externalId: String(tmdbId) };
+    const imported = await importMetadata(
+      entryId,
+      parseTmdbMetadata(result.data, format),
+      scopes,
+      async (tx) => {
+        if (!(await lockJobLease(tx, job))) return false;
+        const ancestors = await lockCatalogAncestors(tx, [entryId]);
+        cancelled =
+          !isAccessibleInAncestors(entryId, ancestors) ||
+          (await blockedSince(
+            tx,
+            start.startedAt,
+            start.snapshot,
+            [entryId, ...ancestors.keys()],
+            [reference]
+          )) ||
+          (await isReferenceBlocked(tx, reference));
+        return !cancelled;
+      }
+    );
+    return imported || cancelled
+      ? { kind: 'ok' }
+      : { kind: 'retryable', message: 'Metadata lease expired.' };
+  } finally {
+    clearInterval(renew);
+  }
+}
+
 registerFetchHandler(TMDB_METADATA_KIND, {
   provider: 'tmdb',
   endpoint: 'metadata',
   payloadSchema,
-  async run({ entryId, format, tmdbId }, { database, job }) {
-    const renew = renewJobLease({ database, job });
-    try {
-      const result = await tmdbSafe(
-        `${format}/${tmdbId}?append_to_response=credits`,
-        detailSchema.refine((detail) => detail.id === tmdbId),
-        {
-          lane: 'background',
-          endpoint: `${format}-detail`
-        }
-      );
-      if (!result.ok) return upstreamFailureToHandlerResult(result);
-      const scopes = ['person', 'company', `${format}-genre`, 'collection'].map((scope) => ({
-        provider: 'tmdb',
-        scope
-      }));
-      const imported = await importMetadata(
-        entryId,
-        parseTmdbMetadata(result.data, format),
-        scopes,
-        async (tx) =>
-          Boolean(
-            (await lockJobLease(tx, job)) &&
-            (await accessibleEntry(tx, entryId)) &&
-            !(await isReferenceBlocked(tx, {
-              provider: 'tmdb',
-              mediaType: format,
-              externalId: String(tmdbId)
-            }))
-          )
-      );
-      return imported ? { kind: 'ok' } : { kind: 'retryable', message: 'Metadata lease expired.' };
-    } finally {
-      clearInterval(renew);
-    }
-  }
+  run: refreshTmdbMetadata
 });

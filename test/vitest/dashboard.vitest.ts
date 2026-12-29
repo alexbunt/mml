@@ -146,6 +146,14 @@ describe('Dashboard.svelte', () => {
     return { ...rendered, userId, session };
   }
 
+  it('hides catalog and candidate administration from ordinary users', async () => {
+    renderDashboard([]);
+    await fireEvent.click(screen.getByRole('button', { name: 'Account menu' }));
+    expect(screen.queryByRole('menuitem', { name: 'Manage Catalog' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Admin panel' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Block$/ })).toBeNull();
+  });
+
   it.each(['populated', 'empty'])('shows loading before a %s library settles', async (result) => {
     const item = makeLibraryEntry({ title: 'Arrival' });
     const items = result === 'populated' ? [item] : [];

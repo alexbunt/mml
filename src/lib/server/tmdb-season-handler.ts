@@ -1,13 +1,20 @@
-import { and, eq } from 'drizzle-orm';
-import { unblockedCatalogCondition } from './catalog-visibility';
+import { and, eq, sql } from 'drizzle-orm';
+import {
+  isAccessibleInAncestors,
+  lockCatalogAncestors,
+  readCatalogAncestors,
+  unblockedCatalogCondition
+} from './catalog-visibility';
+import { blockedSince, hasBlockedReferences } from './candidate-blocks';
 import { z } from 'zod';
-import type { CatalogEntry } from '../catalog';
+import { partId, type CatalogEntry } from '../catalog';
 import { seasonEpisodesLoaded, sortParts, type EpisodeEntry, type SeasonEntry } from '../tv';
 import {
   catalogBaseColumns,
   catalogEntryColumns,
   hydrateCatalogEntries,
-  importTmdbTvSeason
+  importTmdbTvSeason,
+  lockCatalogClaims
 } from './catalog';
 import { db } from './db';
 import { registerFetchHandler, type FetchHandlerResult } from './fetch-queue';
@@ -43,7 +50,8 @@ export type SeasonImportOutcome =
         | 'upstream'
         | 'invalid'
         | 'conflict'
-        | 'stale';
+        | 'stale'
+        | 'blocked';
       retryAfterMs?: number;
       message: string;
     };
@@ -130,9 +138,16 @@ export function loadAndImportTmdbSeason(
   const promote = lane === 'background' ? new AbortController() : undefined;
   const promise = (async (): Promise<SeasonImportOutcome> => {
     try {
+      const [start] = await database.execute<{ startedAt: string; snapshot: string }>(
+        sql`select clock_timestamp()::text as "startedAt", pg_current_snapshot()::text as snapshot`
+      );
       const state = await readSeasonState(normalizedId, database);
-      if (!state)
+      if (!state) {
+        const ancestors = await readCatalogAncestors(database, [normalizedId]);
+        if (ancestors.has(normalizedId) && !isAccessibleInAncestors(normalizedId, ancestors))
+          return { ok: false, status: 409, kind: 'blocked', message: 'Season is blocked.' };
         return { ok: false, status: 404, kind: 'not_found', message: 'Season not found.' };
+      }
       if (seasonEpisodesLoaded(state.season, state.episodes)) {
         return { ok: true, season: state.season, episodes: state.episodes };
       }
@@ -154,9 +169,34 @@ export function loadAndImportTmdbSeason(
         };
       }
 
-      const saved = await database.transaction((tx) =>
-        importTmdbTvSeason(tx, normalizedId, fetched.data.episodes, state.revision)
-      );
+      const saved = await database.transaction(async (tx) => {
+        const ids = [
+          normalizedId,
+          ...(await Promise.all(
+            fetched.data.episodes.map((episode) => partId(normalizedId, 'episode', episode.number))
+          ))
+        ];
+        const references = fetched.data.episodes.flatMap((episode) => episode.references);
+        await lockCatalogClaims(tx, ids, references);
+        const ancestors = await lockCatalogAncestors(tx, ids);
+        if (
+          (await blockedSince(
+            tx,
+            start.startedAt,
+            start.snapshot,
+            [...ids, ...ancestors.keys()],
+            references
+          )) ||
+          [...ancestors.keys()].some((id) => !isAccessibleInAncestors(id, ancestors)) ||
+          (await hasBlockedReferences(tx, references))
+        )
+          return {
+            message: 'Entry was blocked while episodes were loading.',
+            status: 409,
+            kind: 'blocked'
+          } as const;
+        return importTmdbTvSeason(tx, normalizedId, fetched.data.episodes, state.revision);
+      });
       if ('status' in saved) {
         return {
           ok: false,
@@ -179,7 +219,8 @@ export function seasonOutcomeToFetchResult(outcome: SeasonImportOutcome): FetchH
   if (outcome.ok) {
     return { kind: 'ok', detail: `${outcome.episodes.length} episodes` };
   }
-  return upstreamFailureToHandlerResult(outcome);
+  if (outcome.kind === 'blocked') return { kind: 'ok' };
+  return upstreamFailureToHandlerResult({ ...outcome, kind: outcome.kind });
 }
 
 registerFetchHandler(TMDB_TV_SEASON_KIND, {

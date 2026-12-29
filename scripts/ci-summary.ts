@@ -1,13 +1,51 @@
 import { appendFileSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { extname, join, relative } from 'node:path';
 
-function writeSummary(markdown: string) {
+async function publishPrArtifact(markdown: string) {
+  if (process.env.PR_CAN_PUBLISH !== 'true') return;
+  const token = process.env.GITHUB_TOKEN;
+  const repo = process.env.GITHUB_REPOSITORY;
+  const prNumber = process.env.PR_NUMBER;
+  const commitOid = process.env.PR_HEAD_SHA;
+  const name = process.env.PR_ARTIFACT_NAME;
+  if (!token || !repo || !prNumber || !commitOid || !name) return;
+
+  const url = `https://api.github.com/repos/${repo}/pulls/${prNumber}/artifacts/${encodeURIComponent(name)}`;
+  try {
+    const response = await fetch(url, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        type: 'generic',
+        body: markdown.trimEnd(),
+        commit_oid: commitOid
+      })
+    });
+    if (!response.ok) {
+      const detail = (await response.text()).slice(0, 300);
+      console.warn(
+        `::warning::Failed to publish PR artifact "${name}" (${response.status}): ${detail}`
+      );
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(`::warning::Failed to publish PR artifact "${name}": ${message}`);
+  }
+}
+
+async function writeSummary(markdown: string) {
   const target = process.env.GITHUB_STEP_SUMMARY;
   if (target) {
     appendFileSync(target, `${markdown.trimEnd()}\n\n`);
   } else {
     process.stdout.write(`${markdown.trimEnd()}\n`);
   }
+  await publishPrArtifact(markdown);
 }
 
 function formatBytes(bytes: number): string {
@@ -34,7 +72,7 @@ function walkFiles(dir: string, root = dir): string[] {
   return out;
 }
 
-function summarizeBundle(clientDir = 'build/client', jsonOut = 'bundle-stats.json') {
+async function summarizeBundle(clientDir = 'build/client', jsonOut = 'bundle-stats.json') {
   const files = walkFiles(clientDir)
     .map((file) => {
       const data = readFileSync(join(clientDir, file));
@@ -96,7 +134,7 @@ function summarizeBundle(clientDir = 'build/client', jsonOut = 'bundle-stats.jso
     .slice(0, 15)
     .map((f) => `| \`${f.file}\` | ${formatBytes(f.raw)} | ${formatBytes(f.gzip)} |`);
 
-  writeSummary(
+  await writeSummary(
     [
       '## SPA Bundle Size',
       '',
@@ -117,7 +155,7 @@ function summarizeBundle(clientDir = 'build/client', jsonOut = 'bundle-stats.jso
 
 type LcovFile = { file: string; lf: number; lh: number; fnf: number; fnh: number };
 
-function summarizeLcov(lcovPath = 'coverage/lcov.info', title = 'Test Coverage') {
+async function summarizeLcov(lcovPath = 'coverage/lcov.info', title = 'Test Coverage') {
   const records: LcovFile[] = [];
   let current: (LcovFile & { daFound: number; daHit: number; hasLf: boolean }) | null = null;
 
@@ -174,7 +212,7 @@ function summarizeLcov(lcovPath = 'coverage/lcov.info', title = 'Test Coverage')
         `| \`${r.file}\` | ${pct(r.lh, r.lf)} (${r.lh}/${r.lf}) | ${pct(r.fnh, r.fnf)} (${r.fnh}/${r.fnf}) |`
     );
 
-  writeSummary(
+  await writeSummary(
     [
       `## ${title}`,
       '',
@@ -196,9 +234,6 @@ function summarizeLcov(lcovPath = 'coverage/lcov.info', title = 'Test Coverage')
 }
 
 type VitestJson = {
-  numTotalTestSuites: number;
-  numPassedTestSuites: number;
-  numFailedTestSuites: number;
   numTotalTests: number;
   numPassedTests: number;
   numFailedTests: number;
@@ -213,7 +248,7 @@ type VitestJson = {
   }>;
 };
 
-function summarizeVitest(jsonPath = 'vitest-results.json') {
+async function summarizeVitest(jsonPath = 'vitest-results.json') {
   const report = JSON.parse(readFileSync(jsonPath, 'utf8')) as VitestJson;
   const totalFiles = report.testResults.length;
   const passedFiles = report.testResults.filter((r) => r.status === 'passed').length;
@@ -237,21 +272,131 @@ function summarizeVitest(jsonPath = 'vitest-results.json') {
     lines.push('', '### Failed tests', '', ...failed);
   }
 
-  writeSummary(lines.join('\n'));
+  await writeSummary(lines.join('\n'));
+}
+
+type PlaywrightSuite = {
+  title: string;
+  file?: string;
+  suites?: PlaywrightSuite[];
+  specs?: Array<{
+    title: string;
+    file?: string;
+    tests: Array<{
+      projectName: string;
+      status: string;
+      results: Array<{ duration: number }>;
+    }>;
+  }>;
+};
+
+type PlaywrightJson = {
+  suites?: PlaywrightSuite[];
+};
+
+async function summarizePlaywright(jsonPath = 'playwright-results.json') {
+  const report = JSON.parse(readFileSync(jsonPath, 'utf8')) as PlaywrightJson;
+  const byProject = new Map<
+    string,
+    { passed: number; flaky: number; failed: number; skipped: number; durationMs: number }
+  >();
+  const failures: string[] = [];
+
+  function visit(suite: PlaywrightSuite, trail: string[]) {
+    const nextTrail = suite.title && suite.title !== suite.file ? [...trail, suite.title] : trail;
+    for (const spec of suite.specs ?? []) {
+      const label = [...nextTrail, spec.title].join(' › ');
+      const file = spec.file ?? suite.file ?? '';
+      for (const test of spec.tests) {
+        const key = test.projectName || 'default';
+        const stats = byProject.get(key) ?? {
+          passed: 0,
+          flaky: 0,
+          failed: 0,
+          skipped: 0,
+          durationMs: 0
+        };
+        const duration = test.results.reduce((s, r) => s + r.duration, 0);
+        stats.durationMs += duration;
+        if (test.status === 'expected') stats.passed += 1;
+        else if (test.status === 'flaky') stats.flaky += 1;
+        else if (test.status === 'skipped') stats.skipped += 1;
+        else {
+          stats.failed += 1;
+          failures.push(`- \`[${key}]\` \`${file}\` — ${label}`);
+        }
+        byProject.set(key, stats);
+      }
+    }
+    for (const child of suite.suites ?? []) {
+      visit(child, nextTrail);
+    }
+  }
+
+  for (const suite of report.suites ?? []) {
+    visit(suite, []);
+  }
+
+  const projects = [...byProject.entries()].sort(([a], [b]) => a.localeCompare(b));
+  const totals = projects.reduce(
+    (acc, [, s]) => ({
+      passed: acc.passed + s.passed,
+      flaky: acc.flaky + s.flaky,
+      failed: acc.failed + s.failed,
+      skipped: acc.skipped + s.skipped,
+      durationMs: acc.durationMs + s.durationMs
+    }),
+    { passed: 0, flaky: 0, failed: 0, skipped: 0, durationMs: 0 }
+  );
+
+  const fmtDuration = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
+  const rows = projects.map(
+    ([name, s]) =>
+      `| ${name} | ${s.passed} | ${s.flaky} | ${s.failed} | ${s.skipped} | ${fmtDuration(s.durationMs)} |`
+  );
+  rows.push(
+    `| **Total** | **${totals.passed}** | **${totals.flaky}** | **${totals.failed}** | **${totals.skipped}** | **${fmtDuration(totals.durationMs)}** |`
+  );
+
+  const lines = [
+    '## Playwright E2E Summary',
+    '',
+    '| Browser | Passed | Flaky | Failed | Skipped | Test Time |',
+    '| --- | ---: | ---: | ---: | ---: | ---: |',
+    ...rows
+  ];
+
+  const repo = process.env.GITHUB_REPOSITORY;
+  const runId = process.env.GITHUB_RUN_ID;
+  if (repo && runId) {
+    lines.push(
+      '',
+      `Full interactive HTML report and traces: [Actions run ${runId}](https://github.com/${repo}/actions/runs/${runId})`
+    );
+  }
+
+  if (failures.length > 0) {
+    lines.push('', '### Failed tests', '', ...failures);
+  }
+
+  await writeSummary(lines.join('\n'));
 }
 
 const [command, ...args] = process.argv.slice(2);
 switch (command) {
   case 'bundle':
-    summarizeBundle(args[0], args[1]);
+    await summarizeBundle(args[0], args[1]);
     break;
   case 'lcov':
-    summarizeLcov(args[0], args[1]);
+    await summarizeLcov(args[0], args[1]);
     break;
   case 'vitest':
-    summarizeVitest(args[0]);
+    await summarizeVitest(args[0]);
+    break;
+  case 'playwright':
+    await summarizePlaywright(args[0]);
     break;
   default:
-    console.error('Usage: bun scripts/ci-summary.ts <bundle|lcov|vitest> [args...]');
+    console.error('Usage: bun scripts/ci-summary.ts <bundle|lcov|vitest|playwright> [args...]');
     process.exit(1);
 }

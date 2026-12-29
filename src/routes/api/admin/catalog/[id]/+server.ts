@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { withAdministrator } from '#lib/server/admin.ts';
 import { jsonError, parseJsonBody, uuidSchema } from '#lib/server/api.ts';
 import { lockCatalogClaims } from '#lib/server/catalog.ts';
+import { catalogBlockEvents } from '#lib/server/candidate-blocks-schema.ts';
 import { lockCatalogAncestors } from '#lib/server/catalog-visibility.ts';
 import { lockCatalogRemoval } from '#lib/server/db.ts';
 import {
@@ -27,11 +28,13 @@ export const PATCH: RequestHandler = async ({ params, locals, request }) =>
     const ancestors = await lockCatalogAncestors(tx, [id.data], { shareLock: false });
     const entry = ancestors.get(id.data);
     if (!entry) return jsonError('Entry not found.', 404);
-    if (entry.blocked !== body.data.blocked)
+    if (entry.blocked !== body.data.blocked) {
       await tx
         .update(catalog)
         .set({ blocked: body.data.blocked, revision: sql`${catalog.revision} + 1` })
         .where(eq(catalog.id, id.data));
+      if (body.data.blocked) await tx.insert(catalogBlockEvents).values({ catalogId: id.data });
+    }
     return new Response(null, { status: 204 });
   });
 

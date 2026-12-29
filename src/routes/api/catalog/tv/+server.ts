@@ -26,7 +26,11 @@ import {
   lockCatalogAncestors,
   unblockedCatalogCondition
 } from '#lib/server/catalog-visibility.ts';
-import { isCandidateBlocked } from '#lib/server/candidate-blocks.ts';
+import {
+  blockedSince,
+  hasBlockedReferences,
+  isCandidateBlocked
+} from '#lib/server/candidate-blocks.ts';
 import { catalogSeenAt, removedSince } from '#lib/server/catalog-removal.ts';
 import { db, lockAdvisory } from '#lib/server/db.ts';
 import { catalog, catalogMutations, catalogRemovedReferences } from '#lib/server/movie-schema.ts';
@@ -68,8 +72,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
   const parsed = await parseIdempotentBody(request, importSchema);
   if (!parsed.ok) return parsed.response;
   const { key: mutationId, data: inputData, payload } = parsed;
-  const [start] = await db.execute<{ startedAt: string }>(
-    sql`select clock_timestamp()::text as "startedAt"`
+  const [start] = await db.execute<{ startedAt: string; snapshot: string }>(
+    sql`select clock_timestamp()::text as "startedAt", pg_current_snapshot()::text as snapshot`
   );
 
   // Check if this mutation was already acknowledged before hitting TMDB.
@@ -221,13 +225,27 @@ export const POST: RequestHandler = async ({ request, locals }) => {
           );
         }
       }
-      await lockCatalogClaims(tx, ids, [
+      const references = [
         reference,
         ...detail.seasons.flatMap((season) => season.references),
         ...seasonDetails.flatMap((season) =>
           season.episodes.flatMap((episode) => episode.references)
         )
-      ]);
+      ];
+      await lockCatalogClaims(tx, ids, references);
+      const ancestors = await lockCatalogAncestors(tx, ids);
+      if (
+        (await blockedSince(
+          tx,
+          start.startedAt,
+          start.snapshot,
+          [...ids, ...ancestors.keys()],
+          references
+        )) ||
+        [...ancestors.keys()].some((id) => !isAccessibleInAncestors(id, ancestors)) ||
+        (await hasBlockedReferences(tx, references))
+      )
+        throw new ImportConflict('Catalog entry or candidate was blocked while loading.', 409);
       if (await isCandidateBlocked(tx, detail.series))
         throw new ImportConflict('Catalog candidate is blocked.', 409);
       if (await removedSince(tx, [], [reference], catalogSeenAt(request)))

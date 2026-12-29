@@ -1,7 +1,9 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { partId } from '../catalog';
 import { isReleased } from '../tv';
+import { blockedSince, hasBlockedReferences } from './candidate-blocks';
+import { isAccessibleInAncestors, lockCatalogAncestors } from './catalog-visibility';
 import {
   importTmdbTvSeries,
   lockCatalogClaims,
@@ -44,6 +46,9 @@ export async function refreshTmdbSeries(
 ): Promise<FetchHandlerResult> {
   const renew = renewJobLease({ database, job });
   try {
+    const [start] = await database.execute<{ startedAt: string; snapshot: string }>(
+      sql`select clock_timestamp()::text as "startedAt", pg_current_snapshot()::text as snapshot`
+    );
     const [snapshot] = await database
       .select({ revision: catalog.revision })
       .from(catalog)
@@ -85,72 +90,89 @@ export async function refreshTmdbSeries(
         seasons.push(result.data);
       }
     }
-    const result = await database.transaction(async (tx): Promise<FetchHandlerResult> => {
-      if (!(await lockJobLease(tx, job)))
-        return { kind: 'retryable', message: 'Refresh lease expired.' };
-      const ids = [seriesId];
-      const seasonIds: string[] = [];
-      for (const season of seasons) {
-        const seasonId = await partId(seriesId, 'season', season.seasonNumber);
-        seasonIds.push(seasonId);
-        ids.push(seasonId);
-        ids.push(
-          ...(await Promise.all(
-            season.episodes.map((episode) => partId(seasonId, 'episode', episode.number))
-          ))
-        );
-      }
-      await lockCatalogClaims(tx, ids, [
-        ...detail.data.series.references,
-        ...detail.data.seasons.flatMap((season) => season.references),
-        ...seasons.flatMap((season) => season.episodes.flatMap((episode) => episode.references))
-      ]);
-      const [current] = await tx
-        .select({ revision: catalog.revision })
-        .from(catalog)
-        .where(eq(catalog.id, seriesId));
-      if (!current || current.revision !== snapshot.revision)
-        return { kind: 'retryable', message: 'Series changed while loading.' };
-      if (seasonIds.length) {
-        const currentSeasons = await tx
-          .select({ id: catalog.id, revision: catalog.revision })
-          .from(catalog)
-          .where(inArray(catalog.id, seasonIds));
-        const revisions = new Map(seasonSnapshots.map((season) => [season.id, season.revision]));
-        const currentRevisions = new Map(
-          currentSeasons.map((season) => [season.id, season.revision])
-        );
-        if (seasonIds.some((id) => revisions.get(id) !== currentRevisions.get(id)))
-          return { kind: 'retryable', message: 'Season changed while loading.' };
-      }
-      const series = await importTmdbTvSeries(
-        tx,
-        detail.data,
-        incomplete ? undefined : new Date().toISOString(),
-        false
-      );
-      if ('status' in series || series.entry.id !== seriesId)
-        throw new PermanentRefreshError('TMDB series identity conflict.');
-      for (const season of seasons) {
-        const savedSeason = series.seasons.find(
-          (entry) => entry.metadata.number === season.seasonNumber
-        );
-        if (!savedSeason) continue;
-        const saved = await persistTmdbTvSeason(tx, savedSeason.id, season.episodes);
-        if ('status' in saved) throw new PermanentRefreshError(saved.message);
-        if (shortSeasons.has(season.seasonNumber)) {
-          const nextMetadata = { ...saved.season.metadata };
-          delete nextMetadata.loadedEpisodeNumbers;
-          await tx
-            .update(catalog)
-            .set({ metadata: nextMetadata })
-            .where(eq(catalog.id, savedSeason.id));
+    const result = await database.transaction(
+      async (tx): Promise<FetchHandlerResult | { kind: 'cancelled' }> => {
+        if (!(await lockJobLease(tx, job)))
+          return { kind: 'retryable', message: 'Refresh lease expired.' };
+        const ids = [seriesId];
+        const seasonIds: string[] = [];
+        for (const season of seasons) {
+          const seasonId = await partId(seriesId, 'season', season.seasonNumber);
+          seasonIds.push(seasonId);
+          ids.push(seasonId);
+          ids.push(
+            ...(await Promise.all(
+              season.episodes.map((episode) => partId(seasonId, 'episode', episode.number))
+            ))
+          );
         }
+        const references = [
+          ...detail.data.series.references,
+          ...detail.data.seasons.flatMap((season) => season.references),
+          ...seasons.flatMap((season) => season.episodes.flatMap((episode) => episode.references))
+        ];
+        await lockCatalogClaims(tx, ids, references);
+        const ancestors = await lockCatalogAncestors(tx, ids);
+        if (
+          (await blockedSince(
+            tx,
+            start.startedAt,
+            start.snapshot,
+            [...ids, ...ancestors.keys()],
+            references
+          )) ||
+          [...ancestors.keys()].some((id) => !isAccessibleInAncestors(id, ancestors)) ||
+          (await hasBlockedReferences(tx, references))
+        )
+          return { kind: 'cancelled' };
+        const [current] = await tx
+          .select({ revision: catalog.revision })
+          .from(catalog)
+          .where(eq(catalog.id, seriesId));
+        if (!current || current.revision !== snapshot.revision)
+          return { kind: 'retryable', message: 'Series changed while loading.' };
+        if (seasonIds.length) {
+          const currentSeasons = await tx
+            .select({ id: catalog.id, revision: catalog.revision })
+            .from(catalog)
+            .where(inArray(catalog.id, seasonIds));
+          const revisions = new Map(seasonSnapshots.map((season) => [season.id, season.revision]));
+          const currentRevisions = new Map(
+            currentSeasons.map((season) => [season.id, season.revision])
+          );
+          if (seasonIds.some((id) => revisions.get(id) !== currentRevisions.get(id)))
+            return { kind: 'retryable', message: 'Season changed while loading.' };
+        }
+        const series = await importTmdbTvSeries(
+          tx,
+          detail.data,
+          incomplete ? undefined : new Date().toISOString(),
+          false
+        );
+        if ('status' in series || series.entry.id !== seriesId)
+          throw new PermanentRefreshError('TMDB series identity conflict.');
+        for (const season of seasons) {
+          const savedSeason = series.seasons.find(
+            (entry) => entry.metadata.number === season.seasonNumber
+          );
+          if (!savedSeason) continue;
+          const saved = await persistTmdbTvSeason(tx, savedSeason.id, season.episodes);
+          if ('status' in saved) throw new PermanentRefreshError(saved.message);
+          if (shortSeasons.has(season.seasonNumber)) {
+            const nextMetadata = { ...saved.season.metadata };
+            delete nextMetadata.loadedEpisodeNumbers;
+            await tx
+              .update(catalog)
+              .set({ metadata: nextMetadata })
+              .where(eq(catalog.id, savedSeason.id));
+          }
+        }
+        return incomplete
+          ? { kind: 'retryable', message: 'TMDB season inventory is incomplete.' }
+          : { kind: 'ok' };
       }
-      return incomplete
-        ? { kind: 'retryable', message: 'TMDB season inventory is incomplete.' }
-        : { kind: 'ok' };
-    });
+    );
+    if (result.kind === 'cancelled') return { kind: 'ok' };
     if (result.kind === 'ok') {
       try {
         await enqueueTmdbMetadata(database, {
@@ -187,18 +209,44 @@ export async function refreshTmdbMovie(
 ): Promise<FetchHandlerResult> {
   const renew = renewJobLease({ database, job });
   try {
+    const [start] = await database.execute<{ startedAt: string; snapshot: string }>(
+      sql`select clock_timestamp()::text as "startedAt", pg_current_snapshot()::text as snapshot`
+    );
     const detail = await fetcher(`movie/${tmdbMovieId}`, tmdbMovieSchemaFor(tmdbMovieId), {
       lane: 'background',
       endpoint: 'movie-detail'
     });
     if (!detail.ok) return upstreamFailureToHandlerResult(detail);
-    const result = await database.transaction(async (tx): Promise<FetchHandlerResult> => {
-      if (!(await lockJobLease(tx, job)))
-        return { kind: 'retryable', message: 'Refresh lease expired.' };
-      const saved = await refreshTmdbMovieInDb(tx, movieId, detail.data, new Date().toISOString());
-      if ('status' in saved) throw new PermanentRefreshError('TMDB movie identity conflict.');
-      return { kind: 'ok' };
-    });
+    const result = await database.transaction(
+      async (tx): Promise<FetchHandlerResult | { kind: 'cancelled' }> => {
+        if (!(await lockJobLease(tx, job)))
+          return { kind: 'retryable', message: 'Refresh lease expired.' };
+        const references = detail.data.references;
+        await lockCatalogClaims(tx, [movieId], references);
+        const ancestors = await lockCatalogAncestors(tx, [movieId]);
+        if (
+          (await blockedSince(
+            tx,
+            start.startedAt,
+            start.snapshot,
+            [movieId, ...ancestors.keys()],
+            references
+          )) ||
+          !isAccessibleInAncestors(movieId, ancestors) ||
+          (await hasBlockedReferences(tx, references))
+        )
+          return { kind: 'cancelled' };
+        const saved = await refreshTmdbMovieInDb(
+          tx,
+          movieId,
+          detail.data,
+          new Date().toISOString()
+        );
+        if ('status' in saved) throw new PermanentRefreshError('TMDB movie identity conflict.');
+        return { kind: 'ok' };
+      }
+    );
+    if (result.kind === 'cancelled') return { kind: 'ok' };
     if (result.kind === 'ok') {
       try {
         await enqueueTmdbMetadata(database, {
