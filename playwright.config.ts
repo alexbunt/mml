@@ -3,6 +3,7 @@ import { defineConfig, devices } from '@playwright/test';
 const port = Number(process.env.PLAYWRIGHT_PORT || 4173);
 const baseURL = process.env.PLAYWRIGHT_BASE_URL || `http://127.0.0.1:${port}`;
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+const allBrowsers = Boolean(process.env.CI || process.env.PLAYWRIGHT_ALL_BROWSERS);
 const tmdbControlPort = Number(process.env.PLAYWRIGHT_TMDB_CONTROL_PORT || port + 1000);
 
 const serverEnv: Record<string, string> = {
@@ -28,12 +29,14 @@ export default defineConfig({
   testDir: './e2e',
   testMatch: '**/*.e2e.ts',
   fullyParallel: true,
+  workers: process.env.CI ? 4 : undefined,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
-  reporter: [['list'], ['html', { open: 'never' }]],
+  reporter: process.env.CI ? [['list'], ['blob']] : [['list'], ['html', { open: 'never' }]],
   use: {
     baseURL,
-    trace: 'on-first-retry'
+    trace: 'on-first-retry',
+    screenshot: 'only-on-failure'
   },
   projects: [
     {
@@ -42,7 +45,19 @@ export default defineConfig({
         ...devices['Desktop Chrome'],
         ...(executablePath ? { launchOptions: { executablePath } } : {})
       }
-    }
+    },
+    ...(allBrowsers
+      ? [
+          {
+            name: 'firefox',
+            use: { ...devices['Desktop Firefox'] }
+          },
+          {
+            name: 'webkit',
+            use: { ...devices['Desktop Safari'] }
+          }
+        ]
+      : [])
   ],
   webServer: {
     command: 'bun run db:migrate && bun --preload ./e2e/tmdb-fixture.ts ./build',

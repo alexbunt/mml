@@ -15,8 +15,8 @@
   <a href="https://github.com/alexbunt/mml/actions/workflows/security.yml">
     <img src="https://github.com/alexbunt/mml/actions/workflows/security.yml/badge.svg" alt="Security" />
   </a>
-  <a href="https://github.com/alexbunt/mml/actions/workflows/playwright.yml">
-    <img src="https://github.com/alexbunt/mml/actions/workflows/playwright.yml/badge.svg" alt="Playwright E2E" />
+  <a href="https://github.com/alexbunt/mml/actions/workflows/codeql.yml">
+    <img src="https://github.com/alexbunt/mml/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" />
   </a>
   <a href="https://github.com/alexbunt/mml/actions/workflows/vitest.yml">
     <img src="https://github.com/alexbunt/mml/actions/workflows/vitest.yml/badge.svg" alt="Vitest" />
@@ -111,9 +111,11 @@ Requires [Nix](https://nixos.org/) and [devenv](https://devenv.sh/):
 devenv up
 ```
 
-`devenv up` starts a local PostgreSQL 17 instance over Unix socket, generates a persistent `BETTER_AUTH_SECRET` in `$DEVENV_STATE/auth-secret`, applies Drizzle migrations, and launches Vite at **http://localhost:5173**.
+`devenv up` starts a local PostgreSQL 19 instance over Unix socket, generates a persistent `BETTER_AUTH_SECRET` in `$DEVENV_STATE/auth-secret`, applies Drizzle migrations, and launches Vite at **http://localhost:5173**. Existing PostgreSQL 17 data requires a PostgreSQL major-version upgrade or dump and restore before use with PostgreSQL 19.
 
-To run the full check and live integration test suite against a disposable PostgreSQL cluster:
+The development shell's Bun version is pinned by `devenv.lock`; CI uses the `packageManager` version in `package.json`. Check both when updating either pin; they may differ between updates.
+
+To run formatting, lint, type checking, Vitest, and Bun tests against a disposable PostgreSQL cluster and an isolated application port:
 
 ```bash
 devenv test
