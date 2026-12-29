@@ -92,6 +92,27 @@ test('keeps strict, format-specific movie metadata and existing validation const
   expect(() => fromMovieEntry({ ...legacy, runtime: -1 })).toThrow();
 });
 
+test('keeps provider references distinct when a delimiter moves between components', () => {
+  const reference = { provider: 'a:b', mediaType: 'c', externalId: 'd:e' };
+  const distinct = [
+    { provider: 'a', mediaType: 'b:c', externalId: 'd:e' },
+    { provider: 'a:b', mediaType: 'c:d', externalId: 'e' }
+  ];
+  const claimed = { ...film(), references: [reference] };
+  expect(
+    catalogEntrySchema.safeParse({ ...claimed, references: [reference, ...distinct] }).success
+  ).toBe(true);
+  for (const other of distinct) {
+    expect(reconcileCatalogIdentity({ references: [other] }, [claimed], (entry) => entry)).toEqual({
+      kind: 'new'
+    });
+  }
+});
+
+test('keeps existing deterministic part IDs stable', async () => {
+  expect(await partId(legacy.id, 'season', 0)).toBe('6fda25a5-9275-8c9a-85a1-dc789e37c5a5');
+});
+
 test('reuses a full provider reference but distinguishes providers and media types', () => {
   const entry = film();
   const tv = { id: newId, format: 'tv', metadata: { episodes: 6 }, references: [tmdbTv] };

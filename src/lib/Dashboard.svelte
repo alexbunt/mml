@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import {
     LibraryBig,
     ListOrdered,
@@ -27,10 +27,7 @@
     type SeriesEntry
   } from './tv';
   import { Library } from './library.svelte';
-  import AccountDialog from './AccountDialog.svelte';
-  import AdminPanel from './AdminPanel.svelte';
-  import Editor from './Editor.svelte';
-  import CustomFieldSettings from './CustomFieldSettings.svelte';
+  import DashboardList from './DashboardList.svelte';
   import MediaExplorer from './MediaExplorer.svelte';
   import MediaPoster from './MediaPoster.svelte';
   import ExplorerPresets, { type PresetDialogMode } from './ExplorerPresets.svelte';
@@ -54,6 +51,7 @@
   import { Button } from './components/ui/button/index.js';
   import * as Card from './components/ui/card/index.js';
   import * as DropdownMenu from './components/ui/dropdown-menu/index.js';
+  import * as Dialog from './components/ui/dialog/index.js';
   import { Input } from './components/ui/input/index.js';
   import { Label } from './components/ui/label/index.js';
 
@@ -73,6 +71,7 @@
     { format: 'movie' | 'series' | 'season' | 'episode' }
   > | null>(null);
   let accountOpen = $state(false);
+  let editorTrigger: HTMLElement | null = null;
   let customSettingsOpen = $state(false);
   let userMenuOpen = $state(false);
   let explorerMenu = $state.raw<{ id: string; trigger: HTMLElement }>();
@@ -266,11 +265,13 @@
     );
   }
   function openSeriesGroup(root: SeriesEntry) {
+    editorTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const tracked = library.itemFor(root.id);
     editingUntracked = tracked ? null : root;
     editing = tracked ?? null;
   }
   function openEditor(target: LibraryEntry | null) {
+    editorTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (target && !library.itemFor(target.entry.id)) {
       if (target.entry.format === 'series') {
         openSeriesGroup(target.entry);
@@ -300,6 +301,11 @@
   function closeEditor() {
     editing = undefined;
     editingUntracked = null;
+    const trigger = editorTrigger;
+    editorTrigger = null;
+    void tick().then(() => {
+      if (trigger?.isConnected) trigger.focus();
+    });
   }
 
   async function act(action: Promise<unknown>) {
@@ -465,7 +471,15 @@
     {/if}
   </div>
   {#if tab === 'Admin' && user.admin === true}
-    <AdminPanel {library} onRevoked={() => (tab = 'Library')} />
+    {#await import('./AdminPanel.svelte')}
+      <p role="status">Loading admin panel…</p>
+    {:then { default: AdminPanel }}
+      <AdminPanel {library} onRevoked={() => (tab = 'Library')} />
+    {:catch}
+      <p role="alert">
+        Could not load admin panel. <Button onclick={() => location.reload()}>Reload page</Button>
+      </p>
+    {/await}
   {:else if library.loading}
     <p class="line text-muted-foreground" role="status">
       <LoaderCircle class="motion-safe:animate-spin" size={18} />Loading library…
@@ -473,23 +487,36 @@
   {:else if library.stale && !library.items.length && !library.catalog.length}
     <p>Could not load library. Retry when the instance is available.</p>
   {:else if tab === 'History'}
-    {#each views as view (view.key)}
-      {#if isEditableEntry(view.item.entry)}
-        <button
-          type="button"
-          class="row transition-colors hover:bg-secondary/60"
-          onclick={() => openEditor(view.item)}
-        >
-          {@render historyLabel(view)}
-        </button>
-      {:else}
-        <div class="row">{@render historyLabel(view)}</div>
-      {/if}
-    {:else}<p>Start watching a movie to record your first viewing.</p>{/each}
+    {#if views.length}
+      <DashboardList
+        items={views}
+        getKey={(view) => view.key}
+        isFocusable={(view) => isEditableEntry(view.item.entry)}
+        label="History"
+      >
+        {#snippet children(view)}
+          {#if isEditableEntry(view.item.entry)}
+            <button
+              type="button"
+              class="row transition-colors hover:bg-secondary/60"
+              onclick={() => openEditor(view.item)}
+            >
+              {@render historyLabel(view)}
+            </button>
+          {:else}
+            <div class="row">{@render historyLabel(view)}</div>
+          {/if}
+        {/snippet}
+      </DashboardList>
+    {:else}<p>Start watching a movie to record your first viewing.</p>{/if}
   {:else if tab === 'Queue'}
-    {#each queue as { item, context }, i (item.entry.id)}
-      {@render queueRow(item, context, i)}
-    {:else}<p>Set a movie’s status to Queued to plan what to watch next.</p>{/each}
+    {#if queue.length}
+      <DashboardList items={queue} getKey={({ item }) => item.entry.id} label="Queue">
+        {#snippet children({ item, context }, i)}
+          {@render queueRow(item, context, i)}
+        {/snippet}
+      </DashboardList>
+    {:else}<p>Set a movie’s status to Queued to plan what to watch next.</p>{/if}
   {:else if tab === 'Library' && !library.items.length}
     <section class="empty">
       <h2>Start your library</h2>
@@ -832,18 +859,69 @@
     }}
   />
 {/if}
-{#if editing !== undefined || editingUntracked !== null}<Editor
-    {library}
-    initial={editing ?? null}
-    untracked={editingUntracked}
-    close={closeEditor}
-    openCustomFields={() => (customSettingsOpen = true)}
-    customFieldsOpen={customSettingsOpen}
-  />{/if}
-{#if customSettingsOpen}
-  <CustomFieldSettings {library} close={() => (customSettingsOpen = false)} />
+{#if editing !== undefined || editingUntracked !== null}
+  {#await import('./Editor.svelte')}
+    <p role="status">Loading editor… <Button onclick={closeEditor}>Cancel</Button></p>
+  {:then { default: Editor }}
+    <Editor
+      {library}
+      initial={editing ?? null}
+      untracked={editingUntracked}
+      close={closeEditor}
+      openCustomFields={() => (customSettingsOpen = true)}
+      customFieldsOpen={customSettingsOpen}
+    />
+  {:catch}
+    <p role="alert">
+      Could not load editor. <Button onclick={() => location.reload()}>Reload page</Button>
+      <Button onclick={closeEditor}>Cancel</Button>
+    </p>
+  {/await}
 {/if}
-<AccountDialog bind:open={accountOpen} {session} {user} {library} />
+{#snippet customFieldsLoading(failed: boolean)}
+  <Dialog.Root
+    open={true}
+    onOpenChange={(open) => {
+      if (!open) customSettingsOpen = false;
+    }}
+  >
+    <Dialog.Content showCloseButton={false}>
+      <Dialog.Header>
+        <Dialog.Title>Custom fields</Dialog.Title>
+        <Dialog.Description>
+          {failed ? 'Could not load custom fields.' : 'Loading custom fields…'}
+        </Dialog.Description>
+      </Dialog.Header>
+      {#if failed}<Button onclick={() => location.reload()}>Reload page</Button>{/if}
+      <Button onclick={() => (customSettingsOpen = false)}>Cancel</Button>
+    </Dialog.Content>
+  </Dialog.Root>
+{/snippet}
+{#if customSettingsOpen}
+  {#await import('./CustomFieldSettings.svelte')}
+    {@render customFieldsLoading(false)}
+  {:then { default: CustomFieldSettings }}
+    <CustomFieldSettings {library} close={() => (customSettingsOpen = false)} />
+  {:catch}
+    {@render customFieldsLoading(true)}
+  {/await}
+{/if}
+{#if accountOpen}
+  {#await import('./AccountDialog.svelte')}
+    <p role="status">
+      Loading account settings… <Button onclick={() => (accountOpen = false)}>Cancel</Button>
+    </p>
+  {:then { default: AccountDialog }}
+    <AccountDialog bind:open={accountOpen} {session} {user} {library} />
+  {:catch}
+    <p role="alert">
+      Could not load account settings. <Button onclick={() => location.reload()}>
+        Reload page
+      </Button>
+      <Button onclick={() => (accountOpen = false)}>Cancel</Button>
+    </p>
+  {/await}
+{/if}
 
 <style>
   .wrap {

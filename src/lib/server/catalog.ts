@@ -239,7 +239,11 @@ export async function lockCatalogClaims(
   const keys = [
     ...new Set([
       ...ids.map((id) => `catalog:id:${id.toLowerCase()}`),
-      ...references.map((ref) => `catalog:ref:${providerReferenceKey(ref)}`),
+      // Keep the lock namespace compatible with older workers during a rolling deploy.
+      ...references.map(
+        ({ provider, mediaType, externalId }) =>
+          `catalog:ref:${JSON.stringify([provider, mediaType, externalId])}`
+      ),
       ...editionIds.map((id) => `catalog:edition:${id.toLowerCase()}`)
     ])
   ].sort();

@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { authClient, loginProvider, type Session } from '#lib/auth-client.ts';
-  import Dashboard from '#lib/Dashboard.svelte';
   import * as Alert from '#lib/components/ui/alert/index.js';
   import { Button } from '#lib/components/ui/button/index.js';
   import { Input } from '#lib/components/ui/input/index.js';
@@ -85,7 +84,21 @@
 
 {#if session?.user}
   {#key session.user.id}
-    <Dashboard {session} user={session.user} />
+    {#await import('#lib/Dashboard.svelte')}
+      <main class="m-8 flex items-center gap-2 text-muted-foreground" role="status">
+        <LoaderCircle size={18} class="motion-safe:animate-spin" aria-hidden="true" />
+        Loading library…
+      </main>
+    {:then { default: Dashboard }}
+      <Dashboard {session} user={session.user} />
+    {:catch}
+      <main class="m-8">
+        <Alert.Root variant="destructive">
+          <Alert.Description>Could not load the library.</Alert.Description>
+        </Alert.Root>
+        <Button class="mt-4" onclick={() => location.reload()}>Reload page</Button>
+      </main>
+    {/await}
   {/key}
 {:else}
   <main class="welcome">

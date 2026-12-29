@@ -234,6 +234,88 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await expect.poll(queueTitles).toEqual(['Queue Third', 'Queue First', 'Queue Second']);
   });
 
+  test('scrolls large Queue and History lists without mounting every row', async ({ page }) => {
+    test.setTimeout(120_000);
+    await signUp(page, uniqueUser('virtual-lists'));
+    await seedMovies(
+      page,
+      Array.from({ length: 80 }, (_, index) => ({
+        title: `Virtual movie ${String(index + 1).padStart(3, '0')}`,
+        status: 'queued' as const
+      }))
+    );
+    const headers = { 'X-MML-User': (await getSessionUserId(page))! };
+    const response = await page.request.get('/api/tracking', { headers });
+    expect(response.ok()).toBe(true);
+    const items = await response.json();
+    const first = items.find(
+      (item: { entry: { title: string } }) => item.entry.title === 'Virtual movie 001'
+    );
+    const history = Array.from({ length: 90 }, (_, index) => ({
+      started: null,
+      finished: new Date(Date.UTC(2024, 0, index + 1)).toISOString().slice(0, 10)
+    }));
+    const saved = await page.request.put('/api/tracking', {
+      headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
+      data: { ...first.tracking, history }
+    });
+    expect(saved.ok()).toBe(true);
+    await page.reload();
+
+    const nav = page.getByRole('navigation', { name: 'Library views' });
+    await nav.getByRole('button', { name: 'Queue' }).click();
+    const queue = page.getByRole('region', { name: 'Queue' });
+    await expect(queue.getByText('Virtual movie 001')).toBeVisible();
+    expect(await queue.locator('[data-index]').count()).toBeLessThan(40);
+    const boundary = queue.locator('[data-index]').last();
+    const nextIndex = Number(await boundary.getAttribute('data-index')) + 1;
+    await boundary
+      .locator('button:not(:disabled)')
+      .last()
+      .evaluate((button: HTMLButtonElement) => button.focus({ preventScroll: true }));
+    await page.keyboard.press('Tab');
+    await expect(queue.locator(`[data-index="${nextIndex}"] button`).first()).toBeFocused();
+    await queue.evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    const firstMove = queue.getByRole('button', { name: 'Move Virtual movie 001 down' });
+    await firstMove.focus();
+    await queue.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await expect(queue.getByText('Virtual movie 080')).toBeVisible();
+    await expect(firstMove).toBeFocused();
+    expect(await queue.locator('[data-index]').count()).toBeLessThan(40);
+    await expect(queue.getByRole('button', { name: 'Move Virtual movie 080 down' })).toBeDisabled();
+    await queue.getByRole('button', { name: 'Move Virtual movie 080 up' }).click();
+    await expect(
+      queue
+        .locator('.row')
+        .filter({ hasText: 'Virtual movie 080' })
+        .getByText('79', { exact: true })
+    ).toBeVisible();
+    const queueEntry = queue.getByRole('button', { name: /^Virtual movie 080/ });
+    await queueEntry.click();
+    await expect(page.getByRole('dialog', { name: 'Edit movie' })).toBeVisible();
+    await closeEditor(page.getByRole('dialog', { name: 'Edit movie' }));
+    await expect(queueEntry).toBeFocused();
+
+    await nav.getByRole('button', { name: 'History' }).click();
+    const list = page.getByRole('region', { name: 'History' });
+    await expect(list.getByText('2024-03-30')).toBeVisible();
+    expect(await list.locator('[data-index]').count()).toBeLessThan(40);
+    await list.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await expect(list.getByText('2024-01-01')).toBeVisible();
+    expect(await list.locator('[data-index]').count()).toBeLessThan(40);
+    const historyEntry = list.getByRole('button', { name: /2024-01-01/ });
+    await historyEntry.click();
+    await expect(page.getByRole('dialog', { name: 'Edit movie' })).toBeVisible();
+    await closeEditor(page.getByRole('dialog', { name: 'Edit movie' }));
+    await expect(historyEntry).toBeFocused();
+  });
+
   test('exports library as valid mml-library.json', async ({ page }) => {
     const user = uniqueUser('lib-export');
     await signUp(page, user);

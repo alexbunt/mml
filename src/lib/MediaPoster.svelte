@@ -34,7 +34,7 @@
 </script>
 
 <div
-  class={['poster', compact && 'poster-compact']}
+  class={['poster', compact && 'poster-compact', !src && 'poster-fallback']}
   style:border-radius={radius !== undefined ? `${radius}px` : undefined}
 >
   {#if src}
@@ -75,11 +75,14 @@
     align-items: center;
     justify-content: center;
     color: #e3e6ff;
+    background-color: #181825;
+    overflow: hidden;
+    border-radius: 10px;
+  }
+  .poster-fallback {
     background:
       linear-gradient(#18182577, #18182599),
       url('/night.svg') center/cover;
-    overflow: hidden;
-    border-radius: 10px;
   }
   .poster-compact {
     width: 46px;
@@ -93,17 +96,10 @@
   @media (prefers-reduced-motion: no-preference) {
     .poster img.poster-reveal {
       opacity: 0;
-      filter: blur(2px);
-      transform: scale(1.015);
-      transition:
-        opacity 180ms ease-out,
-        filter 200ms ease-out,
-        transform 200ms ease-out;
+      transition: opacity 180ms ease-out;
     }
     .poster img.poster-reveal.poster-loaded {
       opacity: 1;
-      filter: blur(0);
-      transform: scale(1);
     }
   }
   .poster strong {

@@ -419,7 +419,7 @@ describe('Dashboard.svelte', () => {
     renderDashboard([], undefined, () => [series, season, first, second]);
     await screen.findByRole('heading', { name: 'Start your library' });
     await fireEvent.click(screen.getByRole('button', { name: 'Add' }));
-    await fireEvent.input(screen.getByLabelText('Search movies and TV'), {
+    await fireEvent.input(await screen.findByLabelText('Search movies and TV'), {
       target: { value: series.title }
     });
     await fireEvent.click(
@@ -593,7 +593,7 @@ describe('Dashboard.svelte', () => {
       await fireEvent.click(
         within(row).getByRole('button', { name: `Open ${title} · ${series.title} · ${position}` })
       );
-      const editor = within(screen.getByRole('dialog', { name: 'Edit episode' }));
+      const editor = within(await screen.findByRole('dialog', { name: 'Edit episode' }));
       expect(editor.getByRole('heading', { name: (name) => name.startsWith(title) })).toBeTruthy();
       await fireEvent.click(editor.getByRole('button', { name: 'Close' }));
     }
@@ -1074,7 +1074,7 @@ describe('Dashboard.svelte', () => {
     ]);
     await fireEvent.click(screen.getByRole('button', { name: 'Account menu' }));
     await fireEvent.click(screen.getByRole('menuitem', { name: 'Account settings' }));
-    await fireEvent.click(screen.getByRole('button', { name: /Export JSON/ }));
+    await fireEvent.click(await screen.findByRole('button', { name: /Export JSON/ }));
     const blob = createUrl.mock.calls[0][0] as Blob;
     const { promise, resolve, reject } = Promise.withResolvers<string>();
     const reader = new FileReader();
@@ -1290,7 +1290,7 @@ describe('Dashboard.svelte', () => {
     await screen.findByRole('heading', { name: 'Start your library' });
     await fireEvent.click(screen.getByRole('button', { name: 'Account menu' }));
     await fireEvent.click(screen.getByRole('menuitem', { name: 'Account settings' }));
-    const account = within(screen.getByRole('dialog', { name: 'Account settings' }));
+    const account = within(await screen.findByRole('dialog', { name: 'Account settings' }));
     await fireEvent.click(account.getByRole('button', { name: 'Sign out' }));
 
     await vi.waitFor(() => expect(signOutMock).toHaveBeenCalledTimes(1));
@@ -1353,7 +1353,7 @@ describe('Dashboard.svelte', () => {
       const episodeMatch = screen.getByRole('button', { name: /Hello, Ms\. Cobel.*S2E1/ });
       expect(screen.queryByText(sibling.title)).toBeNull();
       await fireEvent.click(episodeMatch);
-      const episodeEditor = within(screen.getByRole('dialog', { name: 'Edit episode' }));
+      const episodeEditor = within(await screen.findByRole('dialog', { name: 'Edit episode' }));
       expect(episodeEditor.getByRole('heading', { name: episode.title })).toBeTruthy();
       await fireEvent.click(episodeEditor.getByRole('button', { name: 'Close' }));
 
@@ -1369,7 +1369,7 @@ describe('Dashboard.svelte', () => {
       expect(screen.getByText('1 entry')).toBeTruthy();
       expect(screen.queryByText(episode.title)).toBeNull();
       await fireEvent.click(seasonMatch);
-      const seasonEditor = within(screen.getByRole('dialog', { name: 'Edit season' }));
+      const seasonEditor = within(await screen.findByRole('dialog', { name: 'Edit season' }));
       expect(seasonEditor.getByRole('heading', { name: season.title })).toBeTruthy();
       await fireEvent.click(seasonEditor.getByRole('button', { name: 'Close' }));
 
@@ -1580,7 +1580,7 @@ describe('Dashboard.svelte', () => {
     expect(tvCard).toBeTruthy();
 
     await fireEvent.click(tvCard);
-    expect(screen.getByRole('dialog', { name: 'Edit TV series' })).toBeTruthy();
+    expect(await screen.findByRole('dialog', { name: 'Edit TV series' })).toBeTruthy();
     expect(await screen.findByText('Seasons (1)')).toBeTruthy();
   });
 
@@ -1661,7 +1661,7 @@ describe('Dashboard.svelte', () => {
     // Even with a tracked episode, Severance renders as a clickable TV series card.
     const tvCard = await screen.findByRole('button', { name: /Severance.*TV/ });
     await fireEvent.click(tvCard);
-    expect(screen.getByRole('dialog', { name: 'Edit TV series' })).toBeTruthy();
+    expect(await screen.findByRole('dialog', { name: 'Edit TV series' })).toBeTruthy();
 
     // Expanding unloaded Season 2 lazily fetches and renders S2E1.
     await fireEvent.click(await screen.findByRole('tab', { name: 'Seasons (2)' }));
@@ -1674,7 +1674,7 @@ describe('Dashboard.svelte', () => {
     await fireEvent.click(
       await screen.findByRole('button', { name: /Good News About Hell.*Severance.*S1E1/ })
     );
-    expect(screen.getByRole('dialog', { name: 'Edit episode' })).toBeTruthy();
+    expect(await screen.findByRole('dialog', { name: 'Edit episode' })).toBeTruthy();
   });
 
   it('hides account data when administrator requests return invalid data or reject access', async () => {
@@ -1699,7 +1699,7 @@ describe('Dashboard.svelte', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Account menu' }));
     expect(screen.queryByRole('menuitem', { name: 'Admin panel' })).toBeNull();
     await fireEvent.click(screen.getByRole('menuitem', { name: 'Account settings' }));
-    const account = within(screen.getByRole('dialog', { name: 'Account settings' }));
+    const account = within(await screen.findByRole('dialog', { name: 'Account settings' }));
     expect(account.queryByRole('button', { name: 'Manage administrators' })).toBeNull();
 
     await rerender({ session: { ...session, user: admin }, user: admin });
@@ -1835,7 +1835,7 @@ describe('Dashboard.svelte', () => {
     await fireEvent.click(screen.getByRole('menuitem', { name: 'Admin panel' }));
 
     expect(screen.getByRole('heading', { name: 'Admin panel' })).toBeTruthy();
-    expect(screen.getByRole('tab', { name: 'Queue', selected: true })).toBeTruthy();
+    expect(await screen.findByRole('tab', { name: 'Queue', selected: true })).toBeTruthy();
     expect(await screen.findByText('Severance · Season 1')).toBeTruthy();
     expect(screen.getByText('TMDB unavailable')).toBeTruthy();
 

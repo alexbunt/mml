@@ -19,7 +19,8 @@ export const providerReferenceSchema = z.strictObject({
 export type ProviderReference = z.infer<typeof providerReferenceSchema>;
 
 export function providerReferenceKey({ provider, mediaType, externalId }: ProviderReference) {
-  return JSON.stringify([provider, mediaType, externalId]);
+  // Length-prefix the first two parts: delimiters are valid inside any reference component.
+  return `${provider.length}:${provider}${mediaType.length}:${mediaType}${externalId}`;
 }
 
 export function sortReferences(references: readonly ProviderReference[]): ProviderReference[] {
@@ -140,13 +141,15 @@ export function isPart(entry: CatalogEntry): entry is PartEntry {
   return 'parentId' in entry.metadata;
 }
 
+const partAddressEncoder = new TextEncoder();
+
 export async function partId(
   parentId: string,
   format: PartEntry['format'],
   number: number
 ): Promise<string> {
   const address = `mml/catalog/part:${parentId.toLowerCase()}:${format}:${number}`;
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(address));
+  const digest = await crypto.subtle.digest('SHA-256', partAddressEncoder.encode(address));
   const bytes = new Uint8Array(digest, 0, 16);
   // RFC 9562 version 8: app-defined deterministic ID with the standard UUID variant.
   bytes[6] = (bytes[6]! & 0x0f) | 0x80;
