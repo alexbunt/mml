@@ -3,6 +3,7 @@ import type {
   ExplorerFilterGroup,
   ExplorerFilterNode,
   ExplorerFilterPredicate,
+  ExplorerGroupRule,
   ExplorerSortRule,
   TableColumnAlign,
   TableColumnOption,
@@ -13,6 +14,7 @@ import type {
 
 export const MIN_COLUMN_WIDTH = 60;
 export const MAX_COLUMN_WIDTH = 800;
+export const MAX_GROUP_RULES = 20;
 
 export function clampColumnWidth(width: number, min: number): number {
   const floor = Math.max(MIN_COLUMN_WIDTH, min);
@@ -347,10 +349,11 @@ export function measureColumnFitWidth(
         // Only account for always-visible header adornments; the three-dot menu overlays on hover.
         const sortExtra = th.querySelector('.th-sort.active') ? 22 : 0;
         const pinExtra = th.querySelector('.th-pin-icon') ? 16 : 0;
+        const groupExtra = th.querySelector('.th-group-icon') ? 16 : 0;
         const filterDotExtra = th.querySelector('.th-filter-dot') ? 10 : 0;
         maxWidth = Math.max(
           maxWidth,
-          textWidth + paddingX + sortExtra + pinExtra + filterDotExtra + 4
+          textWidth + paddingX + sortExtra + pinExtra + groupExtra + filterDotExtra + 4
         );
       }
     }
@@ -484,4 +487,78 @@ export function clearColumnFilter(
       (child) => !(child.kind === 'predicate' && child.fieldId === fieldId)
     )
   };
+}
+
+export type ColumnGroupBucketValue = 'exact' | 'initial' | 'year' | 'month' | 'decade' | 'width';
+export type ColumnGroupBucketOption = { value: ColumnGroupBucketValue; label: string };
+
+export function defaultColumnGroupRule(field: ExplorerField): ExplorerGroupRule {
+  return {
+    fieldId: field.id,
+    direction: 'asc',
+    ...(field.id === 'title' ? { bucket: 'initial' as const } : {})
+  };
+}
+
+export function compatibleGroupBuckets(field: ExplorerField): ColumnGroupBucketOption[] {
+  const options: ColumnGroupBucketOption[] = [{ value: 'exact', label: 'Exact values' }];
+  if (field.type === 'string') {
+    options.push({ value: 'initial', label: 'Initial' });
+  }
+  if (field.type === 'date') {
+    options.push({ value: 'year', label: 'Year' }, { value: 'month', label: 'Month' });
+  }
+  if (field.type === 'date' || field.type === 'number') {
+    options.push({ value: 'decade', label: 'Decade' });
+  }
+  if (field.type === 'number') {
+    options.push({ value: 'width', label: 'Numeric bands' });
+  }
+  return options;
+}
+
+export function applyGroupBucket(
+  rule: ExplorerGroupRule,
+  bucketValue: ColumnGroupBucketValue,
+  currentWidth = 10
+): ExplorerGroupRule {
+  const base: ExplorerGroupRule = { fieldId: rule.fieldId, direction: rule.direction };
+  if (bucketValue === 'width') {
+    return {
+      ...base,
+      width: Number.isFinite(currentWidth) && currentWidth > 0 ? currentWidth : 10
+    };
+  }
+  if (bucketValue === 'exact') return base;
+  return { ...base, bucket: bucketValue };
+}
+
+export function setColumnGroup(field: ExplorerField): ExplorerGroupRule[] {
+  return [defaultColumnGroupRule(field)];
+}
+
+export function addColumnSubgroup(
+  groups: readonly ExplorerGroupRule[],
+  field: ExplorerField
+): ExplorerGroupRule[] {
+  if (groups.some((rule) => rule.fieldId === field.id) || groups.length >= MAX_GROUP_RULES) {
+    return [...groups];
+  }
+  return [...groups, defaultColumnGroupRule(field)];
+}
+
+export function updateColumnGroup(
+  groups: readonly ExplorerGroupRule[],
+  next: ExplorerGroupRule
+): ExplorerGroupRule[] {
+  const index = groups.findIndex((rule) => rule.fieldId === next.fieldId);
+  if (index < 0) return [...groups];
+  return groups.map((rule, i) => (i === index ? next : rule));
+}
+
+export function removeColumnGroup(
+  groups: readonly ExplorerGroupRule[],
+  fieldId: string
+): ExplorerGroupRule[] {
+  return groups.filter((rule) => rule.fieldId !== fieldId);
 }

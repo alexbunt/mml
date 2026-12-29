@@ -10,6 +10,7 @@
     ChevronRight,
     Ellipsis,
     EllipsisVertical,
+    Layers,
     Pin,
     RotateCcw
   } from '@lucide/svelte';
@@ -50,7 +51,9 @@
     reorderSorts
   } from './explorer-status';
   import {
+    MAX_GROUP_RULES,
     MIN_COLUMN_WIDTH,
+    addColumnSubgroup,
     clampColumnWidth,
     clearColumnFilter,
     computeStickyOffsets,
@@ -61,9 +64,12 @@
     normalizeTableSettings,
     orderPinnedTableFields,
     patchColumnOption,
+    removeColumnGroup,
     reorderTableColumn,
     resetColumnCustomization,
     resolveColumnPresentation,
+    setColumnGroup,
+    updateColumnGroup,
     upsertColumnFilter,
     type ColumnOptionPatch
   } from './explorer-table-header';
@@ -678,6 +684,9 @@
       ])
     )
   );
+  const groupInfoByField = $derived(
+    new Map(activeGroups.map((rule, index) => [rule.fieldId, { rule, rank: index + 1 }]))
+  );
   const activeFilterFields = $derived(
     new Set(
       tableFields
@@ -730,6 +739,8 @@
         textFlowClass,
         isReadOnly: field.id !== 'title' && !kind && field.category !== 'custom',
         sortInfo: sortInfoByField.get(field.id),
+        groupInfo: groupInfoByField.get(field.id),
+        grouped: groupInfoByField.has(field.id),
         filtered: activeFilterFields.has(field.id),
         baseMin: columnTrack(field).min,
         currentWidth: activeColumnWidths?.[field.id]
@@ -795,11 +806,26 @@
     );
   }
 
+  function focusColumnMenuTrigger(fieldId: string, preferred?: HTMLElement | null) {
+    void tick().then(() => {
+      if (preferred?.isConnected) {
+        preferred.focus();
+        return;
+      }
+      const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(fieldId) : fieldId;
+      viewport?.querySelector<HTMLElement>(`th[data-col-id="${escaped}"] .th-menu`)?.focus();
+    });
+  }
+
   function hideTableColumn(fieldId: string) {
     if (fieldId === 'title') return;
+    const currentIndex = tableFields.findIndex((item) => item.id === fieldId);
+    const fallbackId =
+      tableFields[currentIndex + 1]?.id ?? tableFields[currentIndex - 1]?.id ?? 'title';
     const current =
       controller.working.display.tableSettings.columns ?? tableFields.map((item) => item.id);
     updateTableSettings({ columns: current.filter((id) => id !== fieldId) });
+    focusColumnMenuTrigger(fallbackId);
   }
 
   function handleColumnSort(field: ExplorerField, multi: boolean) {
@@ -896,7 +922,7 @@
   }
 
   function startColumnDrag(event: PointerEvent, field: ExplorerField) {
-    if (field.id === 'title' || event.button !== 0) return;
+    if (field.id === 'title' || event.button !== 0 || event.pointerType === 'touch') return;
     const targetEl = event.target instanceof Element ? event.target : null;
     if (targetEl?.closest('.th-resize, .th-menu')) return;
     const th = event.currentTarget as HTMLElement;
@@ -2320,7 +2346,9 @@
     onpointerdown={(event) => startColumnDrag(event, col.field)}
     oncontextmenu={(event) => {
       event.preventDefault();
-      toggleColumnMenu(col.field.id, event.currentTarget);
+      const trigger =
+        event.currentTarget.querySelector<HTMLElement>('.th-menu') ?? event.currentTarget;
+      toggleColumnMenu(col.field.id, trigger);
     }}
   >
     {#if col.field.sortable}
@@ -2346,6 +2374,9 @@
         {#if col.presentation.pin}
           <Pin class="th-pin-icon size-3 shrink-0 text-primary/75" aria-hidden="true" />
         {/if}
+        {#if col.grouped}
+          <Layers class="th-group-icon size-3 shrink-0 text-primary/75" aria-hidden="true" />
+        {/if}
         <span class="th-label-text truncate">{col.presentation.label}</span>
         {#if col.filtered}
           <span class="th-filter-dot" aria-hidden="true"></span>
@@ -2366,6 +2397,9 @@
         {#if col.presentation.pin}
           <Pin class="th-pin-icon size-3 shrink-0 text-primary/75" aria-hidden="true" />
         {/if}
+        {#if col.grouped}
+          <Layers class="th-group-icon size-3 shrink-0 text-primary/75" aria-hidden="true" />
+        {/if}
         <span class="th-label-text truncate">{col.presentation.label}</span>
         {#if col.filtered}
           <span class="th-filter-dot" aria-hidden="true"></span>
@@ -2377,13 +2411,13 @@
       class={[
         'th-menu',
         columnMenuPopover?.fieldId === col.field.id && 'open',
-        (col.filtered || col.presentation.customized) && 'has-active'
+        (col.filtered || col.grouped || col.presentation.customized) && 'has-active'
       ]}
       aria-label="Column options for {col.presentation.label}"
       aria-haspopup="dialog"
       aria-expanded={columnMenuPopover?.fieldId === col.field.id}
-      title={col.filtered
-        ? `Column options (filter active on ${col.presentation.label})`
+      title={col.filtered || col.grouped
+        ? `Column options (${[col.filtered && 'filter', col.grouped && 'grouping'].filter(Boolean).join(' & ')} active on ${col.presentation.label})`
         : 'Column options'}
       onpointerdown={(event) => event.stopPropagation()}
       onclick={(event) => {
@@ -2906,9 +2940,18 @@
       presentation={activeColumnMenu.col.presentation}
       filter={activeFilter}
       sortInfo={activeColumnMenu.col.sortInfo}
+      groupInfo={activeColumnMenu.col.groupInfo}
+      hasAnyGroups={activeGroups.length > 0}
+      canAddSubgroup={activeGroups.length < MAX_GROUP_RULES && !activeColumnMenu.col.grouped}
       hasCustomWidth={activeColumnMenu.col.currentWidth !== undefined}
       anchor={activeColumnMenu.anchor}
       onSort={(direction) => setColumnSort(activeColumnMenu.col.field, direction)}
+      onGroupPrimary={() => updateGroups(setColumnGroup(activeColumnMenu.col.field))}
+      onAddSubgroup={() =>
+        updateGroups(addColumnSubgroup(activeGroups, activeColumnMenu.col.field))}
+      onUpdateGroup={(rule) => updateGroups(updateColumnGroup(activeGroups, rule))}
+      onRemoveGroup={() =>
+        updateGroups(removeColumnGroup(activeGroups, activeColumnMenu.col.field.id))}
       onApplyFilter={(predicate) => {
         const next = upsertColumnFilter(activeFilter, predicate);
         const err = validateExplorerFilter(next);
@@ -2924,7 +2967,12 @@
       onResetWidth={() => resetColumnWidth(activeColumnMenu.col.field.id)}
       onResetColumn={() => resetColumnSettings(activeColumnMenu.col.field.id)}
       onHideColumn={() => hideTableColumn(activeColumnMenu.col.field.id)}
-      onClose={() => (columnMenuPopover = null)}
+      onClose={(restoreFocus = false) => {
+        const fieldId = activeColumnMenu?.col.field.id ?? columnMenuPopover?.fieldId;
+        const anchor = activeColumnMenu?.anchor ?? columnMenuPopover?.anchor;
+        columnMenuPopover = null;
+        if (restoreFocus && fieldId) focusColumnMenuTrigger(fieldId, anchor);
+      }}
     />
   {/key}
 {/if}
@@ -3339,6 +3387,22 @@
   }
   .th-menu.open {
     background: color-mix(in srgb, var(--primary) 12%, var(--background));
+  }
+  @media (hover: none), (pointer: coarse) {
+    th {
+      padding-right: 40px;
+    }
+    .th-menu {
+      opacity: 1;
+      right: 8px;
+      width: 28px;
+      height: 28px;
+      background: var(--background);
+      box-shadow: -6px 0 8px 2px var(--background);
+    }
+    .th-menu.has-active {
+      color: var(--primary);
+    }
   }
   .th-resize {
     position: absolute;

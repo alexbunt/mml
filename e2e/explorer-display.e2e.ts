@@ -939,3 +939,267 @@ test('customizes table pinning while scrolling, aliases, fit-to-contents, densit
     reloadedPanel.locator('details').filter({ hasText: 'Columns ·' }).locator('summary')
   ).toContainText('1 pinned');
 });
+
+test('heading menu supports sort, grouping, column sizing/reset/hide, keyboard focus, and reload persistence', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 1100, height: 760 });
+  await signUp(page, uniqueUser('heading-menu-actions'));
+  await seedMovies(page, [
+    {
+      title: 'A Very Long Feature Title For Heading Menu Sizing Tests',
+      status: 'completed',
+      rating: 9,
+      priority: 'high'
+    },
+    {
+      title: 'Middle Feature',
+      status: 'completed',
+      rating: 4,
+      priority: 'normal'
+    },
+    {
+      title: 'Zulu Feature',
+      status: 'backlog',
+      rating: 7,
+      priority: 'low'
+    }
+  ]);
+
+  await setLayout(page, 'Table');
+  const firstTable = () => page.getByRole('table').first();
+  await expect(firstTable()).toBeVisible();
+
+  // Keyboard open via Enter and dismiss via Escape returns focus to the heading trigger.
+  const statusTrigger = firstTable().getByRole('button', {
+    name: 'Column options for Status',
+    exact: true
+  });
+  await statusTrigger.focus();
+  await page.keyboard.press('Enter');
+  let menu = page.getByRole('dialog', { name: 'Column options for Status', exact: true });
+  await expect(menu).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(statusTrigger).toBeFocused();
+
+  // Sort from heading menu (Descending -> Clear sort -> Rating Ascending) with focus restoration.
+  const titleTrigger = firstTable().getByRole('button', {
+    name: 'Column options for Title',
+    exact: true
+  });
+  await titleTrigger.focus();
+  await page.keyboard.press('Enter');
+  menu = page.getByRole('dialog', { name: 'Column options for Title', exact: true });
+  await menu
+    .getByRole('group', { name: 'Sort direction' })
+    .getByRole('button', { name: 'Descending', exact: true })
+    .click();
+  await expect(menu).toBeHidden();
+  await expect(titleTrigger).toBeFocused();
+  await expect
+    .poll(async () =>
+      (await firstTable().locator('tbody tr td:first-child').allTextContents()).map((t) => t.trim())
+    )
+    .toEqual([
+      'Zulu Feature',
+      'Middle Feature',
+      'A Very Long Feature Title For Heading Menu Sizing Tests'
+    ]);
+
+  await page.keyboard.press('Enter');
+  menu = page.getByRole('dialog', { name: 'Column options for Title', exact: true });
+  await menu.getByRole('button', { name: 'Clear sort', exact: true }).click();
+  await expect(titleTrigger).toBeFocused();
+
+  const ratingTrigger = firstTable().getByRole('button', {
+    name: 'Column options for Rating',
+    exact: true
+  });
+  await ratingTrigger.focus();
+  await page.keyboard.press('Enter');
+  menu = page.getByRole('dialog', { name: 'Column options for Rating', exact: true });
+  await menu
+    .getByRole('group', { name: 'Sort direction' })
+    .getByRole('button', { name: 'Ascending', exact: true })
+    .click();
+  await expect(
+    firstTable().getByRole('columnheader', { name: 'Rating', exact: true })
+  ).toHaveAttribute('aria-sort', 'ascending');
+
+  // Group by Status (primary) and add Rating as a numeric-band subgroup from heading menus.
+  await statusTrigger.focus();
+  await page.keyboard.press('Enter');
+  menu = page.getByRole('dialog', { name: 'Column options for Status', exact: true });
+  await menu.getByRole('button', { name: 'Group by Status', exact: true }).click();
+  const results = page.getByRole('region', { name: 'Results' });
+  await expect(results.getByRole('button', { name: 'Collapse Backlog, 1 entries' })).toBeVisible();
+  await expect(
+    results.getByRole('button', { name: /^Collapse (?:Completed|Watched), 2 entries$/ })
+  ).toBeVisible();
+  await expect(
+    firstTable().getByRole('button', { name: 'Column options for Status', exact: true })
+  ).toBeFocused();
+
+  await firstTable()
+    .getByRole('button', { name: 'Column options for Rating', exact: true })
+    .focus();
+  await page.keyboard.press('Enter');
+  menu = page.getByRole('dialog', { name: 'Column options for Rating', exact: true });
+  await menu.getByRole('button', { name: 'Add as subgroup', exact: true }).click();
+  await expect(
+    firstTable().getByRole('button', { name: 'Column options for Rating', exact: true })
+  ).toBeFocused();
+
+  await page.keyboard.press('Enter');
+  menu = page.getByRole('dialog', { name: 'Column options for Rating', exact: true });
+  await expect(menu.getByText('Level 2', { exact: true })).toBeVisible();
+  await menu.getByLabel('Group by').selectOption('width');
+  const bandWidth = menu.getByLabel('Band width');
+  await bandWidth.fill('5');
+  await bandWidth.press('Enter');
+  await menu.getByRole('button', { name: 'Close column options', exact: true }).click();
+  await expect(results.getByRole('button', { name: /Collapse 5 – <10, 1 entries/ })).toHaveCount(2);
+  await expect(results.getByRole('button', { name: /Collapse 0 – <5, 1 entries/ })).toHaveCount(1);
+
+  // Menu-driven Fit to contents, Reset column, and Hide column.
+  const titleHeader = firstTable().getByRole('columnheader', { name: 'Title', exact: true });
+  const titleWidthBefore = (await titleHeader.boundingBox())!.width;
+  await firstTable().getByRole('button', { name: 'Column options for Title', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  menu = page.getByRole('dialog', { name: 'Column options for Title', exact: true });
+  await menu.getByRole('button', { name: 'Fit to contents', exact: true }).click();
+  await expect
+    .poll(async () => (await titleHeader.boundingBox())!.width)
+    .toBeGreaterThan(titleWidthBefore + 20);
+
+  await firstTable().getByRole('button', { name: 'Column options for Title', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  menu = page.getByRole('dialog', { name: 'Column options for Title', exact: true });
+  await menu.getByRole('button', { name: 'Reset width', exact: true }).click();
+  await expect
+    .poll(async () => Math.abs((await titleHeader.boundingBox())!.width - titleWidthBefore))
+    .toBeLessThan(8);
+
+  // Alias + right-align Priority, reset column back to defaults, then hide Priority.
+  await firstTable()
+    .getByRole('button', { name: 'Column options for Priority', exact: true })
+    .focus();
+  await page.keyboard.press('Enter');
+  menu = page.getByRole('dialog', { name: 'Column options for Priority', exact: true });
+  await menu.getByLabel('Heading alias').fill('Urgency');
+  await menu.getByLabel('Heading alias').press('Enter');
+  menu = page.getByRole('dialog', { name: 'Column options for Urgency', exact: true });
+  await menu
+    .getByRole('group', { name: 'Text alignment' })
+    .getByRole('button', { name: 'Right', exact: true })
+    .click();
+  await expect(
+    firstTable().getByRole('columnheader', { name: 'Urgency', exact: true })
+  ).toHaveAttribute('data-align', 'right');
+  await menu.getByRole('button', { name: 'Reset column', exact: true }).click();
+  await expect(
+    firstTable().getByRole('columnheader', { name: 'Priority', exact: true })
+  ).toHaveAttribute('data-align', 'left');
+
+  await firstTable()
+    .getByRole('button', { name: 'Column options for Priority', exact: true })
+    .focus();
+  await page.keyboard.press('Enter');
+  menu = page.getByRole('dialog', { name: 'Column options for Priority', exact: true });
+  await menu.getByRole('button', { name: 'Hide column', exact: true }).click();
+  await expect(
+    firstTable().getByRole('columnheader', { name: 'Priority', exact: true })
+  ).toHaveCount(0);
+
+  // Sort, grouping (with numeric bands), and hidden column persist across a full page reload.
+  await expect(page.getByText('Saving view…')).toHaveCount(0);
+  await page.reload();
+  await expect(firstTable()).toBeVisible();
+  await expect(
+    firstTable().getByRole('columnheader', { name: 'Rating', exact: true })
+  ).toHaveAttribute('aria-sort', 'ascending');
+  await expect(
+    firstTable().getByRole('columnheader', { name: 'Priority', exact: true })
+  ).toHaveCount(0);
+  const reloadedResults = page.getByRole('region', { name: 'Results' });
+  await expect(
+    reloadedResults.getByRole('button', { name: /^Collapse (?:Completed|Watched), 2 entries$/ })
+  ).toBeVisible();
+  await expect(
+    reloadedResults.getByRole('button', { name: /Collapse 5 – <10, 1 entries/ })
+  ).toHaveCount(2);
+
+  // Clear both grouping rules from heading menus to return to a flat table.
+  await firstTable()
+    .getByRole('button', { name: 'Column options for Rating', exact: true })
+    .focus();
+  await page.keyboard.press('Enter');
+  await page
+    .getByRole('dialog', { name: 'Column options for Rating', exact: true })
+    .getByRole('button', { name: 'Clear grouping', exact: true })
+    .click();
+  await firstTable()
+    .getByRole('button', { name: 'Column options for Status', exact: true })
+    .focus();
+  await page.keyboard.press('Enter');
+  await page
+    .getByRole('dialog', { name: 'Column options for Status', exact: true })
+    .getByRole('button', { name: 'Clear grouping', exact: true })
+    .click();
+  await expect(
+    reloadedResults.getByRole('button', { name: /^Collapse (?:Completed|Watched),/ })
+  ).toHaveCount(0);
+  await expect(page.getByRole('table')).toHaveCount(1);
+});
+
+test('heading menu trigger stays visible and tappable on touch devices without hover', async ({
+  browser
+}) => {
+  const context = await browser.newContext({
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 430, height: 844 }
+  });
+  const page = await context.newPage();
+  try {
+    await signUp(page, uniqueUser('heading-menu-touch'));
+    await seedMovies(page, [
+      { title: 'Touch Alpha', status: 'completed', rating: 8 },
+      { title: 'Touch Beta', status: 'backlog', rating: 6 }
+    ]);
+
+    await setLayout(page, 'Table');
+    const table = page.getByRole('table').first();
+    await expect(table).toBeVisible();
+
+    const statusTrigger = table.getByRole('button', {
+      name: 'Column options for Status',
+      exact: true
+    });
+    await expect(statusTrigger).toBeVisible();
+    await expect.poll(() => statusTrigger.evaluate((el) => getComputedStyle(el).opacity)).toBe('1');
+    const triggerBox = (await statusTrigger.boundingBox())!;
+    expect(triggerBox.width).toBeGreaterThanOrEqual(28);
+    expect(triggerBox.height).toBeGreaterThanOrEqual(28);
+
+    await statusTrigger.tap();
+    const menu = page.getByRole('dialog', { name: 'Column options for Status', exact: true });
+    await expect(menu).toBeVisible();
+    const menuBox = (await menu.boundingBox())!;
+    expect(menuBox.x).toBeGreaterThanOrEqual(0);
+    expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(430);
+
+    await menu.getByRole('button', { name: 'Group by Status', exact: true }).tap();
+    await expect(menu).toBeHidden();
+    const results = page.getByRole('region', { name: 'Results' });
+    await expect(
+      results.getByRole('button', { name: /^Collapse (?:Completed|Watched), 1 entries$/ })
+    ).toBeVisible();
+    await expect(
+      results.getByRole('button', { name: 'Collapse Backlog, 1 entries' })
+    ).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});

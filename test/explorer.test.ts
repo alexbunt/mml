@@ -51,18 +51,26 @@ import {
   reorderSorts
 } from '../src/lib/explorer-status';
 import {
+  MAX_GROUP_RULES,
+  addColumnSubgroup,
+  applyGroupBucket,
   clampColumnWidth,
   clearColumnFilter,
+  compatibleGroupBuckets,
   computeStickyOffsets,
   cycleHeaderSort,
+  defaultColumnGroupRule,
   hasColumnFilter,
   inspectColumnFilter,
   normalizeTableSettings,
   orderPinnedTableFields,
   patchColumnOption,
+  removeColumnGroup,
   reorderTableColumn,
   resetColumnCustomization,
   resolveColumnPresentation,
+  setColumnGroup,
+  updateColumnGroup,
   upsertColumnFilter
 } from '../src/lib/explorer-table-header';
 import { trackEntry } from '../src/lib/tracking';
@@ -2728,4 +2736,73 @@ test('derived TV series and cross-media progress/history/annotation fields filte
     ['1', 1],
     ['Not applicable', 2]
   ]);
+});
+
+test('table heading grouping helpers derive compatible buckets and manage primary/subgroup rules', () => {
+  const byId = new Map(explorerFields.map((field) => [field.id, field]));
+  const title = byId.get('title')!;
+  const status = byId.get('status')!;
+  const rating = byId.get('rating')!;
+  const favourite = byId.get('favourite')!;
+  const lastFinished = byId.get('lastFinished')!;
+
+  expect(defaultColumnGroupRule(title)).toEqual({
+    fieldId: 'title',
+    direction: 'asc',
+    bucket: 'initial'
+  });
+  expect(defaultColumnGroupRule(status)).toEqual({ fieldId: 'status', direction: 'asc' });
+
+  expect(compatibleGroupBuckets(title).map((b) => b.value)).toEqual(['exact', 'initial']);
+  expect(compatibleGroupBuckets(rating).map((b) => b.value)).toEqual(['exact', 'decade', 'width']);
+  expect(compatibleGroupBuckets(lastFinished).map((b) => b.value)).toEqual([
+    'exact',
+    'year',
+    'month',
+    'decade'
+  ]);
+  expect(compatibleGroupBuckets(favourite).map((b) => b.value)).toEqual(['exact']);
+
+  const widthRule = applyGroupBucket(defaultColumnGroupRule(rating), 'width', 5);
+  expect(widthRule).toEqual({ fieldId: 'rating', direction: 'asc', width: 5 });
+  expect(applyGroupBucket(widthRule, 'width', 0)).toEqual({
+    fieldId: 'rating',
+    direction: 'asc',
+    width: 10
+  });
+  expect(applyGroupBucket(widthRule, 'decade')).toEqual({
+    fieldId: 'rating',
+    direction: 'asc',
+    bucket: 'decade'
+  });
+  expect(
+    applyGroupBucket({ fieldId: 'title', direction: 'desc', bucket: 'initial' }, 'exact')
+  ).toEqual({
+    fieldId: 'title',
+    direction: 'desc'
+  });
+
+  let rules = setColumnGroup(status);
+  expect(rules).toEqual([{ fieldId: 'status', direction: 'asc' }]);
+
+  rules = addColumnSubgroup(rules, status);
+  expect(rules).toHaveLength(1);
+
+  rules = addColumnSubgroup(rules, rating);
+  expect(rules).toEqual([
+    { fieldId: 'status', direction: 'asc' },
+    { fieldId: 'rating', direction: 'asc' }
+  ]);
+
+  rules = updateColumnGroup(rules, { fieldId: 'rating', direction: 'desc', width: 2 });
+  expect(rules[1]).toEqual({ fieldId: 'rating', direction: 'desc', width: 2 });
+
+  rules = removeColumnGroup(rules, 'status');
+  expect(rules).toEqual([{ fieldId: 'rating', direction: 'desc', width: 2 }]);
+
+  const fullRules = Array.from({ length: MAX_GROUP_RULES }, (_, i) => ({
+    fieldId: `field-${i}`,
+    direction: 'asc' as const
+  }));
+  expect(addColumnSubgroup(fullRules, title)).toHaveLength(MAX_GROUP_RULES);
 });

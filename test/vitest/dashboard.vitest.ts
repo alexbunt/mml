@@ -3175,6 +3175,126 @@ describe('Dashboard.svelte', () => {
     expect(headers()).not.toContain('Score');
   });
 
+  it('groups from table column heading menus with compatible buckets and restores keyboard focus', async () => {
+    const movies = [
+      makeLibraryEntry(
+        { title: 'Alpha Film', year: 2024 },
+        { status: 'completed', rating: 9, favourite: true }
+      ),
+      makeLibraryEntry({ title: 'Beta Film', year: 2023 }, { status: 'completed', rating: 4 }),
+      makeLibraryEntry({ title: 'Gamma Film', year: 2022 }, { status: 'backlog', rating: 8 })
+    ];
+    renderDashboard(movies);
+
+    await screen.findByText('3 movies');
+    await setLayout('Table');
+
+    const getTable = () => screen.getAllByRole('table')[0];
+
+    // Right-click on column header opens the menu and Escape restores focus to its trigger button.
+    const statusHeader = within(getTable()).getByRole('columnheader', { name: 'Status' });
+    await fireEvent.contextMenu(statusHeader);
+    const menuEl = screen.getByRole('dialog', { name: 'Column options for Status' });
+    expect(menuEl.contains(document.activeElement)).toBe(true);
+    await fireEvent.keyDown(menuEl, { key: 'Escape' });
+    await vi.waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Column options for Status' })).toBeNull();
+      expect(document.activeElement).toBe(
+        within(getTable()).getByRole('button', { name: 'Column options for Status' })
+      );
+    });
+
+    // Primary grouping from Status heading menu transitions to grouped tables and restores focus.
+    await fireEvent.click(
+      within(getTable()).getByRole('button', { name: 'Column options for Status' })
+    );
+    let menu = within(screen.getByRole('dialog', { name: 'Column options for Status' }));
+    await fireEvent.click(menu.getByRole('button', { name: 'Group by Status' }));
+    await vi.waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Collapse Watched, 2 entries' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Collapse Backlog, 1 entries' })).toBeTruthy();
+      expect(document.activeElement).toBe(
+        within(getTable()).getByRole('button', { name: 'Column options for Status' })
+      );
+    });
+    expect(getTable().querySelector('th[data-col-id="status"] .th-group-icon')).not.toBeNull();
+
+    // Subgroup on numeric Rating column exposes numeric buckets and band width without string/date buckets.
+    await fireEvent.click(
+      within(getTable()).getByRole('button', { name: 'Column options for Rating' })
+    );
+    menu = within(screen.getByRole('dialog', { name: 'Column options for Rating' }));
+    await fireEvent.click(menu.getByRole('button', { name: 'Add as subgroup' }));
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(
+        within(getTable()).getByRole('button', { name: 'Column options for Rating' })
+      );
+    });
+
+    await fireEvent.click(
+      within(getTable()).getByRole('button', { name: 'Column options for Rating' })
+    );
+    menu = within(screen.getByRole('dialog', { name: 'Column options for Rating' }));
+    expect(menu.getByText('Level 2')).toBeTruthy();
+    const bucketSelect = menu.getByLabelText('Group by') as HTMLSelectElement;
+    expect(Array.from(bucketSelect.options).map((opt) => opt.value)).toEqual([
+      'exact',
+      'decade',
+      'width'
+    ]);
+    await fireEvent.change(bucketSelect, { target: { value: 'width' } });
+    const widthInput = menu.getByLabelText('Band width') as HTMLInputElement;
+    await fireEvent.input(widthInput, { target: { value: '5' } });
+    await fireEvent.change(widthInput, { target: { value: '5' } });
+    await fireEvent.click(
+      within(menu.getByRole('group', { name: 'Group direction' })).getByRole('button', {
+        name: 'Descending'
+      })
+    );
+    await fireEvent.click(menu.getByRole('button', { name: 'Clear grouping' }));
+
+    // Clear Status grouping returns to flat table, and boolean Favourite hides bucket options.
+    await fireEvent.click(
+      within(getTable()).getByRole('button', { name: 'Column options for Status' })
+    );
+    menu = within(screen.getByRole('dialog', { name: 'Column options for Status' }));
+    await fireEvent.click(menu.getByRole('button', { name: 'Clear grouping' }));
+    await vi.waitFor(() => {
+      expect(screen.queryByRole('button', { name: /Collapse Watched/ })).toBeNull();
+    });
+
+    await fireEvent.click(
+      within(getTable()).getByRole('button', { name: 'Column options for Favourite' })
+    );
+    menu = within(screen.getByRole('dialog', { name: 'Column options for Favourite' }));
+    await fireEvent.click(menu.getByRole('button', { name: 'Group by Favourite' }));
+    await fireEvent.click(
+      within(getTable()).getByRole('button', { name: 'Column options for Favourite' })
+    );
+    menu = within(screen.getByRole('dialog', { name: 'Column options for Favourite' }));
+    expect(menu.queryByLabelText('Group by')).toBeNull();
+    await fireEvent.click(menu.getByRole('button', { name: 'Clear grouping' }));
+
+    // Hiding a column moves keyboard focus to the adjacent column menu button.
+    const visibleBefore = within(getTable())
+      .getAllByRole('columnheader')
+      .map((header) => header.getAttribute('data-col-id'));
+    const ratingIndex = visibleBefore.indexOf('rating');
+    const expectedNextId =
+      visibleBefore[ratingIndex + 1] ?? visibleBefore[ratingIndex - 1] ?? 'title';
+    await fireEvent.click(
+      within(getTable()).getByRole('button', { name: 'Column options for Rating' })
+    );
+    menu = within(screen.getByRole('dialog', { name: 'Column options for Rating' }));
+    await fireEvent.click(menu.getByRole('button', { name: 'Hide column' }));
+    await vi.waitFor(() => {
+      expect(within(getTable()).queryByRole('columnheader', { name: 'Rating' })).toBeNull();
+      expect(document.activeElement).toBe(
+        getTable().querySelector(`th[data-col-id="${expectedNextId}"] .th-menu`)
+      );
+    });
+  });
+
   it('animates moved, added, and hidden table columns and skips animation when reduced motion is enabled', () => {
     const viewport = document.createElement('div');
     const table = document.createElement('table');

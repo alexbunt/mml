@@ -7,6 +7,7 @@
     ArrowUp,
     EyeOff,
     Filter,
+    Layers,
     Maximize2,
     Pin,
     RotateCcw,
@@ -24,11 +25,15 @@
     ExplorerField,
     ExplorerFilterGroup,
     ExplorerFilterPredicate,
+    ExplorerGroupRule,
     TableColumnAlign,
     TableColumnPin
   } from './explorer';
   import {
+    applyGroupBucket,
+    compatibleGroupBuckets,
     inspectColumnFilter,
+    type ColumnGroupBucketValue,
     type ColumnOptionPatch,
     type ResolvedColumnPresentation
   } from './explorer-table-header';
@@ -38,9 +43,16 @@
     presentation,
     filter,
     sortInfo,
+    groupInfo,
+    hasAnyGroups,
+    canAddSubgroup,
     hasCustomWidth,
     anchor,
     onSort,
+    onGroupPrimary,
+    onAddSubgroup,
+    onUpdateGroup,
+    onRemoveGroup,
     onApplyFilter,
     onClearFilter,
     onOpenFilters,
@@ -55,9 +67,16 @@
     presentation: ResolvedColumnPresentation;
     filter: ExplorerFilterGroup;
     sortInfo?: { direction: 'asc' | 'desc'; rank: number };
+    groupInfo?: { rule: ExplorerGroupRule; rank: number };
+    hasAnyGroups: boolean;
+    canAddSubgroup: boolean;
     hasCustomWidth: boolean;
     anchor: HTMLElement;
     onSort: (direction: 'asc' | 'desc' | null) => void;
+    onGroupPrimary: () => void;
+    onAddSubgroup: () => void;
+    onUpdateGroup: (rule: ExplorerGroupRule) => void;
+    onRemoveGroup: () => void;
     onApplyFilter: (predicate: ExplorerFilterPredicate) => string | null | void;
     onClearFilter: () => void;
     onOpenFilters: () => void;
@@ -66,7 +85,7 @@
     onResetWidth: () => void;
     onResetColumn: () => void;
     onHideColumn: () => void;
-    onClose: () => void;
+    onClose: (restoreFocus?: boolean) => void;
   } = $props();
 
   const id = $props.id();
@@ -111,6 +130,21 @@
     field.operators.find((item) => item.id === operatorId) ?? field.operators[0]
   );
 
+  const groupBuckets = $derived(compatibleGroupBuckets(field));
+  let bandWidthDraft = $state(
+    untrack(() => (groupInfo?.rule.width != null ? String(groupInfo.rule.width) : '10'))
+  );
+  let lastSyncedBandWidth = untrack(() =>
+    groupInfo?.rule.width != null ? String(groupInfo.rule.width) : ''
+  );
+  $effect(() => {
+    const incoming = groupInfo?.rule.width != null ? String(groupInfo.rule.width) : '';
+    if (incoming && incoming !== lastSyncedBandWidth) {
+      lastSyncedBandWidth = incoming;
+      bandWidthDraft = incoming;
+    }
+  });
+
   let aliasDraft = $state('');
   let lastSyncedAlias = '';
   $effect(() => {
@@ -136,11 +170,13 @@
   );
 
   function updatePosition() {
+    if (!anchor.isConnected) return;
     const rect = anchor.getBoundingClientRect();
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
+    const width = Math.min(popoverEl?.offsetWidth || POPOVER_WIDTH, vw - 16);
     const height = Math.min(popoverEl?.offsetHeight || 440, vh - 16);
-    const left = Math.max(8, Math.min(rect.right - POPOVER_WIDTH, vw - POPOVER_WIDTH - 8));
+    const left = Math.max(8, Math.min(rect.right - width, vw - width - 8));
     const preferredTop = rect.bottom + 6;
     const top = Math.max(8, Math.min(preferredTop, vh - height - 8));
     position = { top, left };
@@ -150,7 +186,7 @@
     updatePosition();
     popoverEl
       ?.querySelector<HTMLElement>(
-        `#${CSS.escape(`${id}-value`)}, #${CSS.escape(`${id}-operator`)}, #${CSS.escape(`${id}-alias`)}`
+        'button:not([aria-label="Close column options"]), input, select, [tabindex]:not([tabindex="-1"])'
       )
       ?.focus();
     const onWindowChange = () => updatePosition();
@@ -168,7 +204,7 @@
       if (!node.contains(event.target) && !anchor.contains(event.target)) {
         commitAlias();
         closing = true;
-        onClose();
+        onClose(false);
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -176,9 +212,7 @@
         event.preventDefault();
         event.stopPropagation();
         closing = true;
-        const target = anchor;
-        onClose();
-        target.focus();
+        onClose(true);
       }
     };
     document.addEventListener('pointerdown', onPointerDown);
@@ -246,9 +280,7 @@
       return;
     }
     closing = true;
-    const target = anchor;
-    onClose();
-    target.focus();
+    onClose(true);
   }
 
   function commitAlias() {
@@ -271,9 +303,14 @@
   function closeWithFocus() {
     commitAlias();
     closing = true;
-    const target = anchor;
-    onClose();
-    target.focus();
+    onClose(true);
+  }
+
+  function runAndClose(action: () => void, restoreFocus = true) {
+    commitAlias();
+    closing = true;
+    action();
+    onClose(restoreFocus);
   }
 
   const alignOptions: readonly { value: TableColumnAlign; label: string }[] = [
@@ -293,7 +330,7 @@
   bind:this={popoverEl}
   role="dialog"
   aria-label="Column options for {presentation.label}"
-  class="fixed z-40 grid max-h-[min(560px,calc(100vh-16px))] w-[284px] gap-2.5 overflow-y-auto rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-lg"
+  class="fixed z-40 grid max-h-[min(560px,calc(100vh-16px))] w-[284px] max-w-[calc(100vw-16px)] gap-2.5 overflow-y-auto rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-lg"
   style:top="{position.top}px"
   style:left="{position.left}px"
   {@attach dismissPopover}
@@ -322,8 +359,8 @@
 
   {#if field.sortable}
     <div class="grid gap-1">
-      <span class="text-xs font-medium text-muted-foreground">Sort</span>
-      <div class="flex flex-wrap gap-1">
+      <span class="text-xs font-medium text-muted-foreground" aria-hidden="true">Sort</span>
+      <div class="flex flex-wrap gap-1" role="group" aria-label="Sort direction">
         <Button
           type="button"
           variant="ghost"
@@ -332,11 +369,8 @@
             'h-7 flex-1 justify-start gap-1.5 px-2 text-xs',
             sortInfo?.direction === 'asc' && 'bg-primary/15 text-primary hover:text-primary'
           ]}
-          onclick={() => {
-            closing = true;
-            onSort('asc');
-            onClose();
-          }}
+          aria-pressed={sortInfo?.direction === 'asc'}
+          onclick={() => runAndClose(() => onSort('asc'))}
         >
           <ArrowUp class="size-3.5" aria-hidden="true" />Ascending
         </Button>
@@ -348,11 +382,8 @@
             'h-7 flex-1 justify-start gap-1.5 px-2 text-xs',
             sortInfo?.direction === 'desc' && 'bg-primary/15 text-primary hover:text-primary'
           ]}
-          onclick={() => {
-            closing = true;
-            onSort('desc');
-            onClose();
-          }}
+          aria-pressed={sortInfo?.direction === 'desc'}
+          onclick={() => runAndClose(() => onSort('desc'))}
         >
           <ArrowDown class="size-3.5" aria-hidden="true" />Descending
         </Button>
@@ -363,17 +394,145 @@
           variant="ghost"
           size="xs"
           class="h-7 justify-start gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
-          onclick={() => {
-            closing = true;
-            onSort(null);
-            onClose();
-          }}
+          onclick={() => runAndClose(() => onSort(null))}
         >
           <RotateCcw class="size-3.5" aria-hidden="true" />Clear sort
         </Button>
       {/if}
     </div>
   {/if}
+
+  <div class="grid gap-1.5">
+    <div class="flex items-center justify-between gap-2">
+      <span class="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+        <Layers class="size-3" aria-hidden="true" />Group
+      </span>
+      {#if groupInfo}
+        <span class="text-[11px] text-muted-foreground">
+          {groupInfo.rank === 1 ? 'Primary' : `Level ${groupInfo.rank}`}
+        </span>
+      {/if}
+    </div>
+    {#if groupInfo}
+      <div class="flex flex-wrap gap-1" role="group" aria-label="Group direction">
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          class={[
+            'h-7 flex-1 justify-start gap-1.5 px-2 text-xs',
+            groupInfo.rule.direction === 'asc' && 'bg-primary/15 text-primary hover:text-primary'
+          ]}
+          aria-pressed={groupInfo.rule.direction === 'asc'}
+          onclick={() => onUpdateGroup({ ...groupInfo.rule, direction: 'asc' })}
+        >
+          <ArrowUp class="size-3.5" aria-hidden="true" />Ascending
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          class={[
+            'h-7 flex-1 justify-start gap-1.5 px-2 text-xs',
+            groupInfo.rule.direction === 'desc' && 'bg-primary/15 text-primary hover:text-primary'
+          ]}
+          aria-pressed={groupInfo.rule.direction === 'desc'}
+          onclick={() => onUpdateGroup({ ...groupInfo.rule, direction: 'desc' })}
+        >
+          <ArrowDown class="size-3.5" aria-hidden="true" />Descending
+        </Button>
+      </div>
+      {#if groupBuckets.length > 1}
+        <div class="grid gap-1">
+          <Label for="{id}-group-bucket" class="text-xs text-muted-foreground">Group by</Label>
+          <NativeSelect
+            id="{id}-group-bucket"
+            size="sm"
+            class="w-full bg-card text-base sm:text-[13px]"
+            value={groupInfo.rule.width != null ? 'width' : (groupInfo.rule.bucket ?? 'exact')}
+            onchange={(event) => {
+              const next = applyGroupBucket(
+                groupInfo.rule,
+                event.currentTarget.value as ColumnGroupBucketValue,
+                groupInfo.rule.width ?? 10
+              );
+              if (next.width != null) {
+                bandWidthDraft = String(next.width);
+                lastSyncedBandWidth = bandWidthDraft;
+              }
+              onUpdateGroup(next);
+            }}
+          >
+            {#each groupBuckets as bucket (bucket.value)}
+              <option value={bucket.value}>{bucket.label}</option>
+            {/each}
+          </NativeSelect>
+        </div>
+        {#if groupInfo.rule.width != null && field.type === 'number'}
+          <div class="grid gap-1">
+            <Label for="{id}-group-width" class="text-xs text-muted-foreground">Band width</Label>
+            <Input
+              id="{id}-group-width"
+              type="number"
+              min="0.000001"
+              step="any"
+              class="h-8 bg-card text-base sm:text-[13px]"
+              bind:value={bandWidthDraft}
+              onkeydown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  const parsed = Number(bandWidthDraft);
+                  if (Number.isFinite(parsed) && parsed > 0) {
+                    lastSyncedBandWidth = String(parsed);
+                    onUpdateGroup({ ...groupInfo.rule, width: parsed });
+                  }
+                }
+              }}
+              onchange={() => {
+                const parsed = Number(bandWidthDraft);
+                if (Number.isFinite(parsed) && parsed > 0) {
+                  lastSyncedBandWidth = String(parsed);
+                  onUpdateGroup({ ...groupInfo.rule, width: parsed });
+                }
+              }}
+            />
+          </div>
+        {/if}
+      {/if}
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        class="h-7 justify-start gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+        onclick={() => runAndClose(onRemoveGroup)}
+      >
+        <RotateCcw class="size-3.5" aria-hidden="true" />Clear grouping
+      </Button>
+    {:else}
+      <div class="grid gap-1">
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          class="h-7 justify-start gap-1.5 px-2 text-xs"
+          onclick={() => runAndClose(onGroupPrimary)}
+        >
+          <Layers class="size-3.5" aria-hidden="true" />Group by {presentation.label}
+        </Button>
+        {#if hasAnyGroups && canAddSubgroup}
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            class="h-7 justify-start gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+            onclick={() => runAndClose(onAddSubgroup)}
+          >
+            <Layers class="size-3.5" aria-hidden="true" />Add as subgroup
+          </Button>
+        {/if}
+      </div>
+    {/if}
+  </div>
 
   {#if field.operators.length > 0}
     <form class="grid gap-2" onsubmit={submitFilter}>
@@ -388,7 +547,7 @@
           class="h-auto px-1 text-xs"
           onclick={() => {
             closing = true;
-            onClose();
+            onClose(false);
             onOpenFilters();
           }}
         >
@@ -505,13 +664,7 @@
             variant="secondary"
             size="sm"
             class="h-7 px-2.5 text-xs font-semibold"
-            onclick={() => {
-              closing = true;
-              const target = anchor;
-              onClearFilter();
-              onClose();
-              target.focus();
-            }}
+            onclick={() => runAndClose(onClearFilter)}
           >
             Clear filter
           </Button>
@@ -520,9 +673,7 @@
     </form>
   {/if}
 
-  {#if field.sortable || field.operators.length > 0}
-    <Separator />
-  {/if}
+  <Separator />
 
   <form
     class="grid gap-1"
@@ -659,11 +810,7 @@
       variant="ghost"
       size="xs"
       class="h-7 justify-start gap-1.5 px-2 text-xs"
-      onclick={() => {
-        closing = true;
-        onFitToContents();
-        onClose();
-      }}
+      onclick={() => runAndClose(onFitToContents)}
     >
       <Maximize2 class="size-3.5" aria-hidden="true" />Fit to contents
     </Button>
@@ -673,11 +820,7 @@
         variant="ghost"
         size="xs"
         class="h-7 justify-start gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
-        onclick={() => {
-          closing = true;
-          onResetWidth();
-          onClose();
-        }}
+        onclick={() => runAndClose(onResetWidth)}
       >
         <RotateCcw class="size-3.5" aria-hidden="true" />Reset width
       </Button>
@@ -688,11 +831,7 @@
         variant="ghost"
         size="xs"
         class="h-7 justify-start gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
-        onclick={() => {
-          closing = true;
-          onResetColumn();
-          onClose();
-        }}
+        onclick={() => runAndClose(onResetColumn)}
       >
         <RotateCcw class="size-3.5" aria-hidden="true" />Reset column
       </Button>
@@ -703,11 +842,7 @@
         variant="ghost"
         size="xs"
         class="h-7 justify-start gap-1.5 px-2 text-xs text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-        onclick={() => {
-          closing = true;
-          onHideColumn();
-          onClose();
-        }}
+        onclick={() => runAndClose(onHideColumn, false)}
       >
         <EyeOff class="size-3.5" aria-hidden="true" />Hide column
       </Button>
