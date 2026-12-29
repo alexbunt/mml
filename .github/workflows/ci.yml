@@ -48,8 +48,20 @@ jobs:
       - name: Typecheck app
         run: bun run check
 
-      - name: Run unit tests
-        run: bun test
+      - name: Run unit tests with coverage
+        run: bun test --coverage --coverage-reporter=text --coverage-reporter=lcov
+
+      - name: Write unit coverage summary
+        if: ${{ !cancelled() && hashFiles('coverage/lcov.info') != '' }}
+        run: bun scripts/ci-summary.ts lcov coverage/lcov.info "Unit Test Coverage"
+
+      - name: Upload unit coverage report
+        if: ${{ !cancelled() && hashFiles('coverage/lcov.info') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: unit-coverage
+          path: coverage/lcov.info
+          retention-days: 30
 
   build:
     name: Build production bundle
@@ -71,6 +83,16 @@ jobs:
 
       - name: Build production bundle
         run: bun run build
+
+      - name: Analyze SPA bundle size
+        run: bun scripts/ci-summary.ts bundle build/client bundle-stats.json
+
+      - name: Upload bundle stats
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: bundle-stats
+          path: bundle-stats.json
+          retention-days: 30
 
       - name: Upload production bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -257,7 +279,7 @@ jobs:
         run: |
           BETTER_AUTH_SECRET="$(openssl rand -hex 32)"
           export BETTER_AUTH_SECRET
-          bun --preload ./e2e/tmdb-fixture.ts ./build &
+          bun --preload ./e2e/tmdb-fixture.ts ./build > integration-server.log 2>&1 &
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT
           for _ in $(seq 1 30); do
@@ -266,8 +288,32 @@ jobs:
             fi
             sleep 1
           done
-          curl -fsS http://localhost:5173/ >/dev/null
-          bun test
+          if ! curl -fsS http://localhost:5173/ >/dev/null; then
+            tail -n 40 integration-server.log >&2 || true
+            exit 1
+          fi
+          bun test --coverage --coverage-reporter=text --coverage-reporter=lcov
+
+      - name: Write integration coverage summary
+        if: ${{ !cancelled() && hashFiles('coverage/lcov.info') != '' }}
+        run: bun scripts/ci-summary.ts lcov coverage/lcov.info "Integration & Unit Test Coverage"
+
+      - name: Upload integration coverage report
+        if: ${{ !cancelled() && hashFiles('coverage/lcov.info') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: integration-coverage
+          path: coverage/lcov.info
+          retention-days: 30
+
+      - name: Upload integration server logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: integration-server-log
+          path: integration-server.log
+          if-no-files-found: ignore
+          retention-days: 30
 
   compose-smoke:
     name: Docker Compose backup & restore smoke test
@@ -282,7 +328,18 @@ jobs:
           persist-credentials: false
 
       - name: Run Compose smoke test
+        env:
+          COMPOSE_SMOKE_LOG_FILE: compose-smoke.log
         run: bash test/compose-smoke.sh
+
+      - name: Upload Compose smoke logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: compose-smoke-log
+          path: compose-smoke.log
+          if-no-files-found: ignore
+          retention-days: 30
 
   docker:
     name: Docker build & image scan
@@ -308,6 +365,57 @@ jobs:
           tags: mml:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Generate Docker SBOM (CycloneDX)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: mml:ci
+          format: cyclonedx
+          output: sbom.cdx.json
+          exit-code: '0'
+
+      - name: Upload Docker SBOM
+        if: ${{ !cancelled() && hashFiles('sbom.cdx.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: docker-sbom
+          path: sbom.cdx.json
+          retention-days: 30
+
+      - name: Generate full Trivy report
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: mml:ci
+          format: json
+          output: trivy-report.json
+          exit-code: '0'
+          vuln-type: os,library
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+
+      - name: Upload full Trivy report
+        if: ${{ !cancelled() && hashFiles('trivy-report.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: trivy-report
+          path: trivy-report.json
+          retention-days: 30
+
+      - name: Write Trivy vulnerability summary
+        if: ${{ !cancelled() && hashFiles('trivy-report.json') != '' }}
+        run: |
+          {
+            echo "## Docker Image Vulnerabilities (Trivy)"
+            echo ""
+            echo "| Severity | Total | Fixable | Unfixed |"
+            echo "| --- | ---: | ---: | ---: |"
+            jq -r '
+              [.Results[]?.Vulnerabilities[]?] as $v |
+              ["CRITICAL","HIGH","MEDIUM","LOW","UNKNOWN"][] as $s |
+              ($v | map(select(.Severity == $s))) as $g |
+              ($g | map(select((.FixedVersion // "") != "")) | length) as $fix |
+              "| \($s) | \($g | length) | \($fix) | \(($g | length) - $fix) |"
+            ' trivy-report.json
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Generate Trivy SARIF report
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0

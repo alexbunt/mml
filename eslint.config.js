@@ -11,6 +11,7 @@ export default ts.config(
       '.direnv/**',
       '.svelte-kit/**',
       'build/**',
+      'coverage/**',
       'drizzle/**',
       'node_modules/**'
     ]

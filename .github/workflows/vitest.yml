@@ -26,4 +26,8 @@ jobs:
         with:
           bun-version-file: package.json
       - run: bun install --frozen-lockfile
-      - run: bun run test:vitest
+      - name: Run Vitest
+        run: bun run test:vitest --reporter=default --reporter=json --outputFile=vitest-results.json
+      - name: Write Vitest summary
+        if: ${{ !cancelled() && hashFiles('vitest-results.json') != '' }}
+        run: bun scripts/ci-summary.ts vitest vitest-results.json

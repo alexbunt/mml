@@ -21,9 +21,21 @@
   <a href="https://github.com/alexbunt/mml/actions/workflows/vitest.yml">
     <img src="https://github.com/alexbunt/mml/actions/workflows/vitest.yml/badge.svg" alt="Vitest" />
   </a>
-  <a href="LICENSE">
-    <img src="https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg" alt="License: AGPL-3.0-only" />
+  <a href="https://scorecard.dev/viewer/?uri=github.com/alexbunt/mml">
+    <img src="https://api.scorecard.dev/projects/github.com/alexbunt/mml/badge" alt="OpenSSF Scorecard" />
   </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/github/license/alexbunt/mml" alt="License" />
+  </a>
+  <a href="https://github.com/alexbunt/mml/commits/main">
+    <img src="https://img.shields.io/github/last-commit/alexbunt/mml" alt="Last commit" />
+  </a>
+  <a href="https://github.com/alexbunt/mml/issues">
+    <img src="https://img.shields.io/github/issues/alexbunt/mml" alt="Open issues" />
+  </a>
+</p>
+
+<p align="center">
   <img src="https://img.shields.io/badge/runtime-Bun-f472b6.svg" alt="Runtime: Bun" />
   <img src="https://img.shields.io/badge/SvelteKit-3%20%2F%20Svelte%205-ff3e00.svg" alt="SvelteKit 3 / Svelte 5" />
   <img src="https://img.shields.io/badge/PostgreSQL-17-336791.svg" alt="PostgreSQL 17" />
@@ -112,6 +124,8 @@ devenv up
 ```
 
 `devenv up` starts a local PostgreSQL 19 instance over Unix socket, generates a persistent `BETTER_AUTH_SECRET` in `$DEVENV_STATE/auth-secret`, applies Drizzle migrations, and launches Vite at **http://localhost:5173**. Existing PostgreSQL 17 data requires a PostgreSQL major-version upgrade or dump and restore before use with PostgreSQL 19.
+
+To stop devenv and **permanently delete its local PostgreSQL database**, run `devenv shell -- reset-dev-db`. Run `devenv up` afterward to recreate the database. Other devenv state, including the auth secret, is preserved.
 
 The development shell's Bun version is pinned by `devenv.lock`; CI uses the `packageManager` version in `package.json`. Check both when updating either pin; they may differ between updates.
 

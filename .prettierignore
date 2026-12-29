@@ -3,6 +3,7 @@
 .direnv/
 .svelte-kit/
 build/
+coverage/
 drizzle/
 node_modules/
 bun.lock

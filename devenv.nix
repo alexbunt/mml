@@ -14,6 +14,21 @@ in
   };
   env.PGDATABASE = "mml";
 
+  scripts.reset-dev-db = {
+    description = "Stop devenv processes and delete the local PostgreSQL data";
+    exec = ''
+      set -eu
+      output=$(devenv processes down 2>&1) || {
+        case "$output" in
+          *"No process manager is running"*) ;;
+          *) printf '%s\n' "$output" >&2; exit 1 ;;
+        esac
+      }
+      rm -rf -- "$DEVENV_STATE/postgres"
+      echo "Development database deleted. Run devenv up to recreate it."
+    '';
+  };
+
   processes.web = {
     after = [ "devenv:processes:postgres" ];
     ports.http = lib.mkIf config.devenv.isTesting { allocate = 25173; };
