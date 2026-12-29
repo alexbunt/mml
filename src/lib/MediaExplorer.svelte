@@ -41,7 +41,7 @@
     removeSortRule,
     reorderSorts
   } from './explorer-status';
-  import type { Library } from './library.svelte';
+  import { isCustomFieldValueRecord, type Library } from './library.svelte';
   import {
     customFieldApplies,
     customFieldValueSchema,
@@ -282,7 +282,11 @@
       }
       delete customDrafts[key];
       closeCell();
-      await library.refresh(false);
+      if (isCustomFieldValueRecord(data?.value) && library.applyCustomFieldValue) {
+        library.applyCustomFieldValue(data.value);
+      } else {
+        await library.refresh(false);
+      }
     } catch (error) {
       draft.error = error instanceof Error ? error.message : 'Could not save custom field.';
     } finally {

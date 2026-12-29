@@ -114,6 +114,7 @@ function makeLibrary(
     setEpisodeWatched,
     watchEpisodeAgain,
     markSeasonWatched,
+    applyCustomFieldValue: vi.fn<Library['applyCustomFieldValue']>(() => true),
     saveEntryTracking: saveEntryTracking as unknown as Library['saveEntryTracking']
   };
   return {
@@ -1828,10 +1829,12 @@ describe('Editor.svelte', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Manage custom fields' }));
     await vi.waitFor(() => expect(openCustomFields).toHaveBeenCalledTimes(1));
 
-    // Now closing succeeds cleanly without touching Tracking.
+    // Now closing succeeds cleanly without touching Tracking or forcing full refreshes.
     await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
     expect(saveEntryTracking).not.toHaveBeenCalled();
+    expect(library.applyCustomFieldValue).toHaveBeenCalled();
+    expect(library.refresh).not.toHaveBeenCalled();
 
     // Reopening the modal with saved values shows no Undo buttons.
     cleanup();

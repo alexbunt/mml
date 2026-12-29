@@ -36,11 +36,7 @@ async function readOverrides(tx: Pick<DbTransaction, 'select'>, userId: string) 
 }
 
 export const GET: RequestHandler = async ({ locals }) => {
-  const userId = locals.user!.id;
-  return db.transaction(async (tx) => {
-    await lockExplorersOwner(tx, userId);
-    return Response.json(await readOverrides(tx, userId));
-  });
+  return Response.json(await readOverrides(db, locals.user!.id));
 };
 
 export const PUT: RequestHandler = async ({ request, locals }) => {

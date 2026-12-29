@@ -48,7 +48,7 @@
     };
     disabled?: boolean;
     standalone?: boolean;
-    onchange?: () => void | Promise<void>;
+    onchange?: (saved?: CustomFieldValueRecord) => void | Promise<void>;
     onstate?: (state: CustomFieldsState) => void;
     onmanage?: () => void;
   } = $props();
@@ -620,7 +620,7 @@
         } else {
           row.status = 'Saved';
         }
-        await onchange?.();
+        await onchange?.(saved);
         return true;
       } catch (cause) {
         if (!active) return false;

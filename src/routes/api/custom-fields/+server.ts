@@ -98,12 +98,14 @@ export const GET: RequestHandler = async ({ url, locals }) => {
   const parsed = raw === null ? null : uuidSchema.safeParse(raw);
   if (parsed && !parsed.success) return jsonError('Invalid entry ID.', 400);
   const entryId = parsed?.success ? parsed.data : undefined;
-  return db.transaction(async (tx) => {
-    await lockCustomFieldsOwner(tx, locals.user!.id);
-    const result = await readCustomFields(tx, locals.user!.id, entryId);
-    if (!result) return jsonError('Entry not found.', 404);
-    return Response.json(result);
-  });
+  return db.transaction(
+    async (tx) => {
+      const result = await readCustomFields(tx, locals.user!.id, entryId);
+      if (!result) return jsonError('Entry not found.', 404);
+      return Response.json(result);
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' }
+  );
 };
 
 export const POST: RequestHandler = async ({ request, locals }) => {

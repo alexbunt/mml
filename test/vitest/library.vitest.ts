@@ -1387,4 +1387,115 @@ describe('Library ETag / 304 and focus refresh coalescing', () => {
       stop();
     }
   });
+
+  it('patches customValueRecords incrementally, ignores stale versions, guards inactive state, and supersedes in-flight refreshes while preserving ETags', async () => {
+    const fieldId = '33333333-3333-4333-8333-333333333333';
+    const staleCustom = Promise.withResolvers<Response>();
+    let customCalls = 0;
+    const seenCatalogIfNoneMatch: Array<string | null> = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input);
+        const headers = new Headers(init?.headers);
+        if (path === '/api/catalog') {
+          const inm = headers.get('If-None-Match');
+          seenCatalogIfNoneMatch.push(inm);
+          if (inm === 'W/"catalog-1"') {
+            return new Response(null, { status: 304, headers: { etag: 'W/"catalog-1"' } });
+          }
+          return Response.json([entry], { headers: { etag: 'W/"catalog-1"' } });
+        }
+        if (path === '/api/tracking') {
+          if (headers.get('If-None-Match') === 'W/"tracking-1"') {
+            return new Response(null, { status: 304, headers: { etag: 'W/"tracking-1"' } });
+          }
+          return Response.json([{ entry, tracking }], { headers: { etag: 'W/"tracking-1"' } });
+        }
+        if (path === '/api/custom-fields') {
+          customCalls += 1;
+          if (customCalls === 2) return staleCustom.promise;
+          return Response.json({
+            definitions: [],
+            values: [{ entryId: entry.id, fieldId, value: 'Initial', version: 0 }]
+          });
+        }
+        if (path === '/api/explorers/fields') return Response.json({ overrides: {} });
+        if (path === '/api/explorers/presets?kind=filter')
+          return Response.json({ kind: 'filter', revision: 1, defaultId: null, presets: [] });
+        if (path === '/api/explorers/presets?kind=display')
+          return Response.json({ kind: 'display', revision: 1, defaultId: null, presets: [] });
+        if (path === '/api/explorers/layout') return Response.json({ revision: 1, explorers: [] });
+        return Response.json([]);
+      })
+    );
+
+    const library = new Library('user-a');
+    const stop = library.start();
+    try {
+      await vi.waitFor(() => expect(library.loading).toBe(false));
+      expect(library.customValues.get(entry.id)?.get(fieldId)).toBe('Initial');
+
+      // Start a refresh that hangs on custom-fields, then apply a confirmed write.
+      const inFlight = library.refresh(false);
+      expect(
+        library.applyCustomFieldValue({
+          entryId: entry.id,
+          fieldId,
+          value: 'Confirmed',
+          version: 1
+        })
+      ).toBe(true);
+      expect(library.customValues.get(entry.id)?.get(fieldId)).toBe('Confirmed');
+
+      // Stale receipt replay with older version must not regress the confirmed value.
+      expect(
+        library.applyCustomFieldValue({
+          entryId: entry.id,
+          fieldId,
+          value: 'Old replay',
+          version: 0
+        })
+      ).toBe(true);
+      expect(library.customValues.get(entry.id)?.get(fieldId)).toBe('Confirmed');
+
+      // When the older in-flight refresh settles with stale data, it must not clobber Confirmed.
+      staleCustom.resolve(
+        Response.json({
+          definitions: [],
+          values: [{ entryId: entry.id, fieldId, value: 'Stale snapshot', version: 0 }]
+        })
+      );
+      await inFlight;
+      expect(library.customValues.get(entry.id)?.get(fieldId)).toBe('Confirmed');
+
+      // Inserting a second field appends without clearing catalog/tracking ETags.
+      const secondFieldId = '44444444-4444-4444-8444-444444444444';
+      expect(
+        library.applyCustomFieldValue({
+          entryId: entry.id,
+          fieldId: secondFieldId,
+          value: 42,
+          version: 0
+        })
+      ).toBe(true);
+      expect(library.customValues.get(entry.id)?.get(secondFieldId)).toBe(42);
+
+      await library.refresh(false);
+      expect(seenCatalogIfNoneMatch.at(-1)).toBe('W/"catalog-1"');
+    } finally {
+      stop();
+    }
+
+    // Inactive library ignores incremental updates.
+    expect(
+      library.applyCustomFieldValue({
+        entryId: entry.id,
+        fieldId,
+        value: 'After stop',
+        version: 2
+      })
+    ).toBe(false);
+  });
 });

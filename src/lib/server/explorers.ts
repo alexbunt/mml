@@ -46,6 +46,18 @@ export async function readExplorer(
   return row ? explorerInstanceSchema.parse(row) : null;
 }
 
+export async function readExistingExplorers(
+  tx: Pick<DbTransaction, 'select'>,
+  userId: string
+): Promise<ExplorerInstance[] | null> {
+  const [layout] = await tx
+    .select({ revision: explorerLayouts.revision })
+    .from(explorerLayouts)
+    .where(eq(explorerLayouts.userId, userId));
+  if (!layout) return null;
+  return selectExplorers(tx, userId);
+}
+
 export async function ensureExplorers(
   tx: DbTransaction,
   userId: string

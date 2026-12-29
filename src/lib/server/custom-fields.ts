@@ -8,7 +8,7 @@ import {
 import {
   accessibleEntry,
   isAccessibleInAncestors,
-  lockCatalogAncestors
+  readCatalogAncestors
 } from './catalog-visibility';
 import { lockAdvisory, type DbTransaction } from './db';
 import {
@@ -128,7 +128,7 @@ export async function readCustomFields(tx: DbTransaction, userId: string, entryI
   const ids = [
     ...new Set([...candidates.map((value) => value.entryId), ...(entryId ? [entryId] : [])])
   ];
-  const entries = ids.length ? await lockCatalogAncestors(tx, ids) : new Map();
+  const entries = ids.length ? await readCatalogAncestors(tx, ids) : new Map();
   if (entryId && !isAccessibleInAncestors(entryId, entries)) return null;
 
   const definitions = await definitionsWithCounts(tx, userId);

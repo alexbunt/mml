@@ -90,12 +90,12 @@ export async function ensureExplorerPresets(
   return inserted;
 }
 
-export async function readExplorerPresetState<K extends ExplorerPresetKind>(
-  tx: DbTransaction,
+async function selectExplorerPresetState<K extends ExplorerPresetKind>(
+  tx: Pick<DbTransaction, 'select'>,
   userId: string,
-  kind: K
+  kind: K,
+  preferences: PresetPreferencesRow
 ): Promise<ExplorerPresetState<K>> {
-  const preferences = await ensureExplorerPresets(tx, userId, kind);
   const presets = await tx
     .select({
       id: explorerPresets.id,
@@ -116,6 +116,30 @@ export async function readExplorerPresetState<K extends ExplorerPresetKind>(
       ? filterPresetStateSchema.parse(payload)
       : displayPresetStateSchema.parse(payload)
   ) as ExplorerPresetState<K>;
+}
+
+export async function readExistingExplorerPresetState<K extends ExplorerPresetKind>(
+  tx: Pick<DbTransaction, 'select'>,
+  userId: string,
+  kind: K
+): Promise<ExplorerPresetState<K> | null> {
+  const [preferences] = await tx
+    .select()
+    .from(explorerPresetPreferences)
+    .where(
+      and(eq(explorerPresetPreferences.userId, userId), eq(explorerPresetPreferences.kind, kind))
+    );
+  if (!preferences) return null;
+  return selectExplorerPresetState(tx, userId, kind, preferences);
+}
+
+export async function readExplorerPresetState<K extends ExplorerPresetKind>(
+  tx: DbTransaction,
+  userId: string,
+  kind: K
+): Promise<ExplorerPresetState<K>> {
+  const preferences = await ensureExplorerPresets(tx, userId, kind);
+  return selectExplorerPresetState(tx, userId, kind, preferences);
 }
 
 async function selectDefaultPreset(tx: DbTransaction, userId: string, kind: ExplorerPresetKind) {

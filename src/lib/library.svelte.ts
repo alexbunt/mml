@@ -50,6 +50,19 @@ export type CustomFieldValueRecord = {
   version: number;
 };
 
+export function isCustomFieldValueRecord(value: unknown): value is CustomFieldValueRecord {
+  if (!value || typeof value !== 'object') return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.entryId === 'string' &&
+    typeof record.fieldId === 'string' &&
+    typeof record.version === 'number' &&
+    Number.isInteger(record.version) &&
+    record.version >= 0 &&
+    'value' in record
+  );
+}
+
 type LayoutAction =
   | { kind: 'add'; id: string; name: string }
   | { kind: 'rename'; id: string; name: string }
@@ -571,6 +584,30 @@ export class Library {
     this.failedWriteKey = undefined;
     this.retryableWrite = false;
     return send();
+  }
+
+  applyCustomFieldValue(record: CustomFieldValueRecord): boolean {
+    if (!this.active) return false;
+    const normalized: CustomFieldValueRecord = {
+      entryId: record.entryId.toLowerCase(),
+      fieldId: record.fieldId.toLowerCase(),
+      value: structuredClone(record.value),
+      version: record.version
+    };
+    const index = this.customValueRecords.findIndex(
+      (item) => item.entryId === normalized.entryId && item.fieldId === normalized.fieldId
+    );
+    if (index >= 0) {
+      if (this.customValueRecords[index].version > normalized.version) return true;
+      const next = [...this.customValueRecords];
+      next[index] = normalized;
+      this.customValueRecords = next;
+    } else {
+      this.customValueRecords = [...this.customValueRecords, normalized];
+    }
+    ++this.generation;
+    this.activeRefresh = null;
+    return true;
   }
 
   private applyItems(items: LibraryEntry[]) {
