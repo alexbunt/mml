@@ -47,6 +47,7 @@ function presetRow(dialog: Locator, kind: 'filter' | 'display', title: string) {
 async function presetAction(dialog: Locator, title: string, action: string) {
   await dialog.getByRole('button', { name: `Actions for ${title}`, exact: true }).click();
   await dialog
+    .page()
     .getByRole('menu', { name: `${title} actions` })
     .getByRole('menuitem', { name: action, exact: true })
     .click();

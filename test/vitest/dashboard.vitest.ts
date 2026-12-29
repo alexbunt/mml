@@ -2073,16 +2073,15 @@ describe('Dashboard.svelte', () => {
     });
     await fireEvent.click(onlyUntrackedActions);
     await fireEvent.click(
-      within(manageDialog.getByRole('menu', { name: 'Only untracked actions' })).getByRole(
-        'menuitem',
-        { name: 'Rename' }
-      )
+      within(screen.getByRole('menu', { name: 'Only untracked actions' })).getByRole('menuitem', {
+        name: 'Rename'
+      })
     );
     const renameInput = manageDialog.getByRole('textbox', { name: 'Preset title' });
     await fireEvent.keyDown(renameInput, { key: 'Escape' });
     await vi.waitFor(() => expect(document.activeElement).toBe(onlyUntrackedActions));
     await fireEvent.click(onlyUntrackedActions);
-    const rowMenu = within(manageDialog.getByRole('menu', { name: 'Only untracked actions' }));
+    const rowMenu = within(screen.getByRole('menu', { name: 'Only untracked actions' }));
     await fireEvent.click(rowMenu.getByRole('menuitem', { name: 'Delete' }));
     await vi.waitFor(() =>
       expect(manageDialog.queryByRole('button', { name: 'Actions for Only untracked' })).toBeNull()
@@ -2294,19 +2293,17 @@ describe('Dashboard.svelte', () => {
     const manageDialog = within(screen.getByRole('dialog', { name: 'Manage display presets' }));
     await fireEvent.click(manageDialog.getByRole('button', { name: 'Actions for Compact table' }));
     await fireEvent.click(
-      within(manageDialog.getByRole('menu', { name: 'Compact table actions' })).getByRole(
-        'menuitem',
-        { name: 'View settings' }
-      )
+      within(screen.getByRole('menu', { name: 'Compact table actions' })).getByRole('menuitem', {
+        name: 'View settings'
+      })
     );
     expect(manageDialog.getByRole('heading', { name: 'Settings for Compact table' })).toBeTruthy();
     await fireEvent.click(manageDialog.getByRole('button', { name: 'Back to display presets' }));
     await fireEvent.click(manageDialog.getByRole('button', { name: 'Actions for Compact table' }));
     await fireEvent.click(
-      within(manageDialog.getByRole('menu', { name: 'Compact table actions' })).getByRole(
-        'menuitem',
-        { name: 'Delete' }
-      )
+      within(screen.getByRole('menu', { name: 'Compact table actions' })).getByRole('menuitem', {
+        name: 'Delete'
+      })
     );
     await vi.waitFor(() =>
       expect(manageDialog.queryByRole('button', { name: 'Actions for Compact table' })).toBeNull()
