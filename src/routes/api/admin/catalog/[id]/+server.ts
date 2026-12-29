@@ -1,7 +1,8 @@
 import type { RequestHandler } from '@sveltejs/kit';
-import { inArray, or, sql } from 'drizzle-orm';
+import { eq, inArray, or, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { withAdministrator } from '#lib/server/admin.ts';
-import { jsonError, uuidSchema } from '#lib/server/api.ts';
+import { jsonError, parseJsonBody, uuidSchema } from '#lib/server/api.ts';
 import { lockCatalogClaims } from '#lib/server/catalog.ts';
 import { lockCatalogAncestors } from '#lib/server/catalog-visibility.ts';
 import { lockCatalogRemoval } from '#lib/server/db.ts';
@@ -16,6 +17,23 @@ import {
   ownership,
   tracking
 } from '#lib/server/movie-schema.ts';
+
+export const PATCH: RequestHandler = async ({ params, locals, request }) =>
+  withAdministrator(locals.user!.id, async (tx) => {
+    const id = uuidSchema.safeParse(params.id);
+    if (!id.success) return jsonError('Entry not found.', 404);
+    const body = await parseJsonBody(request, z.strictObject({ blocked: z.boolean() }));
+    if (!body.ok) return body.response;
+    const ancestors = await lockCatalogAncestors(tx, [id.data], { shareLock: false });
+    const entry = ancestors.get(id.data);
+    if (!entry) return jsonError('Entry not found.', 404);
+    if (entry.blocked !== body.data.blocked)
+      await tx
+        .update(catalog)
+        .set({ blocked: body.data.blocked, revision: sql`${catalog.revision} + 1` })
+        .where(eq(catalog.id, id.data));
+    return new Response(null, { status: 204 });
+  });
 
 export const DELETE: RequestHandler = async ({ params, locals }) =>
   withAdministrator(locals.user!.id, async (tx) => {

@@ -1937,7 +1937,7 @@ describe('Editor.svelte', () => {
     const { library, request } = makeLibrary({ catalog: [movie.entry] });
     render(Editor, { library, initial: movie, administrator: true, close: vi.fn() });
 
-    const permRemove = screen.getByRole('button', { name: 'Permanently remove' });
+    const permRemove = screen.getByRole('button', { name: 'Remove' });
     const correct = screen.getByRole('button', { name: 'Correct shared details' });
     const refresh = screen.getByRole('button', { name: 'Refresh from TMDB' });
     const untrack = screen.getByRole('button', { name: 'Remove movie' });
@@ -1955,7 +1955,7 @@ describe('Editor.svelte', () => {
 
     // Actions bar stays available across tabs (e.g., Tracking).
     await fireEvent.click(screen.getByRole('tab', { name: 'Tracking' }));
-    expect(screen.getByRole('button', { name: 'Permanently remove' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Refresh from TMDB' })).toBeTruthy();
 
     // Refreshing from upstream also reloads shared metadata.

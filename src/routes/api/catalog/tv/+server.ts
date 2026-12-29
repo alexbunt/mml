@@ -21,7 +21,12 @@ import {
   reconcileTmdbSeason,
   reconcileTmdbSeries
 } from '#lib/server/catalog.ts';
-import { lockCatalogAncestors } from '#lib/server/catalog-visibility.ts';
+import {
+  isAccessibleInAncestors,
+  lockCatalogAncestors,
+  unblockedCatalogCondition
+} from '#lib/server/catalog-visibility.ts';
+import { isCandidateBlocked } from '#lib/server/candidate-blocks.ts';
 import { catalogSeenAt, removedSince } from '#lib/server/catalog-removal.ts';
 import { db, lockAdvisory } from '#lib/server/db.ts';
 import { catalog, catalogMutations, catalogRemovedReferences } from '#lib/server/movie-schema.ts';
@@ -151,6 +156,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
           throw new ImportConflict('Mutation ID already used for a different operation.', 409);
         const ancestors = await lockCatalogAncestors(tx, [previous.entryId]);
         if (!ancestors.has(previous.entryId)) throw new ImportConflict('Entry not found.', 404);
+        if (!isAccessibleInAncestors(previous.entryId, ancestors))
+          throw new ImportConflict('Catalog entry is blocked.', 409);
         const [saved] = await tx
           .select(catalogEntryColumns)
           .from(catalog)
@@ -160,7 +167,13 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         const seasonRows = await tx
           .select(catalogBaseColumns)
           .from(catalog)
-          .where(and(eq(catalog.parentId, entry.id), eq(catalog.format, 'season')));
+          .where(
+            and(
+              eq(catalog.parentId, entry.id),
+              eq(catalog.format, 'season'),
+              unblockedCatalogCondition
+            )
+          );
         const seasons = (await hydrateCatalogEntries(tx, seasonRows)) as SeasonEntry[];
         seasons.sort((a, b) => a.metadata.number - b.metadata.number);
         const episodeRows = seasons.length
@@ -173,7 +186,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
                     catalog.parentId,
                     seasons.map((season) => season.id)
                   ),
-                  eq(catalog.format, 'episode')
+                  eq(catalog.format, 'episode'),
+                  unblockedCatalogCondition
                 )
               )
           : [];
@@ -214,6 +228,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
           season.episodes.flatMap((episode) => episode.references)
         )
       ]);
+      if (await isCandidateBlocked(tx, detail.series))
+        throw new ImportConflict('Catalog candidate is blocked.', 409);
       if (await removedSince(tx, [], [reference], catalogSeenAt(request)))
         throw new ImportConflict('Catalog entry was removed. Refresh and try again.', 409);
       const [removed] = await tx

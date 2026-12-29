@@ -34,12 +34,26 @@ it('requires confirmation before permanent removal', async () => {
   const request = vi.fn(async () => new Response(null, { status: 204 }));
   const onremoved = vi.fn(async () => {});
   render(CatalogAdmin, { entry, request, onupdated: async () => {}, onremoved });
-  await fireEvent.click(screen.getByRole('button', { name: 'Permanently remove' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
   expect(request).not.toHaveBeenCalled();
   expect(screen.getByText(/cannot be undone/i)).toBeTruthy();
-  await fireEvent.click(screen.getByRole('button', { name: 'Confirm permanent removal' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
   await vi.waitFor(() => expect(onremoved).toHaveBeenCalledOnce());
   expect(request).toHaveBeenCalledWith(`admin/catalog/${entry.id}`, { method: 'DELETE' });
+});
+
+it('blocks without deleting the entry', async () => {
+  const request = vi.fn(async () => new Response(null, { status: 204 }));
+  const onremoved = vi.fn(async () => {});
+  render(CatalogAdmin, { entry, request, onupdated: async () => {}, onremoved });
+  await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Block' }));
+  await vi.waitFor(() => expect(onremoved).toHaveBeenCalledOnce());
+  expect(request).toHaveBeenCalledWith(`admin/catalog/${entry.id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ blocked: true })
+  });
 });
 
 it('supports compact icon buttons and reports errors via onerror', async () => {
@@ -53,7 +67,7 @@ it('supports compact icon buttons and reports errors via onerror', async () => {
     onupdated: async () => {},
     onremoved: async () => {}
   });
-  expect(screen.getByRole('button', { name: 'Permanently remove' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy();
   await fireEvent.click(screen.getByRole('button', { name: 'Correct shared details' }));
   await vi.waitFor(() =>
     expect(onerror).toHaveBeenCalledWith('Could not load Catalog corrections.')

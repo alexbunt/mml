@@ -26,7 +26,12 @@ import {
   type SeriesEntry
 } from '../tv';
 import { db, lockCatalogRemoval, type DbExecutor } from './db';
-import { isAccessibleInAncestors, lockCatalogAncestors } from './catalog-visibility';
+import {
+  isAccessibleInAncestors,
+  lockCatalogAncestors,
+  unblockedCatalogCondition
+} from './catalog-visibility';
+import { isCandidateBlocked } from './candidate-blocks';
 import {
   catalog,
   catalogReferences,
@@ -371,7 +376,11 @@ export async function writeCatalogEntry(tx: DbExecutor, proposed: CatalogEntry) 
   if (visibilityIds.length) {
     const ancestors = await lockCatalogAncestors(tx, visibilityIds);
     if (visibilityIds.some((entryId) => !isAccessibleInAncestors(entryId, ancestors)))
-      return { message: 'Entry not found.', status: 404 } as const;
+      return visibilityIds.some(
+        (entryId) => ancestors.has(entryId) && !isAccessibleInAncestors(entryId, ancestors)
+      )
+        ? ({ message: 'Entry is blocked. Refresh and try again.', status: 409 } as const)
+        : ({ message: 'Entry not found.', status: 404 } as const);
   }
 
   if (!current && next.format === 'season' && next.metadata.loadedEpisodeNumbers !== undefined) {
@@ -492,6 +501,9 @@ export async function refreshTmdbMovieInDb(
   refreshedAt: string
 ) {
   await lockCatalogClaims(tx, [movieId], candidate.references);
+  const ancestors = await lockCatalogAncestors(tx, [movieId]);
+  if (!isAccessibleInAncestors(movieId, ancestors) || (await isCandidateBlocked(tx, candidate)))
+    return { message: 'Entry is blocked.', status: 409 } as const;
   const claims = await findCatalogClaims(tx, [movieId], candidate.references);
   const match = reconcileCatalogIdentity(
     { id: movieId, references: candidate.references },
@@ -789,6 +801,11 @@ export async function importTmdbTvSeries(
   if (seriesPlan.kind === 'conflict') return identityConflict;
 
   const seriesId = seriesPlan.entry.id;
+  if (await isCandidateBlocked(tx, detail.series)) return identityConflict;
+  if (seriesPlan.kind === 'update') {
+    const ancestors = await lockCatalogAncestors(tx, [seriesId]);
+    if (!isAccessibleInAncestors(seriesId, ancestors)) return identityConflict;
+  }
   const seasonIds = await Promise.all(
     detail.seasons.map((season) => partId(seriesId, 'season', season.number))
   );
@@ -827,9 +844,18 @@ export async function importTmdbTvSeries(
 
   // Reconcile every season before writing anything so a conflict leaves zero partial rows.
   const seasonClaimsIndex = indexCatalogClaims(allSeasonClaims);
+  const seasonAncestors = await lockCatalogAncestors(
+    tx,
+    allSeasonClaims.map((claim) => claim.id)
+  );
   const seasonPlans: Array<Exclude<ReturnType<typeof reconcileTmdbSeason>, { kind: 'conflict' }>> =
     [];
   for (let i = 0; i < detail.seasons.length; i++) {
+    if (
+      seasonAncestors.has(seasonIds[i]) &&
+      !isAccessibleInAncestors(seasonIds[i], seasonAncestors)
+    )
+      continue;
     if (
       !includeRemovedParts &&
       !allSeasonClaims.some((claim) => claim.id === seasonIds[i]) &&
@@ -857,7 +883,10 @@ export async function importTmdbTvSeries(
     .from(catalog)
     .where(eq(catalog.id, seriesId));
   const savedSeasonRows = seasonIds.length
-    ? await tx.select(catalogBaseColumns).from(catalog).where(inArray(catalog.id, seasonIds))
+    ? await tx
+        .select(catalogBaseColumns)
+        .from(catalog)
+        .where(and(inArray(catalog.id, seasonIds), unblockedCatalogCondition))
     : [];
   const savedSeasons = (await hydrateCatalogEntries(tx, savedSeasonRows)) as SeasonEntry[];
   savedSeasons.sort((a, b) => a.metadata.number - b.metadata.number);
@@ -982,7 +1011,13 @@ export async function importTmdbTvSeason(
   const savedEpisodeRows = await tx
     .select(catalogBaseColumns)
     .from(catalog)
-    .where(and(eq(catalog.parentId, saved.season.id), eq(catalog.format, 'episode')));
+    .where(
+      and(
+        eq(catalog.parentId, saved.season.id),
+        eq(catalog.format, 'episode'),
+        unblockedCatalogCondition
+      )
+    );
   const savedEpisodes = (await hydrateCatalogEntries(tx, savedEpisodeRows)) as EpisodeEntry[];
   savedEpisodes.sort((a, b) => a.metadata.number - b.metadata.number);
   return { season: saved.season, episodes: savedEpisodes };
@@ -1001,6 +1036,9 @@ export async function persistTmdbTvSeason(
   );
   const allRefs = episodes.flatMap((episode) => episode.references);
   await lockCatalogClaims(tx, [normalizedSeasonId, ...episodeIds], allRefs);
+  const ancestors = await lockCatalogAncestors(tx, [normalizedSeasonId, ...episodeIds]);
+  if (!isAccessibleInAncestors(normalizedSeasonId, ancestors))
+    return { message: 'Season not found.', status: 404 } as const;
 
   if (expectedRevision !== undefined) {
     const [current] = await tx
@@ -1052,6 +1090,10 @@ export async function persistTmdbTvSeason(
     Exclude<ReturnType<typeof reconcileTmdbEpisode>, { kind: 'conflict' }>
   > = [];
   for (let i = 0; i < episodes.length; i++) {
+    if (ancestors.has(episodeIds[i]) && !isAccessibleInAncestors(episodeIds[i], ancestors)) {
+      removedEpisodeIds.add(episodeIds[i]);
+      continue;
+    }
     if (
       !includeRemovedParts &&
       !claimsIndex.byId.has(episodeIds[i]) &&

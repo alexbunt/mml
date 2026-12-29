@@ -2,6 +2,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import type { CatalogEntry } from '../catalog';
 import { newTracking, type LibraryEntry } from '../tracking';
 import { trackingColumns, trackingValues } from './catalog';
+import { unblockedCatalogCondition } from './catalog-visibility';
 import { lockAdvisory, type DbTransaction } from './db';
 import { catalog, tracking } from './movie-schema';
 
@@ -19,7 +20,7 @@ export async function appendQueueOrder(tx: DbTransaction, userId: string): Promi
         eq(tracking.userId, userId),
         eq(tracking.deleted, false),
         eq(tracking.status, 'queued'),
-        eq(catalog.blocked, false)
+        unblockedCatalogCondition
       )
     );
   rows.sort((a, b) => a.queueOrder - b.queueOrder || a.entryId.localeCompare(b.entryId));

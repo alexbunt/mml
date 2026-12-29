@@ -20,7 +20,6 @@ import {
 } from '#lib/server/catalog.ts';
 import { appendQueueOrder, lockTrackingOwner } from '#lib/server/catalog-membership.ts';
 import {
-  accessibleEntry,
   isAccessibleInAncestors,
   lockCatalogAncestors,
   unblockedCatalogCondition
@@ -235,11 +234,14 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
   if (!parsed.ok) return parsed.response;
   const { key, data: next, payload } = parsed;
   return db.transaction(async (tx) => {
-    const accessible = await accessibleEntry(tx, next.entryId);
+    const ancestors = await lockCatalogAncestors(tx, [next.entryId]);
+    if (!isAccessibleInAncestors(next.entryId, ancestors))
+      return ancestors.has(next.entryId)
+        ? jsonError('Entry is blocked. Refresh and try again.', 409)
+        : jsonError('Entry not found.', 404);
     await lockTrackingOwner(tx, userId);
     const replay = await receipt(tx, userId, key, 'single', payload);
     if (replay) return replay;
-    if (!accessible) return jsonError('Entry not found.', 404);
     const [entry] = await tx
       .select(catalogEntryColumns)
       .from(catalog)
@@ -272,6 +274,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
           ? [operation.item.entryId, operation.parentTracking.entryId]
           : operation.observed.map((item) => item.entryId);
     const ancestors = lockIds.length ? await lockCatalogAncestors(tx, lockIds) : new Map();
+    if (lockIds.some((id) => ancestors.has(id) && !isAccessibleInAncestors(id, ancestors)))
+      return jsonError('Entry is blocked. Refresh and try again.', 409);
     await lockTrackingOwner(tx, userId);
     const replay = await receipt(tx, userId, key, operation.kind, payload);
     if (replay) return replay;
@@ -401,7 +405,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       .where(and(eq(catalog.parentId, operation.seasonId), eq(catalog.format, 'episode')))
       .for('share');
     if (episodeBaseRows.some(({ entry, blocked }) => blocked && suppliedIds.has(entry.id)))
-      return jsonError('Entry not found.', 404);
+      return jsonError('Entry is blocked. Refresh and try again.', 409);
     const allEpisodes = (await hydrateCatalogEntries(
       tx,
       episodeBaseRows.map(({ entry }) => entry)

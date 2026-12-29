@@ -17,7 +17,8 @@
     disabled = false,
     editing = false,
     ontoggleedit,
-    onerror
+    onerror,
+    blocked = false
   }: {
     entry: CatalogEntry;
     request: Library['request'];
@@ -28,6 +29,7 @@
     editing?: boolean;
     ontoggleedit?: () => void;
     onerror?: (message: string) => void;
+    blocked?: boolean;
   } = $props();
   const uid = $props.id();
   let open = $state(false);
@@ -133,6 +135,29 @@
     }
   }
 
+  async function setBlocked(value: boolean) {
+    pending = true;
+    error = '';
+    try {
+      const response = await request(`admin/catalog/${entry.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ blocked: value })
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        throw new Error(body?.message ?? 'Could not change Catalog block.');
+      }
+      removing = false;
+      if (value) await onremoved();
+      else await onupdated();
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : 'Could not change Catalog block.';
+    } finally {
+      pending = false;
+    }
+  }
+
   async function remove() {
     pending = true;
     error = '';
@@ -159,8 +184,8 @@
       variant="ghost"
       size="icon"
       class="text-destructive hover:bg-destructive/10 hover:text-destructive"
-      aria-label="Permanently remove"
-      title="Permanently remove"
+      aria-label="Remove"
+      title="Remove"
       disabled={pending || disabled}
       onclick={() => {
         error = '';
@@ -188,9 +213,24 @@
   </div>
 {:else}
   <section aria-label="Catalog administration" class="flex flex-wrap gap-2">
-    <Button type="button" variant="outline" disabled={pending || disabled} onclick={show}>
+    <Button
+      type="button"
+      variant="outline"
+      disabled={pending || disabled || blocked}
+      onclick={show}
+    >
       Correct shared details
     </Button>
+    {#if blocked}
+      <Button
+        type="button"
+        variant="outline"
+        disabled={pending || disabled}
+        onclick={() => setBlocked(false)}
+      >
+        Unblock
+      </Button>
+    {/if}
     <Button
       type="button"
       variant="destructive"
@@ -200,7 +240,7 @@
         removing = true;
       }}
     >
-      Permanently remove
+      Remove
     </Button>
     {#if error && !open && !removing}<Alert.Root variant="destructive">
         <Alert.Description>{error}</Alert.Description>
@@ -315,10 +355,11 @@
 <Dialog.Root bind:open={removing}>
   <Dialog.Content>
     <Dialog.Header>
-      <Dialog.Title>Permanently remove {entry.title}?</Dialog.Title><Dialog.Description>
-        This cannot be undone. The entry and its affected parts, all users' Library and Collection
-        memberships, tracking, notes, annotations and ownership will be permanently deleted. This is
-        not a reversible Block.
+      <Dialog.Title>Remove {entry.title}?</Dialog.Title><Dialog.Description>
+        Block conceals this entry and its descendants, including from provider search, while
+        preserving relationships. Delete removes the entry and its affected parts, all users'
+        Library and Collection memberships, tracking, notes, annotations and ownership. Deletion
+        cannot be undone and does not block future additions.
       </Dialog.Description>
     </Dialog.Header>
     {#if error}<Alert.Root variant="destructive">
@@ -327,8 +368,14 @@
     <div class="flex gap-2">
       <Button type="button" variant="outline" disabled={pending} onclick={() => (removing = false)}>
         Cancel
-      </Button><Button type="button" variant="destructive" disabled={pending} onclick={remove}>
-        Confirm permanent removal
+      </Button>
+      {#if !blocked}
+        <Button type="button" variant="outline" disabled={pending} onclick={() => setBlocked(true)}>
+          Block
+        </Button>
+      {/if}
+      <Button type="button" variant="destructive" disabled={pending} onclick={remove}>
+        Delete
       </Button>
     </div>
   </Dialog.Content>

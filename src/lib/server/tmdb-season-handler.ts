@@ -1,4 +1,5 @@
 import { and, eq } from 'drizzle-orm';
+import { unblockedCatalogCondition } from './catalog-visibility';
 import { z } from 'zod';
 import type { CatalogEntry } from '../catalog';
 import { seasonEpisodesLoaded, sortParts, type EpisodeEntry, type SeasonEntry } from '../tv';
@@ -70,7 +71,7 @@ async function readSeasonState(seasonId: string, database = db) {
   const [seasonRow] = await database
     .select({ ...catalogEntryColumns, revision: catalog.revision })
     .from(catalog)
-    .where(eq(catalog.id, seasonId));
+    .where(and(eq(catalog.id, seasonId), unblockedCatalogCondition));
   if (!seasonRow) return null;
   const { revision, ...entry } = seasonRow;
   const season = entry as CatalogEntry;
@@ -78,7 +79,9 @@ async function readSeasonState(seasonId: string, database = db) {
   const episodeRows = await database
     .select(catalogBaseColumns)
     .from(catalog)
-    .where(and(eq(catalog.parentId, seasonId), eq(catalog.format, 'episode')));
+    .where(
+      and(eq(catalog.parentId, seasonId), eq(catalog.format, 'episode'), unblockedCatalogCondition)
+    );
   const episodes = sortParts(
     (await hydrateCatalogEntries(database, episodeRows)) as EpisodeEntry[]
   );

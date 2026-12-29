@@ -7,6 +7,8 @@ import {
   renewJobLease
 } from './fetch-queue';
 import { importMetadata } from './metadata';
+import { accessibleEntry } from './catalog-visibility';
+import { isReferenceBlocked } from './candidate-blocks';
 import { tmdbSafe } from './tmdb';
 import { upstreamFailureToHandlerResult } from './upstream-fetch';
 
@@ -175,7 +177,16 @@ registerFetchHandler(TMDB_METADATA_KIND, {
         entryId,
         parseTmdbMetadata(result.data, format),
         scopes,
-        (tx) => lockJobLease(tx, job)
+        async (tx) =>
+          Boolean(
+            (await lockJobLease(tx, job)) &&
+            (await accessibleEntry(tx, entryId)) &&
+            !(await isReferenceBlocked(tx, {
+              provider: 'tmdb',
+              mediaType: format,
+              externalId: String(tmdbId)
+            }))
+          )
       );
       return imported ? { kind: 'ok' } : { kind: 'retryable', message: 'Metadata lease expired.' };
     } finally {

@@ -567,7 +567,7 @@ test.skipIf(!integration)(
     expect((await get('tracking', alice, visibleTag)).status).toBe(304);
 
     await db.update(catalog).set({ blocked: true }).where(eq(catalog.id, movie.id));
-    expect((await mutate('tracking', alice, edited.tracking)).status).toBe(404);
+    expect((await mutate('tracking', alice, edited.tracking)).status).toBe(409);
     const blockedResponse = await get('tracking', alice, visibleTag);
     expect(blockedResponse.status).toBe(200);
     const blockedTag = blockedResponse.headers.get('etag') ?? '';
@@ -585,6 +585,121 @@ test.skipIf(!integration)(
     expect(unblockedTracking.find((item) => item.entry.id === movie.id)?.tracking.review).toBe(
       editedReview
     );
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  'administrator Blocks preserve private Tracking and reject stale writes',
+  async () => {
+    const admin = await registerUser();
+    const ordinary = await registerUser();
+    let movieId: string | undefined;
+    const changeBlock = (account: Account, id: string, blocked: boolean) =>
+      fetch(`${origin}/api/admin/catalog/${id}`, {
+        method: 'PATCH',
+        headers: {
+          cookie: account.cookie,
+          origin,
+          'X-MML-User': account.id,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ blocked })
+      });
+    try {
+      await db.update(user).set({ admin: true }).where(eq(user.id, admin.id));
+      const { entry: movie, library } = await save(
+        ordinary,
+        entry('Private blocked draft', 2026),
+        true
+      );
+      movieId = movie.id;
+      const draft = { ...library!.tracking, review: 'Unsaved private draft' };
+      const retryKey = crypto.randomUUID();
+      expect((await changeBlock(ordinary, movie.id, true)).status).toBe(403);
+      expect((await changeBlock(admin, movie.id, true)).status).toBe(204);
+      expect(
+        (await json<CatalogEntry[]>(await get('catalog', ordinary))).some(
+          (row) => row.id === movie.id
+        )
+      ).toBe(false);
+      expect(
+        (await json<LibraryEntry[]>(await get('tracking', ordinary))).some(
+          (row) => row.entry.id === movie.id
+        )
+      ).toBe(false);
+      expect((await mutate('tracking', ordinary, draft, retryKey)).status).toBe(409);
+      expect((await mutate('tracking', ordinary, draft, retryKey)).status).toBe(409);
+      expect((await mutate('catalog', ordinary, { entry: movie, track: true })).status).toBe(409);
+      expect((await changeBlock(admin, movie.id, false)).status).toBe(204);
+      const restored = (await json<LibraryEntry[]>(await get('tracking', ordinary))).find(
+        (row) => row.entry.id === movie.id
+      );
+      expect(restored?.tracking.review).toBe('');
+    } finally {
+      await db.delete(user).where(eq(user.id, ordinary.id));
+      if (movieId) await db.delete(catalog).where(eq(catalog.id, movieId));
+      await removeTestAdministrator(admin.id);
+    }
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  'candidate Blocks guard provider identity and manual title/year',
+  async () => {
+    const admin = await registerUser();
+    const ordinary = await registerUser();
+    const externalId = crypto.randomUUID();
+    const reference = { provider: 'tmdb', mediaType: 'movie', externalId };
+    const candidate = { ...reference, title: `Candidate ${externalId}`, year: 1984 };
+    const createdIds: string[] = [];
+    const manage = (account: Account, method: string, body: object) =>
+      fetch(`${origin}/api/admin/candidate-blocks`, {
+        method,
+        headers: {
+          cookie: account.cookie,
+          origin,
+          'X-MML-User': account.id,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(body)
+      });
+    try {
+      await db.update(user).set({ admin: true }).where(eq(user.id, admin.id));
+      expect((await manage(ordinary, 'POST', candidate)).status).toBe(403);
+      expect((await manage(admin, 'POST', candidate)).status).toBe(200);
+      const manual = entry(`  CANDIDATE   ${externalId.toUpperCase()} `, 1984);
+      const blockedKey = crypto.randomUUID();
+      expect(
+        (await mutate('catalog', ordinary, { entry: manual, track: true }, blockedKey)).status
+      ).toBe(409);
+      expect(
+        (await mutate('catalog', ordinary, { entry: manual, track: true }, blockedKey)).status
+      ).toBe(409);
+      const otherYear = { ...manual, id: crypto.randomUUID(), year: 2021 };
+      createdIds.push(otherYear.id);
+      expect((await mutate('catalog', ordinary, { entry: otherYear, track: true })).status).toBe(
+        200
+      );
+      const byId = {
+        ...manual,
+        id: crypto.randomUUID(),
+        title: 'Different title',
+        references: [reference]
+      };
+      expect((await mutate('catalog', ordinary, { entry: byId, track: true })).status).toBe(409);
+      expect((await manage(admin, 'PATCH', { ...reference, allowManual: true })).status).toBe(200);
+      const allowed = { ...manual, id: crypto.randomUUID() };
+      createdIds.push(allowed.id);
+      expect((await mutate('catalog', ordinary, { entry: allowed, track: true })).status).toBe(200);
+      expect((await mutate('catalog', ordinary, { entry: byId, track: true })).status).toBe(409);
+    } finally {
+      await manage(admin, 'DELETE', reference);
+      await db.delete(user).where(eq(user.id, ordinary.id));
+      for (const id of createdIds) await db.delete(catalog).where(eq(catalog.id, id));
+      await removeTestAdministrator(admin.id);
+    }
   },
   20000
 );

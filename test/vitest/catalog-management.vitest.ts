@@ -22,6 +22,7 @@ it('allows managing a blocked entry without loading private records', async () =
   render(CatalogManagement, { open: true, library });
   await fireEvent.click(await screen.findByRole('button', { name: /Blocked work/ }));
   expect(screen.getByRole('heading', { name: /Blocked work · Blocked/ })).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'Permanently remove' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Unblock' })).toBeTruthy();
   expect(request).toHaveBeenCalledWith('admin/catalog');
 });

@@ -15,7 +15,12 @@ import {
   createCatalogMembership,
   replayCatalogMembership
 } from '#lib/server/catalog-membership.ts';
-import { lockCatalogAncestors, unblockedCatalogCondition } from '#lib/server/catalog-visibility.ts';
+import {
+  isAccessibleInAncestors,
+  lockCatalogAncestors,
+  unblockedCatalogCondition
+} from '#lib/server/catalog-visibility.ts';
+import { isCandidateBlocked } from '#lib/server/candidate-blocks.ts';
 import { catalogSeenAt, removedSince } from '#lib/server/catalog-removal.ts';
 import { db, lockAdvisory } from '#lib/server/db.ts';
 import { catalog, catalogMutations } from '#lib/server/movie-schema.ts';
@@ -90,6 +95,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       const ancestors = await lockCatalogAncestors(tx, [previous.entryId]);
       if (!ancestors.has(previous.entryId))
         return { message: 'Entry not found.', status: 404 } as const;
+      if (!isAccessibleInAncestors(previous.entryId, ancestors))
+        return { message: 'Catalog entry is blocked.', status: 409 } as const;
       const [saved] = await tx
         .select(catalogEntryColumns)
         .from(catalog)
@@ -104,6 +111,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       ? await partId(proposed.metadata.parentId, proposed.format, proposed.metadata.number)
       : proposed.id;
     await lockCatalogClaims(tx, [id, proposed.id], proposed.references);
+    if (await isCandidateBlocked(tx, proposed))
+      return { message: 'Catalog candidate is blocked.', status: 409 } as const;
     if (await removedSince(tx, [id, proposed.id], proposed.references, catalogSeenAt(request)))
       return { message: 'Catalog entry was removed. Refresh and try again.', status: 409 } as const;
     const written = await writeCatalogEntry(tx, proposed);

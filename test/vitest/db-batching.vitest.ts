@@ -914,14 +914,13 @@ describe('custom fields bulk writes', () => {
               };
             }
             if (table === customFieldValues) {
-              return {
-                where: () => {
-                  const rows: unknown[] = [];
-                  return Object.assign(Promise.resolve(rows), {
-                    groupBy: async () => []
-                  });
-                }
+              const where = () => {
+                const rows: unknown[] = [];
+                return Object.assign(Promise.resolve(rows), {
+                  groupBy: async () => []
+                });
               };
+              return { where, innerJoin: () => ({ where }) };
             }
             if (table === customFieldMutationParts) {
               return { where: async () => opts.receiptParts ?? [] };

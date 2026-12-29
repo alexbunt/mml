@@ -46,8 +46,8 @@
   <Dialog.Content class="max-h-[92dvh] overflow-y-auto">
     <Dialog.Header>
       <Dialog.Title>Manage Catalog</Dialog.Title><Dialog.Description>
-        Correct shared details or permanently remove entries. Blocked entries are included; personal
-        records are not shown.
+        Correct shared details, block or permanently remove entries. Blocked entries are included;
+        personal records are not shown.
       </Dialog.Description>
     </Dialog.Header>
     {#if error}<Alert.Root variant="destructive">
@@ -62,6 +62,7 @@
         <h3 class="font-semibold">{current.entry.title}{current.blocked ? ' · Blocked' : ''}</h3>
         <CatalogAdmin
           entry={current.entry}
+          blocked={current.blocked}
           request={(path, init) => library.request(path, init)}
           onupdated={refresh}
           onremoved={async () => {
