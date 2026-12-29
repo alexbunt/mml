@@ -81,12 +81,14 @@ export const GET: RequestHandler = async ({ url }) => {
         type: row.type,
         name: row.overrideName ?? ownSources[0]?.name ?? '',
         overrideName: row.overrideName,
-        sources: ownSources.map(({ id, provider, scope, externalId, name, aliases }) => ({
+        image: ownSources.find((s) => s.image)?.image ?? null,
+        sources: ownSources.map(({ id, provider, scope, externalId, name, image, aliases }) => ({
           id,
           provider,
           scope,
           externalId,
           name,
+          image,
           aliases
         })),
         relationships: rels

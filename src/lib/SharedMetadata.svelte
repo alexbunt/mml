@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
+  import { Building2, Pencil, User } from '@lucide/svelte';
   import { z } from 'zod';
   import type { Library } from './library.svelte';
   import { Button } from './components/ui/button/index.js';
@@ -12,6 +14,7 @@
     type: z.string(),
     name: z.string(),
     overrideName: z.string().nullable(),
+    image: z.string().nullable().optional(),
     sources: z.array(
       z.object({
         id: z.string(),
@@ -19,6 +22,7 @@
         scope: z.string(),
         externalId: z.string(),
         name: z.string(),
+        image: z.string().nullable().optional(),
         aliases: z.array(z.string())
       })
     ),
@@ -31,26 +35,30 @@
     entryId,
     request,
     administrator,
+    editing = true,
     classifications
   }: {
     entryId: string;
     request: Library['request'];
     administrator: boolean;
+    editing?: boolean;
     classifications: string[];
   } = $props();
+  let canManage = $derived(administrator && editing);
   const uid = $props.id();
   let open = $state(false);
   const groups = [
     ['classification', 'Classifications'],
     ['company', 'Companies'],
-    ['franchise', 'Franchises'],
     ['person', 'People'],
+    ['franchise', 'Franchises'],
     ['media_series', 'Series'],
     ['platform', 'Platforms'],
     ['game_mode', 'Game modes'],
     ['player_perspective', 'Player perspectives']
   ] as const;
   let identities = $state.raw<Identity[]>([]);
+  const brokenImages = new SvelteSet<string>();
   let selected = $state<string>();
   let name = $state('');
   let query = $state('');
@@ -88,6 +96,71 @@
   onDestroy(() => {
     generation++;
   });
+
+  export function reload() {
+    return show();
+  }
+
+  function imageFor(row: Identity): string | null {
+    const src = row.image ?? row.sources.find((source) => source.image)?.image ?? null;
+    return src && !brokenImages.has(src) ? src : null;
+  }
+
+  function formatRole(role: string): string {
+    return role.replaceAll('_', ' ');
+  }
+
+  function relationSummary(row: Identity): string {
+    return row.relationships
+      .map((relation) =>
+        relation.detail
+          ? `${formatRole(relation.role)}: ${relation.detail}`
+          : formatRole(relation.role)
+      )
+      .join(', ');
+  }
+
+  function personSubline(row: Identity): string {
+    const parts = row.relationships
+      .map((relation) => relation.detail.trim() || formatRole(relation.role))
+      .filter(Boolean);
+    return [...new Set(parts)].join(' · ');
+  }
+
+  function companyRoleLabel(row: Identity): string {
+    const roles = row.relationships
+      .map((relation) => relation.role)
+      .filter((role) => role !== 'production_company')
+      .map(formatRole);
+    return [...new Set(roles)].join(', ');
+  }
+
+  function pillRoleLabel(row: Identity): string {
+    const roles = row.relationships
+      .map((relation) => relation.detail.trim() || formatRole(relation.role))
+      .filter((label) => {
+        const lower = label.toLocaleLowerCase();
+        return (
+          lower !== 'genre' &&
+          lower !== row.type.replaceAll('_', ' ') &&
+          !(row.type === 'media_series' && lower === 'series')
+        );
+      });
+    return [...new Set(roles)].join(', ');
+  }
+
+  function sortPeople(rows: Identity[]): Identity[] {
+    const rank = (row: Identity) =>
+      row.relationships.some((relation) => relation.role === 'cast') ? 0 : 1;
+    return [...rows].sort((a, b) => rank(a) - rank(b));
+  }
+
+  function initialsOf(fullName: string): string {
+    const words = fullName.trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) return '';
+    if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+    return `${words[0][0]}${words[words.length - 1][0]}`.toUpperCase();
+  }
 
   async function load() {
     const response = await request(`metadata?entryId=${encodeURIComponent(entryId)}`);
@@ -197,63 +270,214 @@
   }
 </script>
 
-<section aria-label="Shared metadata" class="grid gap-3">
-  {#if pending && !open}<p role="status">Loading metadata…</p>{/if}
+{#snippet companyChipContent(row: Identity)}
+  {const img = $derived(imageFor(row))}
+  {const roleLabel = $derived(companyRoleLabel(row))}
+  <span
+    class={[
+      'flex h-6 w-9 shrink-0 items-center justify-center overflow-hidden rounded-[5px]',
+      img ? 'bg-white/95 p-0.5' : 'bg-secondary/80 text-muted-foreground'
+    ]}
+  >
+    {#if img}
+      <img
+        src={img}
+        alt=""
+        loading="lazy"
+        class="max-h-full max-w-full object-contain"
+        onerror={() => brokenImages.add(img)}
+      />
+    {:else}
+      <Building2 class="size-3.5" aria-hidden="true" />
+    {/if}
+  </span>
+  <span class="min-w-0 truncate text-xs font-medium text-foreground">{row.name}</span>
+  {#if roleLabel}
+    <span class="shrink-0 text-[11px] text-muted-foreground">{roleLabel}</span>
+  {/if}
+  {#if canManage}
+    <Pencil class="size-3 shrink-0 text-primary/75" aria-hidden="true" />
+  {/if}
+{/snippet}
+
+{#snippet personCardContent(row: Identity)}
+  {const img = $derived(imageFor(row))}
+  {const subline = $derived(personSubline(row))}
+  {const initials = $derived(initialsOf(row.name))}
+  <div
+    class="relative flex aspect-[2/3] w-full items-center justify-center overflow-hidden bg-gradient-to-b from-secondary/80 to-muted"
+  >
+    {#if img}
+      <img
+        src={img}
+        alt=""
+        loading="lazy"
+        class="size-full object-cover object-top"
+        onerror={() => brokenImages.add(img)}
+      />
+    {:else if initials}
+      <span class="font-display text-sm font-bold tracking-tight text-muted-foreground/80">
+        {initials}
+      </span>
+    {:else}
+      <User class="size-5 text-muted-foreground/70" aria-hidden="true" />
+    {/if}
+    {#if canManage}
+      <span
+        class="absolute top-1 right-1 flex size-5 items-center justify-center rounded-full bg-popover/85 text-primary shadow-xs ring-1 ring-primary/40"
+        aria-hidden="true"
+      >
+        <Pencil class="size-2.5" />
+      </span>
+    {/if}
+  </div>
+  <div class="grid gap-0.5 px-2 py-1.5 text-left">
+    <span class="truncate text-xs font-medium text-foreground">{row.name}</span>
+    {#if subline}
+      <span class="truncate text-[11px] leading-tight text-muted-foreground">{subline}</span>
+    {/if}
+  </div>
+{/snippet}
+
+<section aria-label="Shared metadata" class="grid min-w-0 gap-4">
+  {#if pending && !open}<p role="status" class="text-xs text-muted-foreground">
+      Loading metadata…
+    </p>{/if}
   {#if error && !open}<Alert.Root variant="destructive">
       <Alert.Description>{error}</Alert.Description>
     </Alert.Root>{/if}
-  {#if status && !open}<p role="status" class="text-sm">{status}</p>{/if}
+  {#if status && !open}<p role="status" class="text-xs text-muted-foreground">{status}</p>{/if}
   {#if !pending && identities.length === 0 && classifications.length === 0 && !error}<p
       class="text-sm text-muted-foreground"
     >
       No shared metadata linked to this entry.
     </p>{/if}
+
   {#each groups as [type, label] (type)}
-    {const rows = $derived(identities.filter((row) => row.type === type))}
-    {#if rows.length || (type === 'classification' && fallbackClassifications.length)}
-      <div class="grid gap-1">
-        <h3 class="text-sm font-medium">{label}</h3>
-        <ul class="grid gap-1 text-sm">
-          {#if type === 'classification'}
-            {#each fallbackClassifications as value (value)}<li>{value}</li>{/each}
+    {const rawRows = $derived(identities.filter((row) => row.type === type))}
+    {const rows = $derived(type === 'person' ? sortPeople(rawRows) : rawRows)}
+    {const count = $derived(
+      rows.length + (type === 'classification' ? fallbackClassifications.length : 0)
+    )}
+    {#if count > 0}
+      <div class="grid min-w-0 gap-2">
+        <div class="flex items-center justify-between gap-2">
+          <h3
+            class="font-sans text-[11px] font-semibold tracking-[0.08em] text-muted-foreground uppercase"
+          >
+            {label}
+          </h3>
+          {#if (type === 'person' || type === 'company') && count > 1}
+            <span class="text-[11px] text-muted-foreground/75">{count}</span>
           {/if}
-          {#each rows as row (row.id)}
-            <li>
-              {#if administrator}
-                <Button
-                  type="button"
-                  variant="link"
-                  class="h-auto whitespace-normal p-0 text-left"
-                  disabled={pending}
-                  onclick={() => select(row)}
-                  aria-label="Manage {row.name}"
+        </div>
+
+        {#if type === 'company'}
+          <ul class="flex flex-wrap gap-1.5">
+            {#each rows as row (row.id)}
+              {const summary = $derived(relationSummary(row))}
+              <li class="max-w-full">
+                {#if canManage}
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onclick={() => select(row)}
+                    aria-label="Manage {row.name}"
+                    title={summary ? `${row.name} · ${summary}` : row.name}
+                    class="inline-flex max-w-full items-center gap-2 rounded-lg border border-dashed border-primary/45 bg-card/90 py-1 pr-2.5 pl-1.5 transition-colors hover:border-primary hover:bg-secondary/70"
+                  >
+                    {@render companyChipContent(row)}
+                  </button>
+                {:else}
+                  <div
+                    title={summary ? `${row.name} · ${summary}` : row.name}
+                    class="inline-flex max-w-full items-center gap-2 rounded-lg border border-border/80 bg-card/90 py-1 pr-2.5 pl-1.5"
+                  >
+                    {@render companyChipContent(row)}
+                  </div>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {:else if type === 'person'}
+          <ul class="people-rail -mx-0.5 flex gap-2 overflow-x-auto px-0.5 pb-1.5">
+            {#each rows as row (row.id)}
+              {const summary = $derived(relationSummary(row))}
+              <li class="w-[88px] shrink-0">
+                {#if canManage}
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onclick={() => select(row)}
+                    aria-label="Manage {row.name}"
+                    title={summary ? `${row.name} · ${summary}` : row.name}
+                    class="flex w-full flex-col overflow-hidden rounded-lg border border-dashed border-primary/45 bg-card/90 transition-colors hover:border-primary hover:bg-secondary/70"
+                  >
+                    {@render personCardContent(row)}
+                  </button>
+                {:else}
+                  <div
+                    title={summary ? `${row.name} · ${summary}` : row.name}
+                    class="flex w-full flex-col overflow-hidden rounded-lg border border-border/80 bg-card/90"
+                  >
+                    {@render personCardContent(row)}
+                  </div>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {:else}
+          <ul class="flex flex-wrap gap-1.5">
+            {#if type === 'classification'}
+              {#each fallbackClassifications as value (value)}
+                <li
+                  class="inline-flex items-center rounded-full border border-border/80 bg-card/90 px-2.5 py-1 text-xs font-medium text-foreground"
                 >
-                  {row.name}
-                </Button>
-              {:else}
-                {row.name}
-              {/if}
-              {#if row.relationships.length}
-                <span class="text-muted-foreground">
-                  · {row.relationships
-                    .map((relation) =>
-                      relation.detail
-                        ? `${relation.role.replaceAll('_', ' ')}: ${relation.detail}`
-                        : relation.role.replaceAll('_', ' ')
-                    )
-                    .join(', ')}
-                </span>
-              {/if}
-            </li>
-          {/each}
-        </ul>
+                  {value}
+                </li>
+              {/each}
+            {/if}
+            {#each rows as row (row.id)}
+              {const roleLabel = $derived(pillRoleLabel(row))}
+              {const summary = $derived(relationSummary(row))}
+              <li>
+                {#if canManage}
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onclick={() => select(row)}
+                    aria-label="Manage {row.name}"
+                    title={summary ? `${row.name} · ${summary}` : row.name}
+                    class="inline-flex items-center gap-1.5 rounded-full border border-dashed border-primary/45 bg-card/90 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:border-primary hover:bg-secondary/70 hover:text-primary"
+                  >
+                    <span>{row.name}</span>
+                    {#if roleLabel}
+                      <span class="text-[11px] font-normal text-muted-foreground">{roleLabel}</span>
+                    {/if}
+                    <Pencil class="size-2.5 shrink-0 text-primary/75" aria-hidden="true" />
+                  </button>
+                {:else}
+                  <span
+                    title={summary ? `${row.name} · ${summary}` : row.name}
+                    class="inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-card/90 px-2.5 py-1 text-xs font-medium text-foreground"
+                  >
+                    <span>{row.name}</span>
+                    {#if roleLabel}
+                      <span class="text-[11px] font-normal text-muted-foreground">{roleLabel}</span>
+                    {/if}
+                  </span>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
       </div>
     {/if}
   {/each}
 </section>
 
 <Dialog.Root bind:open>
-  {#if identity && administrator}
+  {#if identity && canManage}
     <Dialog.Content class="max-h-[92dvh] overflow-y-auto">
       <Dialog.Header>
         <Dialog.Title>Manage {identity.name}</Dialog.Title>
@@ -396,3 +620,10 @@
     </Dialog.Content>
   {/if}
 </Dialog.Root>
+
+<style>
+  .people-rail {
+    scrollbar-width: thin;
+    scrollbar-color: var(--surface-2) transparent;
+  }
+</style>

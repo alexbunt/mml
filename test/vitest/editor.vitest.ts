@@ -1931,4 +1931,125 @@ describe('Editor.svelte', () => {
     expect(((await screen.findByLabelText('Personal score')) as HTMLInputElement).value).toBe('7');
     expect(screen.queryByRole('button', { name: /^Undo / })).toBeNull();
   });
+
+  it('places admin and refresh actions on the left and untrack on the right of the actions bar', async () => {
+    const movie = makeLibraryEntry();
+    const { library, request } = makeLibrary({ catalog: [movie.entry] });
+    render(Editor, { library, initial: movie, administrator: true, close: vi.fn() });
+
+    const permRemove = screen.getByRole('button', { name: 'Permanently remove' });
+    const correct = screen.getByRole('button', { name: 'Correct shared details' });
+    const refresh = screen.getByRole('button', { name: 'Refresh from TMDB' });
+    const untrack = screen.getByRole('button', { name: 'Remove movie' });
+
+    // Admin actions + refresh appear before untrack in DOM order (left -> right).
+    expect(
+      permRemove.compareDocumentPosition(untrack) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      correct.compareDocumentPosition(untrack) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      refresh.compareDocumentPosition(untrack) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    // Actions bar stays available across tabs (e.g., Tracking).
+    await fireEvent.click(screen.getByRole('tab', { name: 'Tracking' }));
+    expect(screen.getByRole('button', { name: 'Permanently remove' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Refresh from TMDB' })).toBeTruthy();
+
+    // Refreshing from upstream also reloads shared metadata.
+    const metadataCallsBefore = request.mock.calls.filter(([path]) =>
+      path.startsWith('metadata?')
+    ).length;
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh from TMDB' }));
+    await vi.waitFor(() => {
+      const metadataCallsAfter = request.mock.calls.filter(([path]) =>
+        path.startsWith('metadata?')
+      ).length;
+      expect(metadataCallsAfter).toBeGreaterThan(metadataCallsBefore);
+    });
+
+    // Non-admins do not see admin actions but still see Refresh and Untrack.
+    cleanup();
+    render(Editor, { library, initial: movie, administrator: false, close: vi.fn() });
+    expect(screen.queryByRole('button', { name: 'Permanently remove' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Correct shared details' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Refresh from TMDB' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Remove movie' })).toBeTruthy();
+  });
+
+  it('toggles inline catalog editing with the pencil button and gates metadata management', async () => {
+    const movie = makeLibraryEntry();
+    const personIdentity = {
+      id: 'person-1',
+      type: 'person',
+      name: 'Amy Adams',
+      overrideName: null,
+      image: null,
+      sources: [
+        {
+          id: 'src-1',
+          provider: 'tmdb',
+          scope: 'person',
+          externalId: '9273',
+          name: 'Amy Adams',
+          image: null,
+          aliases: []
+        }
+      ],
+      relationships: [{ role: 'cast', detail: 'Louise Banks' }]
+    };
+    const { library, request } = makeLibrary({ catalog: [movie.entry] });
+    request.mockImplementation(async (path, init) => {
+      if (path.startsWith('metadata?')) return Response.json({ identities: [personIdentity] });
+      if (path === `admin/catalog/${movie.entry.id}/correction` && !init) {
+        return Response.json({ overrides: {} });
+      }
+      if (path === `admin/catalog/${movie.entry.id}/correction` && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body)) as { title?: string; year?: number };
+        const updated = { ...movie.entry, ...body };
+        library.catalog = [updated];
+        return Response.json({ entry: updated, overrides: body });
+      }
+      return Response.json([]);
+    });
+
+    render(Editor, { library, initial: movie, administrator: true, close: vi.fn() });
+
+    // Outside edit mode, metadata is visible but NOT a manage button (reserved for future entity pages).
+    expect(await screen.findByText('Amy Adams')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Manage Amy Adams' })).toBeNull();
+    expect(screen.queryByLabelText('Title')).toBeNull();
+
+    // Clicking the edit pencil switches into inline edit mode without opening a second dialog.
+    const editToggle = screen.getByRole('button', { name: 'Correct shared details' });
+    expect(editToggle.getAttribute('aria-pressed')).toBe('false');
+    await fireEvent.click(editToggle);
+
+    const titleInput = (await screen.findByLabelText('Title')) as HTMLInputElement;
+    expect(editToggle.getAttribute('aria-pressed')).toBe('true');
+    expect(titleInput.value).toBe('Arrival');
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+
+    // Edit mode enables clicking metadata items to open the identity management modal.
+    expect(screen.getByRole('button', { name: 'Manage Amy Adams' })).toBeTruthy();
+
+    // Saving inline edits sends only changed fields and returns to read-only view.
+    await fireEvent.input(titleInput, { target: { value: 'Arrival (Corrected)' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save corrections' }));
+
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith(
+        `admin/catalog/${movie.entry.id}/correction`,
+        expect.objectContaining({
+          method: 'PATCH',
+          body: JSON.stringify({ title: 'Arrival (Corrected)' })
+        })
+      )
+    );
+    await vi.waitFor(() => expect(screen.queryByLabelText('Title')).toBeNull());
+    expect(screen.getByText('Arrival (Corrected) 2016')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Manage Amy Adams' })).toBeNull();
+  });
 });

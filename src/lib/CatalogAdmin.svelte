@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Pencil, Trash2 } from '@lucide/svelte';
   import type { CatalogEntry } from './catalog';
   import type { Library } from './library.svelte';
   import { Button } from './components/ui/button/index.js';
@@ -11,12 +12,22 @@
     entry,
     request,
     onupdated,
-    onremoved
+    onremoved,
+    compact = false,
+    disabled = false,
+    editing = false,
+    ontoggleedit,
+    onerror
   }: {
     entry: CatalogEntry;
     request: Library['request'];
     onupdated: () => Promise<void>;
     onremoved: () => Promise<void>;
+    compact?: boolean;
+    disabled?: boolean;
+    editing?: boolean;
+    ontoggleedit?: () => void;
+    onerror?: (message: string) => void;
   } = $props();
   const uid = $props.id();
   let open = $state(false);
@@ -39,6 +50,7 @@
   async function show() {
     pending = true;
     error = '';
+    onerror?.('');
     try {
       const response = await request(`admin/catalog/${entry.id}/correction`);
       if (!response.ok) throw new Error('Could not load Catalog corrections.');
@@ -56,6 +68,7 @@
       open = true;
     } catch (cause) {
       error = cause instanceof Error ? cause.message : 'Could not load Catalog corrections.';
+      onerror?.(error);
     } finally {
       pending = false;
     }
@@ -139,25 +152,61 @@
   }
 </script>
 
-<section aria-label="Catalog administration" class="flex flex-wrap gap-2">
-  <Button type="button" variant="outline" disabled={pending} onclick={show}>
-    Correct shared details
-  </Button>
-  <Button
-    type="button"
-    variant="destructive"
-    disabled={pending}
-    onclick={() => {
-      error = '';
-      removing = true;
-    }}
-  >
-    Permanently remove
-  </Button>
-  {#if error && !open && !removing}<Alert.Root variant="destructive">
-      <Alert.Description>{error}</Alert.Description>
-    </Alert.Root>{/if}
-</section>
+{#if compact}
+  <div role="group" aria-label="Catalog administration" class="flex items-center gap-1">
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon"
+      class="text-destructive hover:bg-destructive/10 hover:text-destructive"
+      aria-label="Permanently remove"
+      title="Permanently remove"
+      disabled={pending || disabled}
+      onclick={() => {
+        error = '';
+        onerror?.('');
+        removing = true;
+      }}
+    >
+      <Trash2 class="size-4.5" />
+    </Button>
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon"
+      class={editing
+        ? 'bg-primary/15 text-primary hover:bg-primary/20 hover:text-primary'
+        : 'text-muted-foreground hover:text-foreground'}
+      aria-label="Correct shared details"
+      aria-pressed={ontoggleedit ? editing : undefined}
+      title={editing ? 'Finish editing shared details' : 'Correct shared details'}
+      disabled={pending || disabled}
+      onclick={ontoggleedit ?? show}
+    >
+      <Pencil class="size-4" />
+    </Button>
+  </div>
+{:else}
+  <section aria-label="Catalog administration" class="flex flex-wrap gap-2">
+    <Button type="button" variant="outline" disabled={pending || disabled} onclick={show}>
+      Correct shared details
+    </Button>
+    <Button
+      type="button"
+      variant="destructive"
+      disabled={pending || disabled}
+      onclick={() => {
+        error = '';
+        removing = true;
+      }}
+    >
+      Permanently remove
+    </Button>
+    {#if error && !open && !removing}<Alert.Root variant="destructive">
+        <Alert.Description>{error}</Alert.Description>
+      </Alert.Root>{/if}
+  </section>
+{/if}
 
 <Dialog.Root bind:open>
   <Dialog.Content class="max-h-[92dvh] overflow-y-auto">

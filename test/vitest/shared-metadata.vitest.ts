@@ -74,11 +74,71 @@ it('shows grouped identities and legacy classifications without admin controls',
   expect(await screen.findByText('Actor')).toBeTruthy();
   expect(request).toHaveBeenCalledWith('metadata?entryId=entry');
   expect(screen.getByText('People')).toBeTruthy();
-  expect(screen.getByText(/cast: Lead/)).toBeTruthy();
+  expect(screen.getByText('Lead')).toBeTruthy();
+  expect(screen.getByTitle('Actor · cast: Lead')).toBeTruthy();
   expect(screen.getByText('Franchises')).toBeTruthy();
   expect(screen.getByText('Comedy')).toBeTruthy();
   expect(screen.getAllByText('Drama')).toHaveLength(1);
   expect(screen.queryByRole('button', { name: /Manage/ })).toBeNull();
+});
+
+it('renders company logos and person portraits with graceful fallback on error', async () => {
+  const company = {
+    ...identity,
+    id: 'comp',
+    type: 'company',
+    name: 'Showtime Networks',
+    image: 'https://image.tmdb.org/t/p/w185/showtime.png',
+    relationships: [{ role: 'production_company', detail: '' }]
+  };
+  const person = {
+    ...identity,
+    id: 'person',
+    type: 'person',
+    name: 'Melanie Lynskey',
+    image: 'https://image.tmdb.org/t/p/w185/melanie.jpg',
+    relationships: [{ role: 'cast', detail: 'Shauna Sadecki' }]
+  };
+  const personNoImg = {
+    ...identity,
+    id: 'person-2',
+    type: 'person',
+    name: 'Tawny Cypress',
+    image: null,
+    relationships: [{ role: 'cast', detail: 'Taissa Turner' }]
+  };
+  const request = vi.fn(async () => Response.json({ identities: [company, person, personNoImg] }));
+  const { container } = render(SharedMetadata, {
+    entryId: 'entry',
+    request,
+    administrator: false,
+    classifications: []
+  });
+  expect(await screen.findByText('Showtime Networks')).toBeTruthy();
+  const images = container.querySelectorAll('img');
+  expect(images).toHaveLength(2);
+  expect(images[0].getAttribute('src')).toBe('https://image.tmdb.org/t/p/w185/showtime.png');
+  expect(images[1].getAttribute('src')).toBe('https://image.tmdb.org/t/p/w185/melanie.jpg');
+  // Initials fallback for person without image.
+  expect(screen.getByText('TC')).toBeTruthy();
+
+  // Broken image falls back cleanly to initials.
+  await fireEvent.error(images[1]);
+  expect(container.querySelectorAll('img')).toHaveLength(1);
+  expect(screen.getByText('ML')).toBeTruthy();
+});
+
+it('hides admin manage buttons when editing is false even for administrators', async () => {
+  const request = vi.fn(async () => Response.json({ identities: [identity] }));
+  render(SharedMetadata, {
+    entryId: 'entry',
+    request,
+    administrator: true,
+    editing: false,
+    classifications: []
+  });
+  expect(await screen.findByText('First name')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Manage First name' })).toBeNull();
 });
 
 it('retains legacy classifications when metadata loading fails', async () => {

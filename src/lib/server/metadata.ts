@@ -20,6 +20,8 @@ export const metadataTypes = [
   'player_perspective'
 ] as const;
 const nonempty = z.string().trim().min(1);
+export const metadataImagePattern =
+  /^https:\/\/image\.tmdb\.org\/t\/p\/(?:w185|w300|w500)\/[\w-]+\.[\w-]+$/;
 const roles: Record<(typeof metadataTypes)[number], readonly string[]> = {
   person: ['cast', 'crew'],
   company: ['production_company', 'developer', 'publisher'],
@@ -37,6 +39,11 @@ export const metadataSourceSchema = z
     scope: nonempty,
     externalId: nonempty,
     name: nonempty,
+    image: z
+      .string()
+      .refine((url) => metadataImagePattern.test(url), 'Invalid image URL.')
+      .nullable()
+      .optional(),
     aliases: z.array(nonempty).optional(),
     relationships: z.array(z.strictObject({ role: nonempty, detail: z.string().optional() }))
   })
@@ -115,7 +122,11 @@ export async function importMetadata(
         ];
         await tx
           .update(sources)
-          .set({ name: record.name, aliases })
+          .set({
+            name: record.name,
+            aliases,
+            ...(record.image !== undefined ? { image: record.image } : {})
+          })
           .where(eq(sources.id, sourceId));
       } else {
         const all = await tx.select().from(sources).where(eq(sources.type, record.type));
@@ -147,6 +158,7 @@ export async function importMetadata(
               scope: record.scope,
               externalId: record.externalId,
               name: record.name,
+              image: record.image ?? null,
               aliases: record.aliases ?? []
             })
             .returning({ id: sources.id })

@@ -39,6 +39,7 @@ export const metadataSources = pgTable(
     scope: text().notNull(),
     externalId: text('external_id').notNull(),
     name: text().notNull(),
+    image: text('image'),
     aliases: text()
       .array()
       .notNull()

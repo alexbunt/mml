@@ -41,3 +41,21 @@ it('requires confirmation before permanent removal', async () => {
   await vi.waitFor(() => expect(onremoved).toHaveBeenCalledOnce());
   expect(request).toHaveBeenCalledWith(`admin/catalog/${entry.id}`, { method: 'DELETE' });
 });
+
+it('supports compact icon buttons and reports errors via onerror', async () => {
+  const request = vi.fn(async () => new Response(null, { status: 500 }));
+  const onerror = vi.fn();
+  render(CatalogAdmin, {
+    entry,
+    request,
+    compact: true,
+    onerror,
+    onupdated: async () => {},
+    onremoved: async () => {}
+  });
+  expect(screen.getByRole('button', { name: 'Permanently remove' })).toBeTruthy();
+  await fireEvent.click(screen.getByRole('button', { name: 'Correct shared details' }));
+  await vi.waitFor(() =>
+    expect(onerror).toHaveBeenCalledWith('Could not load Catalog corrections.')
+  );
+});

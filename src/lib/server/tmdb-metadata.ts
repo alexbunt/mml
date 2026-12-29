@@ -15,16 +15,29 @@ const named = z.object({
   name: z.string().trim().min(1),
   original_name: z.string().nullish()
 });
+const companySchema = named.extend({ logo_path: z.string().nullish() });
+const personSchema = named.extend({ profile_path: z.string().nullish() });
 const detailSchema = z.object({
   id: z.int().positive(),
   genres: z.array(named),
-  production_companies: z.array(named),
+  production_companies: z.array(companySchema),
   belongs_to_collection: named.nullish(),
   credits: z.object({
-    cast: z.array(named.extend({ character: z.string().nullish() })),
-    crew: z.array(named.extend({ job: z.string().nullish() }))
+    cast: z.array(personSchema.extend({ character: z.string().nullish() })),
+    crew: z.array(personSchema.extend({ job: z.string().nullish() }))
   })
 });
+
+const tmdbImagePathPattern = /^\/[\w-]+\.[\w-]+$/;
+
+function parseTmdbImage(
+  path: string | null | undefined,
+  size: 'w185' | 'w300' | 'w500' = 'w185'
+): string | null | undefined {
+  if (path === undefined) return undefined;
+  if (!path || !tmdbImagePathPattern.test(path)) return null;
+  return `https://image.tmdb.org/t/p/${size}${path}`;
+}
 
 const payloadSchema = z.strictObject({
   entryId: z.uuid().toLowerCase(),
@@ -39,6 +52,7 @@ type Source = {
   scope: string;
   externalId: string;
   name: string;
+  image?: string | null;
   aliases: string[];
   relationships: { role: string; detail?: string }[];
 };
@@ -53,7 +67,8 @@ export function parseTmdbMetadata(
     scope: string,
     item: z.infer<typeof named>,
     role: string,
-    detail?: string | null
+    detail?: string | null,
+    image?: string | null
   ) {
     const key = `${type}:${scope}:${item.id}`;
     let source = sources.get(key);
@@ -64,10 +79,13 @@ export function parseTmdbMetadata(
         scope,
         externalId: String(item.id),
         name: item.name,
+        ...(image !== undefined ? { image } : {}),
         aliases: [],
         relationships: []
       };
       sources.set(key, source);
+    } else if (image && !source.image) {
+      source.image = image;
     }
     for (const alias of [item.name, item.original_name?.trim()]) {
       if (alias && alias !== source.name && !source.aliases.includes(alias))
@@ -85,12 +103,20 @@ export function parseTmdbMetadata(
   }
   for (const genre of input.genres) add('classification', `${format}-genre`, genre, 'genre');
   for (const company of input.production_companies)
-    add('company', 'company', company, 'production_company');
+    add(
+      'company',
+      'company',
+      company,
+      'production_company',
+      undefined,
+      parseTmdbImage(company.logo_path)
+    );
   if (input.belongs_to_collection)
     add('franchise', 'collection', input.belongs_to_collection, 'franchise');
   for (const person of input.credits.cast)
-    add('person', 'person', person, 'cast', person.character);
-  for (const person of input.credits.crew) add('person', 'person', person, 'crew', person.job);
+    add('person', 'person', person, 'cast', person.character, parseTmdbImage(person.profile_path));
+  for (const person of input.credits.crew)
+    add('person', 'person', person, 'crew', person.job, parseTmdbImage(person.profile_path));
   return [...sources.values()];
 }
 
