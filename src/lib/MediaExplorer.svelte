@@ -2736,7 +2736,8 @@
   {const hidden = $derived(library.recordFor(library.canonicalIdOf(target.id))?.tracking.hidden ?? false)}
   <td role="cell" aria-colindex={tableFields.length + 1} class={{ 'col-pinned-right': actionsPinned }} style:right={actionsPinned ? '0px' : undefined}>
     <div class="flex items-center justify-end gap-1">
-      <Button type="button" variant="ghost" size="icon" class="hover:bg-primary/15 hover:text-primary focus-visible:bg-primary/15 focus-visible:text-primary" aria-label="{hidden ? 'Unhide' : 'Hide'} {target.title}" title={hidden ? 'Unhide' : 'Hide'} aria-pressed={hidden} disabled={actionBusy} onclick={() => void setHidden(target, !hidden)}>
+      <Button type="button" variant="ghost" size="icon" class="overflow-hidden hover:bg-primary/15 hover:text-primary focus-visible:bg-primary/15 focus-visible:text-primary" aria-label="{hidden ? 'Unhide' : 'Hide'} {target.title}" title={hidden ? 'Unhide' : 'Hide'} aria-pressed={hidden} disabled={actionBusy} onclick={() => void setHidden(target, !hidden)}>
+        <span class="ghost-shell">
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-ghost size-5" aria-hidden="true">
           <path d="M15 10v1" />
           <path d="M17.586 21.586a1.4 1.4 0 0 0 2.414-1V10a8 8 0 0 0-16 0v10.586a1.4 1.4 0 0 0 2.414 1" />
@@ -2745,6 +2746,7 @@
           </svg>
           <path d="M9 10v1" />
         </svg>
+        </span>
       </Button>
       {#if tracked && isEditableEntry(target)}
         <Button type="button" variant="ghost" size="icon" class="hover:bg-primary/15 hover:text-primary focus-visible:bg-primary/15 focus-visible:text-primary" aria-label="Edit {target.title}" title="Edit" onclick={() => openEditor(item ?? draftFor(target))}>
