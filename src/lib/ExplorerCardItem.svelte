@@ -15,6 +15,7 @@
   import { Badge } from './components/ui/badge/index.js';
   import { Button } from './components/ui/button/index.js';
   import MediaPoster from './MediaPoster.svelte';
+  import type { ExplorerField } from './explorer';
   import type { EpisodeEntry, SeriesEntry, SeriesRollup } from './tv';
 
   let {
@@ -23,6 +24,8 @@
     artwork,
     fit,
     radius,
+    cardFields,
+    formatCardField,
     pending = false,
     openGroup = false,
     trackedIds,
@@ -43,6 +46,8 @@
     artwork: boolean;
     fit: 'cover' | 'contain';
     radius: number;
+    cardFields?: readonly ExplorerField[];
+    formatCardField?: (field: ExplorerField, item: LibraryEntry, grouped: boolean) => string;
     pending?: boolean;
     openGroup?: boolean;
     trackedIds: Pick<ReadonlySet<string>, 'has'>;
@@ -101,26 +106,40 @@
 )}
   <div class="grow min-w-0">
     <h3 class={part ? 'wrap-anywhere' : 'truncate'}>{title}</h3>
-    <p>
-      {#if part}{part} ·
+    {#if cardFields !== undefined}
+      {#if part}<p>{part}</p>{/if}
+      {#if cardFields.length}
+        <dl class="card-fields">
+          {#each cardFields as field (field.id)}
+            <div class="card-field-row">
+              <dt>{field.label}</dt>
+              <dd>{formatCardField?.(field, item, grouped) ?? '—'}</dd>
+            </div>
+          {/each}
+        </dl>
       {/if}
-      {#if item.entry.format === 'series' && !seriesWithNonTvParts.has(item.entry.id)}TV ·
-      {/if}{item.entry.year ? item.entry.year + ' · ' : ''}{grouped
-        ? displayStatus(item)
-        : itemStatus(item)}
-    </p>
-    {#if rollup && item.entry.format === 'series'}
+    {:else}
       <p>
-        {rollup.watched} / {rollup.total} episodes watched{rollup.complete
-          ? ''
-          : ' · Incomplete episode data'}
+        {#if part}{part} ·
+        {/if}
+        {#if item.entry.format === 'series' && !seriesWithNonTvParts.has(item.entry.id)}TV ·
+        {/if}{item.entry.year ? item.entry.year + ' · ' : ''}{grouped
+          ? displayStatus(item)
+          : itemStatus(item)}
       </p>
-      {#if (grouped || trackedIds.has(item.entry.id)) && rollup.next && identifiableNext(item.entry, rollup.next)}<p>
-          Next: {partLabel(rollup.next)} · {rollup.next.title}
-        </p>{/if}
+      {#if rollup && item.entry.format === 'series'}
+        <p>
+          {rollup.watched} / {rollup.total} episodes watched{rollup.complete
+            ? ''
+            : ' · Incomplete episode data'}
+        </p>
+        {#if (grouped || trackedIds.has(item.entry.id)) && rollup.next && identifiableNext(item.entry, rollup.next)}<p>
+            Next: {partLabel(rollup.next)} · {rollup.next.title}
+          </p>{/if}
+      {/if}
     {/if}
   </div>
-  {#if trackedIds.has(item.entry.id) && (item.tracking.favourite || item.tracking.rating)}
+  {#if cardFields === undefined && trackedIds.has(item.entry.id) && (item.tracking.favourite || item.tracking.rating)}
     <Badge
       variant="secondary"
       class="marks h-auto gap-1.5 rounded-md border-border/50 px-1.75 py-1 text-xs font-medium text-foreground"
@@ -272,6 +291,34 @@
     font-weight: 400;
     font-size: 13px;
     color: var(--muted-foreground);
+  }
+  .card-fields {
+    margin: 4px 0 0;
+    display: grid;
+    gap: 2px;
+    font-size: 12.5px;
+    font-weight: 400;
+    color: var(--muted-foreground);
+  }
+  .card-field-row {
+    display: flex;
+    gap: 6px;
+    min-width: 0;
+  }
+  .card-field-row dt {
+    flex-shrink: 0;
+    color: var(--muted-foreground);
+  }
+  .card-field-row dt::after {
+    content: ':';
+  }
+  .card-field-row dd {
+    margin: 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--foreground);
   }
   .group {
     min-width: 0;

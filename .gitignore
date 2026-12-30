@@ -20,3 +20,9 @@ build/
 playwright-report/
 test-results/
 blob-report/
+
+# Coverage & CI reports
+coverage/
+bundle-stats.json
+playwright-results.json
+vitest-results.json

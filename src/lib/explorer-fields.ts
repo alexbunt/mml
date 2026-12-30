@@ -10,7 +10,14 @@ import {
   type Tracking,
   type TrackingStatus
 } from './tracking';
-import type { SeriesRollup } from './tv';
+import {
+  identifiableNext,
+  partLabel,
+  seriesReleasedEpisodeCount,
+  seriesSeasonCount,
+  type CatalogIndex,
+  type SeriesRollup
+} from './tv';
 
 export type Scalar = string | number | boolean;
 
@@ -57,6 +64,8 @@ export type ExplorerFieldContext = {
   childRollupStatus: ReadonlyMap<string, TrackingStatus | 'caught-up'>;
   library: boolean;
   ownedEditionIds: ReadonlySet<string>;
+  catalogIndex?: CatalogIndex;
+  currentDay?: string;
 };
 export type ExplorerFieldValue = Scalar | Scalar[] | null;
 export type ExplorerField = {
@@ -86,8 +95,24 @@ export type ExplorerField = {
 };
 
 // Keep nullable, optional and empty collection fields usable even in an empty library.
+const excludedSchemaFields = new Set([
+  'catalog.id',
+  'catalog.poster',
+  'catalog.editions.id',
+  'catalog.metadata.parentId',
+  'catalog.metadata.volumeId',
+  'catalog.metadata.episodeCount',
+  'catalog.metadata.loadedEpisodeNumbers',
+  'catalog.metadata.refreshedAt',
+  'tracking.entryId',
+  'tracking.version',
+  'tracking.deleted',
+  'tracking.progress.format',
+  'tracking.queueOrder'
+]);
 const schemaLeaves = new Map<string, Leaf>();
 function describe(schema: z.core.$ZodType, path: string, multiple = false): void {
+  if (excludedSchemaFields.has(path)) return;
   if (schema instanceof z.ZodOptional || schema instanceof z.ZodNullable) {
     describe(schema.unwrap(), path, multiple);
   } else if (schema instanceof z.ZodObject) {
@@ -211,13 +236,34 @@ function collectDiscovery(catalog: readonly CatalogEntry[], items: readonly Libr
   };
   let hasNonMovies = false;
   let hasEditions = false;
+  let hasSeries = false;
+  let hasSeasons = false;
+  let hasHistory = false;
+  let hasReviews = false;
+  let hasTags = false;
   for (const entry of catalog) {
     discovery.catalog(entry, state);
     hasNonMovies ||= entry.format !== 'movie';
     hasEditions ||= Boolean(entry.editions?.length);
+    hasSeries ||= entry.format === 'series';
+    hasSeasons ||= entry.format === 'season';
   }
-  for (const { tracking } of items) discovery.tracking(tracking, state);
-  return { ...state, hasNonMovies, hasEditions };
+  for (const { tracking } of items) {
+    discovery.tracking(tracking, state);
+    hasHistory ||= tracking.history.length > 0;
+    hasReviews ||= tracking.review.trim().length > 0;
+    hasTags ||= tracking.tags.length > 0;
+  }
+  return {
+    ...state,
+    hasNonMovies,
+    hasEditions,
+    hasSeries,
+    hasSeasons,
+    hasHistory,
+    hasReviews,
+    hasTags
+  };
 }
 
 function readLeaf(value: unknown, path: readonly string[], index = 0): Scalar | Scalar[] | null {
@@ -395,6 +441,53 @@ function countOwnedEditions(entry: CatalogEntry, ownedEditionIds: ReadonlySet<st
   return count;
 }
 
+function isTvSeries({ entry, catalogIndex }: ExplorerFieldContext): boolean {
+  return entry.format === 'series' && !catalogIndex?.seriesWithNonTvParts.has(entry.id);
+}
+
+function seriesTotalEpisodes(context: ExplorerFieldContext): number {
+  const rollup = context.rollups.get(context.entry.id);
+  if (rollup) return rollup.total;
+  if (!context.catalogIndex) return 0;
+  return seriesReleasedEpisodeCount(context.entry.id, context.catalogIndex, context.currentDay);
+}
+
+function computeCompletionPercent(context: ExplorerFieldContext): number | null {
+  const { entry, tracking, rollups } = context;
+  if (isTvSeries(context)) {
+    if (tracking?.status === 'completed') return 100;
+    const watched = rollups.get(entry.id)?.watched ?? 0;
+    const total = seriesTotalEpisodes(context);
+    if (total > 0 && (tracking !== null || watched > 0)) {
+      return Math.min(100, Math.round((watched / total) * 100));
+    }
+    if (tracking?.progress.format === 'series') return tracking.progress.percentage;
+    return null;
+  }
+  if (!tracking) return null;
+  if (tracking.status === 'completed') return 100;
+  if ('percentage' in tracking.progress) return tracking.progress.percentage;
+  if ('minutes' in tracking.progress) {
+    const runtime =
+      entry.format === 'movie' || entry.format === 'episode' ? entry.metadata.runtime : null;
+    if (runtime && runtime > 0) {
+      return Math.min(100, Math.round((tracking.progress.minutes / runtime) * 100));
+    }
+    return tracking.progress.minutes === 0 ? 0 : null;
+  }
+  if ('pages' in tracking.progress) {
+    const pages =
+      entry.format === 'volume' || entry.format === 'chapter' || entry.format === 'issue'
+        ? entry.metadata.pages
+        : null;
+    if (pages && pages > 0) {
+      return Math.min(100, Math.round((tracking.progress.pages / pages) * 100));
+    }
+    return tracking.progress.pages === 0 ? 0 : null;
+  }
+  return null;
+}
+
 export function discoverExplorerFields(
   catalog: readonly CatalogEntry[],
   items: readonly LibraryEntry[],
@@ -408,9 +501,38 @@ export function discoverExplorerFields(
     'owned',
     'owned-editions',
     'tracked',
+    'seasons',
+    'season-count',
+    'episodes',
+    'episode-count',
+    'total-episodes',
+    'watched-episodes',
+    'remaining-episodes',
+    'next-episode',
+    'completion',
+    'progress',
+    'completions',
+    'watches',
+    'watch-count',
+    'last-finished',
+    'last-watched',
+    'first-started',
+    'has-review',
+    'reviewed',
+    'tag-count',
     ...Object.values(fieldCliAliases).flat()
   ]);
-  const { present, suggestions, hasNonMovies, hasEditions } = collectDiscovery(catalog, items);
+  const {
+    present,
+    suggestions,
+    hasNonMovies,
+    hasEditions,
+    hasSeries,
+    hasSeasons,
+    hasHistory,
+    hasReviews,
+    hasTags
+  } = collectDiscovery(catalog, items);
   let index = 0;
   for (const [key, { type, multiple, choices }] of schemaLeaves) {
     const fieldIndex = index++;
@@ -531,6 +653,191 @@ export function discoverExplorerFields(
     suggestions: booleanChoices,
     present: true,
     getValue: ({ tracking }) => tracking !== null
+  });
+  fields.push({
+    id: 'seasonCount',
+    label: 'Seasons',
+    category: 'derived',
+    cliFlag: 'seasons',
+    cliAliases: ['season-count'],
+    type: 'number',
+    operators: numberOperators,
+    sortable: true,
+    present: hasSeries && hasSeasons,
+    isApplicable: isTvSeries,
+    getValue: (context) => {
+      if (!isTvSeries(context) || !context.catalogIndex) return null;
+      const count = seriesSeasonCount(context.entry.id, context.catalogIndex);
+      return count > 0 ? count : null;
+    }
+  });
+  fields.push({
+    id: 'episodeCount',
+    label: 'Episodes',
+    category: 'derived',
+    cliFlag: 'episodes',
+    cliAliases: ['episode-count', 'total-episodes'],
+    type: 'number',
+    operators: numberOperators,
+    sortable: true,
+    present: hasSeasons,
+    isApplicable: (context) => isTvSeries(context) || context.entry.format === 'season',
+    getValue: (context) => {
+      if (context.entry.format === 'season') {
+        return (
+          context.entry.metadata.episodeCount ??
+          (context.catalogIndex?.episodesBySeason.get(context.entry.id)?.length || null)
+        );
+      }
+      if (!isTvSeries(context)) return null;
+      const total = seriesTotalEpisodes(context);
+      return total > 0 ? total : null;
+    }
+  });
+  fields.push({
+    id: 'watchedEpisodes',
+    label: 'Watched episodes',
+    category: 'derived',
+    cliFlag: 'watched-episodes',
+    type: 'number',
+    operators: numberOperators,
+    sortable: true,
+    present: hasSeries,
+    isApplicable: isTvSeries,
+    getValue: (context) => {
+      if (!isTvSeries(context)) return null;
+      return context.rollups.get(context.entry.id)?.watched ?? 0;
+    }
+  });
+  fields.push({
+    id: 'remainingEpisodes',
+    label: 'Remaining episodes',
+    category: 'derived',
+    cliFlag: 'remaining-episodes',
+    type: 'number',
+    operators: numberOperators,
+    sortable: true,
+    present: hasSeries && hasSeasons,
+    isApplicable: isTvSeries,
+    getValue: (context) => {
+      if (!isTvSeries(context)) return null;
+      const total = seriesTotalEpisodes(context);
+      if (total <= 0) return null;
+      const watched = context.rollups.get(context.entry.id)?.watched ?? 0;
+      return Math.max(0, total - watched);
+    }
+  });
+  fields.push({
+    id: 'nextEpisode',
+    label: 'Next episode',
+    category: 'derived',
+    cliFlag: 'next-episode',
+    type: 'string',
+    operators: textOperators,
+    sortable: true,
+    present: hasSeries && hasSeasons,
+    isApplicable: isTvSeries,
+    getValue: (context) => {
+      if (!isTvSeries(context) || !context.catalogIndex) return null;
+      const rollup = context.rollups.get(context.entry.id);
+      if (!rollup?.next) return null;
+      const next = identifiableNext(
+        context.entry as Extract<CatalogEntry, { format: 'series' }>,
+        rollup.next,
+        context.catalogIndex
+      );
+      if (!next) return null;
+      const label = partLabel(next, context.catalogIndex.byId);
+      return label ? `${label} · ${next.title}` : next.title;
+    }
+  });
+  fields.push({
+    id: 'completion',
+    label: 'Completion',
+    category: 'derived',
+    cliFlag: 'completion',
+    cliAliases: ['progress'],
+    type: 'number',
+    unit: '%',
+    operators: numberOperators,
+    sortable: true,
+    present: items.length > 0,
+    getValue: computeCompletionPercent
+  });
+  fields.push({
+    id: 'completions',
+    label: 'Completions',
+    category: 'derived',
+    cliFlag: 'completions',
+    cliAliases: ['watches', 'watch-count'],
+    type: 'number',
+    operators: numberOperators,
+    sortable: true,
+    present: hasHistory,
+    getValue: ({ tracking }) =>
+      tracking ? tracking.history.filter((entry) => entry.finished !== null).length : null
+  });
+  fields.push({
+    id: 'lastFinished',
+    label: 'Last finished',
+    category: 'derived',
+    cliFlag: 'last-finished',
+    cliAliases: ['last-watched'],
+    type: 'date',
+    operators: dateOperators,
+    sortable: true,
+    present: hasHistory,
+    getValue: ({ tracking }) => {
+      if (!tracking) return null;
+      let latest: string | null = null;
+      for (const item of tracking.history) {
+        if (item.finished && (!latest || item.finished > latest)) latest = item.finished;
+      }
+      return latest;
+    }
+  });
+  fields.push({
+    id: 'firstStarted',
+    label: 'First started',
+    category: 'derived',
+    cliFlag: 'first-started',
+    type: 'date',
+    operators: dateOperators,
+    sortable: true,
+    present: hasHistory,
+    getValue: ({ tracking }) => {
+      if (!tracking) return null;
+      let earliest: string | null = null;
+      for (const item of tracking.history) {
+        if (item.started && (!earliest || item.started < earliest)) earliest = item.started;
+      }
+      return earliest;
+    }
+  });
+  fields.push({
+    id: 'hasReview',
+    label: 'Has review',
+    category: 'derived',
+    cliFlag: 'has-review',
+    cliAliases: ['reviewed'],
+    type: 'boolean',
+    operators: booleanOperators,
+    sortable: true,
+    quick: booleanChoices,
+    suggestions: booleanChoices,
+    present: hasReviews,
+    getValue: ({ tracking }) => Boolean(tracking?.review.trim())
+  });
+  fields.push({
+    id: 'tagCount',
+    label: 'Tag count',
+    category: 'derived',
+    cliFlag: 'tag-count',
+    type: 'number',
+    operators: numberOperators,
+    sortable: true,
+    present: hasTags,
+    getValue: ({ tracking }) => (tracking ? tracking.tags.length : null)
   });
   const customSlugCounts = new Map<string, number>();
   for (const definition of customDefinitions) {
@@ -665,6 +972,49 @@ export function discoverExplorerFields(
 }
 
 export const explorerFields: readonly ExplorerField[] = discoverExplorerFields([], []);
+
+export function defaultTableFields(
+  fields: readonly ExplorerField[],
+  include: (field: ExplorerField) => boolean
+): ExplorerField[] {
+  const rank = (field: ExplorerField) => (field.id === 'title' ? 0 : field.quick ? 1 : 2);
+  return fields.filter(include).sort((a, b) => rank(a) - rank(b));
+}
+
+export function resolveTableFields(
+  fields: readonly ExplorerField[],
+  columns: readonly string[] | undefined,
+  isEnabled: (field: ExplorerField) => boolean,
+  fallbackInclude: (field: ExplorerField) => boolean = isEnabled
+): ExplorerField[] {
+  if (columns === undefined) return defaultTableFields(fields, fallbackInclude);
+  const byId = new Map(fields.map((field) => [field.id, field]));
+  const resolved: ExplorerField[] = [];
+  const title = byId.get('title');
+  if (title) resolved.push(title);
+  for (const id of columns) {
+    if (id === 'title') continue;
+    const field = byId.get(id);
+    if (field && isEnabled(field)) resolved.push(field);
+  }
+  return resolved;
+}
+
+export function resolveCardFields(
+  fields: readonly ExplorerField[],
+  configured: readonly string[] | undefined,
+  isEnabled: (field: ExplorerField) => boolean
+): ExplorerField[] | undefined {
+  if (configured === undefined) return undefined;
+  const byId = new Map(fields.map((field) => [field.id, field]));
+  const resolved: ExplorerField[] = [];
+  for (const id of configured) {
+    if (id === 'title') continue;
+    const field = byId.get(id);
+    if (field && isEnabled(field)) resolved.push(field);
+  }
+  return resolved;
+}
 
 export function validPredicate(predicate: ExplorerFilterPredicate, field: ExplorerField): boolean {
   const operator = field.operators.find((item) => item.id === predicate.operator);

@@ -44,3 +44,26 @@ test('ignores keys outside the strict schemas', () => {
     discoverExplorerFields([extra], []).some(({ id }) => id.startsWith('catalog.unexpected'))
   ).toBe(false);
 });
+
+test('excludes blacklisted internal schema fields while keeping external references', () => {
+  const ids = new Set(discoverExplorerFields([entry], []).map((field) => field.id));
+  for (const excluded of [
+    'catalog.id',
+    'catalog.poster',
+    'catalog.editions.id',
+    'catalog.metadata.parentId',
+    'catalog.metadata.volumeId',
+    'catalog.metadata.episodeCount',
+    'catalog.metadata.loadedEpisodeNumbers',
+    'catalog.metadata.refreshedAt',
+    'tracking.entryId',
+    'tracking.version',
+    'tracking.deleted',
+    'tracking.progress.format',
+    'tracking.queueOrder'
+  ]) {
+    expect(ids.has(excluded), excluded).toBe(false);
+  }
+  expect(ids.has('catalog.references.provider')).toBe(true);
+  expect(ids.has('episodeCount')).toBe(true);
+});

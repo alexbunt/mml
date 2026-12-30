@@ -97,6 +97,7 @@ export class Library {
   private readGeneration = 0;
   private activeRefresh: Promise<void> | null = null;
   private catalogEtag: string | null = null;
+  private catalogSeenAt: string | null = null;
   private trackingEtag: string | null = null;
   private failedWrite?: () => Promise<unknown>;
   private failedWriteKey?: string;
@@ -218,6 +219,7 @@ export class Library {
       this.pendingMediaReload = null;
       this.activeRefresh = null;
       this.catalogEtag = null;
+      this.catalogSeenAt = null;
       this.trackingEtag = null;
       this.clearExplorers();
       window.removeEventListener('focus', focus);
@@ -229,6 +231,7 @@ export class Library {
     this.pendingMediaReload = null;
     this.activeRefresh = null;
     this.catalogEtag = null;
+    this.catalogSeenAt = null;
     this.trackingEtag = null;
     this.rows = [];
     this.catalog = [];
@@ -463,6 +466,7 @@ export class Library {
           }));
         }
         this.catalogEtag = catalogResult.etag;
+        this.catalogSeenAt = catalogRes.headers.get('X-MML-Catalog-Seen-At');
         this.trackingEtag = trackingResult.etag;
         this.customDefinitions = Array.isArray(customFields?.definitions)
           ? customFields.definitions
@@ -501,10 +505,10 @@ export class Library {
 
   refreshMedia(entry: MediaEntry, force = false): Promise<void> {
     if (!force && !isMediaRefreshStale(entry)) return Promise.resolve();
-    return this.refreshCatalogEntry(entry.id, entry.format === 'series' ? 'tv' : 'movie');
+    return this.refreshCatalogEntry(entry.id);
   }
 
-  private refreshCatalogEntry(id: string, format: 'tv' | 'movie'): Promise<void> {
+  private refreshCatalogEntry(id: string): Promise<void> {
     const existing = this.catalogRefreshes.get(id);
     if (existing) return existing;
     const sessionGen = this.sessionGeneration;
@@ -519,7 +523,7 @@ export class Library {
 
       let completed: boolean;
       try {
-        completed = await this.pollCatalogEntry(`catalog/${format}/${id}/refresh`, sessionGen);
+        completed = await this.pollCatalogEntry(`catalog/${id}/refresh`, sessionGen);
       } finally {
         const next = this.mediaRefreshWaiters.shift();
         if (next) next();
@@ -540,7 +544,7 @@ export class Library {
     type Status = { status: string; message?: string };
     const job = await this.response<Status & { jobId: string }>(
       await this.request(path, { method: 'POST' }),
-      'Could not refresh from TMDB.'
+      'Could not refresh metadata.'
     );
     let result: Status = job;
     const deadline = Date.now() + REFRESH_POLL_TIMEOUT_MS;
@@ -554,11 +558,11 @@ export class Library {
       if (!this.active || sessionGen !== this.sessionGeneration) return false;
       result = await this.response<Status>(
         await this.request(statusPath),
-        'Could not check TMDB refresh.'
+        'Could not check metadata refresh.'
       );
     }
     if (result.status === 'failed')
-      throw new Error(result.message || 'Could not refresh from TMDB.');
+      throw new Error(result.message || 'Could not refresh metadata.');
     return result.status === 'completed';
   }
 
@@ -593,6 +597,7 @@ export class Library {
     if (this.pending) throw new Error('Another save is in progress.');
     const key = crypto.randomUUID();
     const payload = JSON.stringify(body);
+    const seenAt = path === 'catalog' || path === 'catalog/tv' ? this.catalogSeenAt : null;
     const send = async (): Promise<R> => {
       if (this.pending) throw new Error('Another save is in progress.');
       this.pending = true;
@@ -601,7 +606,11 @@ export class Library {
       try {
         const res = await this.request(path, {
           method,
-          headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+          headers: {
+            'Content-Type': 'application/json',
+            'Idempotency-Key': key,
+            ...(seenAt ? { 'X-MML-Catalog-Seen-At': seenAt } : {})
+          },
           body: payload
         });
         const data = await this.response<T>(res, 'Could not save changes.');

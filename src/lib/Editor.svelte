@@ -1,7 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
-  import { ArrowLeft, X, Plus, Trash2, RotateCcw, LoaderCircle, RefreshCw } from '@lucide/svelte';
+  import {
+    ArrowLeft,
+    BookmarkMinus,
+    BookmarkPlus,
+    LoaderCircle,
+    RefreshCw,
+    RotateCcw,
+    X
+  } from '@lucide/svelte';
   import { Button } from './components/ui/button/index.js';
   import { Input } from './components/ui/input/index.js';
   import { Label } from './components/ui/label/index.js';
@@ -12,10 +20,12 @@
   import RatingInput from './RatingInput.svelte';
   import ViewingHistoryEditor from './ViewingHistoryEditor.svelte';
   import CatalogSearchAdd from './CatalogSearchAdd.svelte';
+  import SharedMetadata from './SharedMetadata.svelte';
+  import CatalogAdmin from './CatalogAdmin.svelte';
   import * as Alert from './components/ui/alert/index.js';
   import * as Dialog from './components/ui/dialog/index.js';
   import * as Tabs from './components/ui/tabs/index.js';
-  import type { CatalogEntry, SeriesStatus } from './catalog';
+  import { isAllowedPosterUrl, type CatalogEntry, type SeriesStatus } from './catalog';
   import {
     isCustomFieldValueRecord,
     type CustomFieldValueRecord,
@@ -44,7 +54,7 @@
   import {
     seasonEpisodesLoaded,
     isTmdbSeason,
-    hasTmdbMediaReference,
+    hasRefreshableReference,
     tmdbSeriesId,
     type EpisodeEntry,
     type SeasonEntry,
@@ -145,7 +155,8 @@
     untracked = null,
     close,
     openCustomFields,
-    customFieldsOpen = false
+    customFieldsOpen = false,
+    administrator = false
   }: {
     library: Pick<
       Library,
@@ -180,6 +191,7 @@
     close: () => void;
     openCustomFields?: () => void;
     customFieldsOpen?: boolean;
+    administrator?: boolean;
   } = $props();
 
   let dialogOpen = $state(false);
@@ -232,9 +244,26 @@
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   let saving: Promise<boolean> | undefined;
 
-  let seriesTab = $state<'details' | 'seasons'>('seasons');
+  let editorTab = $state<'details' | 'tracking' | 'reviews' | 'seasons'>('details');
   let refreshingCatalog = $state(false);
   let refreshError = $state('');
+  let adminError = $state('');
+  let sharedMetadata = $state<SharedMetadata>();
+  let editingCatalog = $state(false);
+  let catalogLoading = $state(false);
+  let catalogSaving = $state(false);
+  let catalogOverrides = $state.raw<Record<string, unknown>>({});
+  let draftTitle = $state('');
+  let draftYear = $state('');
+  let draftPoster = $state('');
+  let draftOverview = $state('');
+  let draftClassifications = $state<string[]>([]);
+  let draftClassificationText = $state('');
+  let draftRuntime = $state('');
+  let draftAirDate = $state('');
+  let draftSeriesStatus = $state<SeriesStatus>('unknown');
+  let draftEpisodeCount = $state('');
+  let catalogBusy = $derived(catalogLoading || catalogSaving);
 
   let currentStatusLabels = $derived(item ? statusLabels(item.entry.format) : {});
 
@@ -320,6 +349,126 @@
     conflictDraft = '';
     retryAction = undefined;
     refreshError = '';
+    adminError = '';
+    editingCatalog = false;
+    catalogOverrides = {};
+  }
+
+  function populateCatalogDraft(entry: EditableEntry) {
+    const metadata = entry.metadata as Record<string, unknown>;
+    draftTitle = entry.title;
+    draftYear = entry.year?.toString() ?? '';
+    draftPoster = entry.poster ?? '';
+    draftOverview = entry.overview;
+    draftClassifications = [...entry.classifications];
+    draftClassificationText = '';
+    draftRuntime = metadata.runtime?.toString() ?? '';
+    draftAirDate = metadata.airDate?.toString() ?? '';
+    draftSeriesStatus = (metadata.seriesStatus as SeriesStatus | undefined) ?? 'unknown';
+    draftEpisodeCount = metadata.episodeCount?.toString() ?? '';
+  }
+
+  async function toggleCatalogEdit() {
+    if (!item || !administrator || catalogBusy) return;
+    if (editingCatalog) {
+      editingCatalog = false;
+      adminError = '';
+      return;
+    }
+    const targetId = item.entry.id;
+    catalogLoading = true;
+    adminError = '';
+    try {
+      const response = await library.request(`admin/catalog/${targetId}/correction`);
+      if (!response.ok) throw new Error('Could not load Catalog corrections.');
+      const body = (await response.json()) as { overrides?: Record<string, unknown> };
+      if (!active || item?.entry.id !== targetId) return;
+      catalogOverrides = body.overrides ?? {};
+      populateCatalogDraft(item.entry);
+      editingCatalog = true;
+      editorTab = 'details';
+    } catch (cause) {
+      if (active)
+        adminError = cause instanceof Error ? cause.message : 'Could not load Catalog corrections.';
+    } finally {
+      catalogLoading = false;
+    }
+  }
+
+  async function saveCatalogCorrection(method: 'PATCH' | 'DELETE') {
+    if (!item || !sourceItem || !administrator || catalogBusy) return;
+    const entry = item.entry;
+    const metadata = entry.metadata as Record<string, unknown>;
+    const changes: Record<string, unknown> = {};
+    if (method === 'PATCH') {
+      const nextClassifications = draftClassificationText.trim()
+        ? collectTags(draftClassifications, draftClassificationText)
+        : draftClassifications;
+      draftClassifications = nextClassifications;
+      draftClassificationText = '';
+      const fields: Record<string, unknown> = {
+        title: draftTitle.trim(),
+        year: draftYear.trim() ? Number(draftYear) : null,
+        poster: draftPoster.trim() || null,
+        overview: draftOverview,
+        classifications: nextClassifications
+      };
+      for (const [key, value] of Object.entries(fields)) {
+        if (JSON.stringify(value) !== JSON.stringify(entry[key as keyof CatalogEntry]))
+          changes[key] = value;
+      }
+      const details: Record<string, unknown> = {};
+      if (entry.format === 'movie' || entry.format === 'episode') {
+        const value = draftRuntime.trim() ? Number(draftRuntime) : null;
+        if (value !== (metadata.runtime ?? null)) details.runtime = value;
+      }
+      if (entry.format === 'season' || entry.format === 'episode') {
+        const value = draftAirDate || null;
+        if (value !== (metadata.airDate ?? null)) details.airDate = value;
+      }
+      if (entry.format === 'series' && draftSeriesStatus !== (metadata.seriesStatus ?? 'unknown')) {
+        details.seriesStatus = draftSeriesStatus;
+      }
+      if (
+        entry.format === 'season' &&
+        draftEpisodeCount !== '' &&
+        draftEpisodeCount !== (metadata.episodeCount?.toString() ?? '')
+      ) {
+        details.episodeCount = Number(draftEpisodeCount);
+      }
+      if (Object.keys(details).length) changes.metadata = details;
+    }
+    catalogSaving = true;
+    adminError = '';
+    try {
+      const response = await library.request(`admin/catalog/${entry.id}/correction`, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        ...(method === 'PATCH' ? { body: JSON.stringify(changes) } : {})
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        throw new Error(body?.message ?? 'Could not update Catalog entry.');
+      }
+      const body = (await response.json().catch(() => null)) as {
+        entry?: CatalogEntry;
+        overrides?: Record<string, unknown>;
+      } | null;
+      await library.refresh(false);
+      if (library.stale) throw new Error('Correction saved, but refresh failed. Retry refresh.');
+      const updated = library.catalog.find((candidate) => candidate.id === entry.id) ?? body?.entry;
+      if (updated && item && sourceItem && updated.format === item.entry.format) {
+        item.entry = updated as never;
+        sourceItem.entry = updated as never;
+      }
+      catalogOverrides = body?.overrides ?? {};
+      editingCatalog = false;
+    } catch (cause) {
+      if (active)
+        adminError = cause instanceof Error ? cause.message : 'Could not update Catalog entry.';
+    } finally {
+      catalogSaving = false;
+    }
   }
 
   async function cacheSeason(season: SeasonEntry) {
@@ -348,6 +497,7 @@
     sourceItem = structuredClone(target);
     item = structuredClone(target);
     isUntracked = targetUntracked;
+    editorTab = 'details';
     tags = [...target.tracking.tags];
     tagDraft = '';
     originalStatus = target.tracking.status;
@@ -425,11 +575,13 @@
     const confirmed = library.itemFor(saved.canonicalSeries.id);
     if (saved.isUntracked && confirmed && isSeriesItem(confirmed)) {
       loadEditable(confirmed, false);
+      editorTab = 'seasons';
       return;
     }
     clearTransientState();
     item = structuredClone(saved.item);
     sourceItem = structuredClone(saved.sourceItem);
+    editorTab = 'seasons';
     isUntracked = saved.isUntracked;
     tags = [...saved.tags];
     tagDraft = saved.tagDraft;
@@ -451,7 +603,7 @@
       loadCatalogEntry(untracked, recordFor(untracked.id));
     }
     dialogOpen = true;
-    if (refreshTarget && hasTmdbMediaReference(refreshTarget)) {
+    if (refreshTarget && hasRefreshableReference(refreshTarget)) {
       void library.refreshMedia(refreshTarget).catch(() => {});
     }
     return () => {
@@ -653,7 +805,9 @@
   function startNewEdit() {
     if (!item) return;
     const current = recordFor(library.canonicalIdOf(item.entry.id));
+    const previousTab = editorTab;
     loadCatalogEntry(item.entry, current);
+    editorTab = previousTab;
   }
 
   function copyConflictDraft() {
@@ -701,7 +855,7 @@
   }
 
   async function requestClose() {
-    if (busy || closing || customState.saving) return;
+    if (busy || closing || customState.saving || catalogSaving) return;
     closing = true;
     try {
       if (await flushAll(true)) close();
@@ -774,54 +928,261 @@
 </script>
 
 {#snippet entryPreview(data: EditableEntry)}
-  <div class="flex items-start gap-3">
-    {#if data.poster}<img src={data.poster} alt="" width="92" class="rounded-md" />{/if}
-    <div class="min-w-0">
-      <h3 class="text-base font-bold text-foreground">
-        {data.title}{data.format !== 'series' && data.year ? ` ${data.year}` : ''}
-      </h3>
-      {#if data.format === 'movie' && data.metadata.runtime !== null}
-        <p class="text-sm text-muted-foreground">{data.metadata.runtime} min</p>
-      {:else if data.format === 'series'}
-        <p class="text-sm text-muted-foreground">
-          {[
-            'TV series',
-            data.year,
-            data.metadata.seriesStatus && seriesStatusLabels[data.metadata.seriesStatus]
-          ]
-            .filter(Boolean)
-            .join(' · ')}
+  {#if editingCatalog}
+    {const previewPoster = $derived(
+      draftPoster.trim()
+        ? isAllowedPosterUrl(draftPoster.trim())
+          ? draftPoster.trim()
+          : data.poster
+        : null
+    )}
+    <div class="grid gap-3 rounded-xl border border-primary/35 bg-card/60 p-3.5">
+      <div class="flex items-start gap-3.5">
+        {#if previewPoster}
+          <img
+            src={previewPoster}
+            alt=""
+            width="84"
+            class="w-[84px] shrink-0 rounded-lg border border-border/60 shadow-sm"
+          />
+        {/if}
+        <div class="grid min-w-0 flex-1 gap-2.5">
+          <div class="grid gap-1">
+            <Label for="{uid}-edit-title" class="text-xs font-medium text-muted-foreground">
+              Title
+            </Label>
+            <Input
+              id="{uid}-edit-title"
+              bind:value={draftTitle}
+              maxlength={500}
+              disabled={catalogBusy}
+              class="h-8 text-sm font-semibold"
+            />
+          </div>
+          <div class="grid grid-cols-2 gap-2.5">
+            <div class="grid gap-1">
+              <Label for="{uid}-edit-year" class="text-xs font-medium text-muted-foreground">
+                Year
+              </Label>
+              <Input
+                id="{uid}-edit-year"
+                type="number"
+                min={1800}
+                max={9999}
+                bind:value={draftYear}
+                disabled={catalogBusy}
+                class="h-8 text-sm"
+              />
+            </div>
+            {#if data.format === 'movie' || data.format === 'episode'}
+              <div class="grid gap-1">
+                <Label for="{uid}-edit-runtime" class="text-xs font-medium text-muted-foreground">
+                  Runtime (min)
+                </Label>
+                <Input
+                  id="{uid}-edit-runtime"
+                  type="number"
+                  min={1}
+                  bind:value={draftRuntime}
+                  disabled={catalogBusy}
+                  class="h-8 text-sm"
+                />
+              </div>
+            {/if}
+            {#if data.format === 'series'}
+              <div class="grid gap-1">
+                <Label for="{uid}-edit-status" class="text-xs font-medium text-muted-foreground">
+                  Series status
+                </Label>
+                <NativeSelect
+                  id="{uid}-edit-status"
+                  bind:value={draftSeriesStatus}
+                  disabled={catalogBusy}
+                  class="h-8 text-sm"
+                >
+                  <option value="unknown">Unknown</option>
+                  <option value="ongoing">Ongoing</option>
+                  <option value="ended">Ended</option>
+                  <option value="canceled">Canceled</option>
+                </NativeSelect>
+              </div>
+            {/if}
+            {#if data.format === 'season' || data.format === 'episode'}
+              <div class="grid gap-1">
+                <Label for="{uid}-edit-airdate" class="text-xs font-medium text-muted-foreground">
+                  Air date
+                </Label>
+                <Input
+                  id="{uid}-edit-airdate"
+                  type="date"
+                  bind:value={draftAirDate}
+                  disabled={catalogBusy}
+                  class="h-8 text-sm"
+                />
+              </div>
+            {/if}
+            {#if data.format === 'season'}
+              <div class="grid gap-1">
+                <Label for="{uid}-edit-count" class="text-xs font-medium text-muted-foreground">
+                  Episode count
+                </Label>
+                <Input
+                  id="{uid}-edit-count"
+                  type="number"
+                  min={0}
+                  bind:value={draftEpisodeCount}
+                  disabled={catalogBusy}
+                  class="h-8 text-sm"
+                />
+              </div>
+            {/if}
+          </div>
+        </div>
+      </div>
+      <div class="grid gap-1">
+        <Label for="{uid}-edit-overview" class="text-xs font-medium text-muted-foreground">
+          Overview
+        </Label>
+        <Textarea
+          id="{uid}-edit-overview"
+          bind:value={draftOverview}
+          maxlength={20000}
+          rows={3}
+          disabled={catalogBusy}
+          class="text-xs leading-relaxed"
+        />
+      </div>
+      <div class="grid gap-2.5 sm:grid-cols-2">
+        <div class="grid gap-1">
+          <Label for="{uid}-edit-poster" class="text-xs font-medium text-muted-foreground">
+            Poster URL
+          </Label>
+          <Input
+            id="{uid}-edit-poster"
+            bind:value={draftPoster}
+            disabled={catalogBusy}
+            placeholder="https://image.tmdb.org/t/p/w500/…"
+            class="h-8 text-xs"
+          />
+        </div>
+        <div class="grid gap-1">
+          <Label for="{uid}-edit-classifications" class="text-xs font-medium text-muted-foreground">
+            Classifications
+          </Label>
+          <TagInput
+            id="{uid}-edit-classifications"
+            compact
+            bind:tags={draftClassifications}
+            bind:draft={draftClassificationText}
+            placeholder="Add classification, comma to separate"
+            readonly={catalogBusy}
+          />
+        </div>
+      </div>
+      <div
+        class="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-2.5"
+      >
+        <p class="text-[11px] text-muted-foreground">
+          Shared details · click items below to rename or merge.
         </p>
-      {:else if data.format === 'season'}
-        <p class="text-sm text-muted-foreground">
-          {[
-            `Season ${data.metadata.number}`,
-            data.metadata.airDate,
-            data.metadata.episodeCount !== undefined &&
-              `${data.metadata.episodeCount} ${data.metadata.episodeCount === 1 ? 'episode' : 'episodes'}`
-          ]
-            .filter(Boolean)
-            .join(' · ')}
-        </p>
-      {:else if data.format === 'episode'}
-        <p class="text-sm text-muted-foreground">
-          {[
-            `Episode ${data.metadata.number}`,
-            data.metadata.runtime != null && `${data.metadata.runtime} min`,
-            data.metadata.airDate
-          ]
-            .filter(Boolean)
-            .join(' · ')}
-        </p>
-      {/if}
-      {#if data.overview}<p class="mt-2 line-clamp-4 text-sm text-muted-foreground">
-          {data.overview}
-        </p>{/if}
+        <div class="flex flex-wrap items-center gap-1.5">
+          {#if Object.keys(catalogOverrides).length}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={catalogBusy}
+              onclick={() => void saveCatalogCorrection('DELETE')}
+            >
+              Revert all corrections
+            </Button>
+          {/if}
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={catalogBusy}
+            onclick={() => {
+              editingCatalog = false;
+              adminError = '';
+            }}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            disabled={catalogBusy || !draftTitle.trim()}
+            onclick={() => void saveCatalogCorrection('PATCH')}
+          >
+            {#if catalogSaving}
+              <LoaderCircle class="size-3.5 motion-safe:animate-spin" />Saving…
+            {:else}
+              Save corrections
+            {/if}
+          </Button>
+        </div>
+      </div>
     </div>
-  </div>
+  {:else}
+    <div class="flex items-start gap-3.5">
+      {#if data.poster}<img
+          src={data.poster}
+          alt=""
+          width="84"
+          class="w-[84px] shrink-0 rounded-lg border border-border/60 shadow-sm"
+        />{/if}
+      <div class="min-w-0">
+        <h3 class="text-base font-bold text-foreground">
+          {data.title}{data.format !== 'series' && data.year ? ` ${data.year}` : ''}
+        </h3>
+        {#if data.format === 'movie' && data.metadata.runtime !== null}
+          <p class="mt-0.5 text-xs font-medium text-muted-foreground">
+            {data.metadata.runtime} min
+          </p>
+        {:else if data.format === 'series'}
+          <p class="mt-0.5 text-xs font-medium text-muted-foreground">
+            {[
+              'TV series',
+              data.year,
+              data.metadata.seriesStatus && seriesStatusLabels[data.metadata.seriesStatus]
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </p>
+        {:else if data.format === 'season'}
+          <p class="mt-0.5 text-xs font-medium text-muted-foreground">
+            {[
+              `Season ${data.metadata.number}`,
+              data.metadata.airDate,
+              data.metadata.episodeCount !== undefined &&
+                `${data.metadata.episodeCount} ${data.metadata.episodeCount === 1 ? 'episode' : 'episodes'}`
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </p>
+        {:else if data.format === 'episode'}
+          <p class="mt-0.5 text-xs font-medium text-muted-foreground">
+            {[
+              `Episode ${data.metadata.number}`,
+              data.metadata.runtime != null && `${data.metadata.runtime} min`,
+              data.metadata.airDate
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </p>
+        {/if}
+        {#if data.overview}<p
+            class="mt-2 line-clamp-4 text-[13px] leading-relaxed text-muted-foreground"
+          >
+            {data.overview}
+          </p>{/if}
+      </div>
+    </div>
+  {/if}
 {/snippet}
 
-{#snippet detailsPanel()}
+{#snippet trackingPanel()}
   {#if item}
     <div class="grid grid-cols-2 gap-4">
       <Label class="grid gap-1.5 text-sm font-medium text-foreground">
@@ -876,30 +1237,6 @@
         </Label>
       {/if}
     </div>
-    <section class="grid gap-3" aria-label="Rating and review">
-      <RatingInput
-        value={item.tracking.rating}
-        disabled={busy}
-        resetKey={item.entry.id}
-        onchange={(next) => {
-          if (item) item.tracking.rating = next;
-        }}
-      />
-      <div class="grid gap-1.5">
-        <Label for={`${uid}-review`}>Review</Label>
-        <p class="text-xs text-muted-foreground">
-          Your review may be shared on your profile in the future.
-        </p>
-        <Textarea
-          id={`${uid}-review`}
-          bind:value={item.tracking.review}
-          disabled={busy || isUntracked}
-        />
-        {#if isUntracked}<p class="text-xs text-muted-foreground">
-            Add to your library to write a review.
-          </p>{/if}
-      </div>
-    </section>
     {#if (item.entry.format === 'movie' && item.tracking.status === 'completed' && originalStatus === 'completed') || (item.entry.format === 'episode' && item.tracking.status === 'completed')}
       <div class="flex items-center justify-between gap-3">
         {#if item.entry.format === 'movie' && item.tracking.status === 'completed' && originalStatus === 'completed'}
@@ -950,58 +1287,157 @@
       onstate={(state) => (customState = state)}
       onmanage={openCustomFields ? () => void manageCustomFields() : undefined}
     />
+  {/if}
+{/snippet}
+
+{#snippet reviewsPanel()}
+  {#if item}
+    <section class="grid gap-3" aria-label="Rating and review">
+      <RatingInput
+        value={item.tracking.rating}
+        disabled={busy}
+        resetKey={item.entry.id}
+        onchange={(next) => {
+          if (item) item.tracking.rating = next;
+        }}
+      />
+      <div class="grid gap-1.5">
+        <Label for={`${uid}-review`}>Review</Label>
+        <Textarea
+          id={`${uid}-review`}
+          bind:value={item.tracking.review}
+          disabled={busy || isUntracked}
+        />
+        {#if isUntracked}<p class="text-xs text-muted-foreground">
+            Add to your library to write a review.
+          </p>{/if}
+      </div>
+    </section>
+  {/if}
+{/snippet}
+
+{#snippet editorFooter()}
+  {#if item}
     <div
-      class="sticky -bottom-4.5 -mb-3 flex min-h-15 items-center justify-between gap-3 border-t border-border bg-popover py-3 sm:-bottom-6"
+      class="sticky -bottom-4.5 mt-auto -mb-4.5 flex min-h-14 items-center justify-between gap-3 border-t border-border bg-popover py-2.5 sm:-bottom-6 sm:-mb-6"
     >
-      {#if !isUntracked}
-        <Button
-          variant="ghost"
-          size="icon"
-          class="text-destructive hover:bg-destructive/10 hover:text-destructive"
-          aria-label={formatMeta[item.entry.format].remove}
-          disabled={busy}
-          onclick={() => {
-            confirmDelete = true;
-            message = '';
-          }}
-        >
-          <Trash2 class="size-4.5" />
-        </Button>
-      {:else if item.entry.format === 'movie' || item.entry.format === 'series'}
-        <Button variant="secondary" disabled={busy} onclick={() => void trackNow()}>
-          <Plus class="size-4" />Add to library
-        </Button>
-      {:else}
-        <span></span>
-      {/if}
-      {#if footerStatus}
-        {#key footerStatus}
-          <span
-            role="status"
-            class="footer-status inline-flex items-center gap-1.5 text-sm text-muted-foreground"
+      <div class="flex items-center gap-1">
+        {#if administrator}
+          <CatalogAdmin
+            compact={true}
+            disabled={busy || catalogBusy}
+            editing={editingCatalog}
+            ontoggleedit={() => void toggleCatalogEdit()}
+            entry={item.entry}
+            request={(path, init) => library.request(path, init)}
+            onerror={(err) => (adminError = err)}
+            onupdated={async () => {
+              await library.refresh(false);
+              if (library.stale)
+                throw new Error('Correction saved, but refresh failed. Retry refresh.');
+              const updated = library.catalog.find((entry) => entry.id === item?.entry.id);
+              if (updated && item && sourceItem && updated.format === item.entry.format) {
+                item.entry = updated as never;
+                sourceItem.entry = updated as never;
+              }
+            }}
+            onremoved={async () => {
+              discardAndClose();
+              await library.refresh(false);
+            }}
+          />
+        {/if}
+        {#if refreshTarget && hasRefreshableReference(refreshTarget)}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            class="text-muted-foreground hover:text-foreground"
+            aria-label={refreshingCatalog ? 'Refreshing from TMDB…' : 'Refresh from TMDB'}
+            title={refreshingCatalog ? 'Refreshing from TMDB…' : 'Refresh from TMDB'}
+            disabled={refreshingCatalog || busy}
+            aria-busy={refreshingCatalog}
+            onclick={async () => {
+              refreshingCatalog = true;
+              refreshError = '';
+              try {
+                if (refreshTarget) {
+                  await library.refreshMedia(refreshTarget, true);
+                  void sharedMetadata?.reload();
+                }
+              } catch (error) {
+                refreshError =
+                  error instanceof Error ? error.message : 'Could not refresh metadata.';
+              } finally {
+                refreshingCatalog = false;
+              }
+            }}
           >
-            {#if footerStatus === 'Changes saved'}
-              <svg
-                viewBox="0 0 14 14"
-                class="size-3.5 shrink-0 text-[var(--success)]"
-                aria-hidden="true"
-              >
-                <path
-                  class="footer-saved-check"
-                  d="M2.5 7.4 5.5 10.4 11.5 3.8"
-                  pathLength="1"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.8"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
-            {/if}
-            {footerStatus}
-          </span>
-        {/key}
-      {/if}
+            <RefreshCw class={['size-4', { 'motion-safe:animate-spin': refreshingCatalog }]} />
+          </Button>
+        {/if}
+      </div>
+
+      <div class="flex min-w-0 flex-1 justify-center">
+        {#if footerStatus}
+          {#key footerStatus}
+            <span
+              role="status"
+              class="footer-status inline-flex items-center gap-1.5 truncate text-xs text-muted-foreground"
+            >
+              {#if footerStatus === 'Changes saved'}
+                <svg
+                  viewBox="0 0 14 14"
+                  class="size-3.5 shrink-0 text-[var(--success)]"
+                  aria-hidden="true"
+                >
+                  <path
+                    class="footer-saved-check"
+                    d="M2.5 7.4 5.5 10.4 11.5 3.8"
+                    pathLength="1"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              {/if}
+              {footerStatus}
+            </span>
+          {/key}
+        {/if}
+      </div>
+
+      <div class="flex items-center gap-1">
+        {#if !isUntracked}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            class="text-muted-foreground hover:bg-secondary hover:text-foreground"
+            aria-label={formatMeta[item.entry.format].remove}
+            title="Untrack ({formatMeta[item.entry.format].remove})"
+            disabled={busy || !!saveError}
+            onclick={() => {
+              confirmDelete = true;
+              message = '';
+            }}
+          >
+            <BookmarkMinus class="size-4.5" />
+          </Button>
+        {:else if item.entry.format === 'movie' || item.entry.format === 'series'}
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={busy || !!saveError}
+            onclick={() => void trackNow()}
+          >
+            <BookmarkPlus class="size-4" />Add to library
+          </Button>
+        {/if}
+      </div>
     </div>
   {/if}
 {/snippet}
@@ -1015,7 +1451,7 @@
   <Dialog.Content
     showCloseButton={false}
     class={[
-      'max-h-[92dvh] content-start gap-0 overflow-y-auto rounded-[18px] border border-border p-4.5 [scrollbar-gutter:stable] sm:max-w-[560px] sm:p-6',
+      'flex max-h-[92dvh] flex-col gap-0 overflow-y-auto rounded-[18px] border border-border p-4.5 [scrollbar-gutter:stable] sm:max-w-[560px] sm:p-6',
       canonicalSeries && !confirmDelete && !customEntry && 'h-[min(760px,88dvh)]'
     ]}
     onEscapeKeydown={(e) => {
@@ -1077,7 +1513,7 @@
       <Button
         type="button"
         variant="link"
-        class="mb-2 justify-self-start px-0"
+        class="mb-2 self-start px-0"
         disabled={busy || customState.saving}
         onclick={async () => {
           if (!customFieldEditor || (await customFieldEditor.flush())) customEntry = undefined;
@@ -1103,7 +1539,8 @@
           bind:searchInputRef={searchInputEl}
           onOpenEntry={(candidate) => {
             loadCatalogEntry(candidate);
-            if (hasTmdbMediaReference(candidate)) {
+            if (candidate.format === 'series') editorTab = 'seasons';
+            if (hasRefreshableReference(candidate)) {
               void library.refreshMedia(candidate).catch(() => {});
             }
           }}
@@ -1142,7 +1579,7 @@
         </Button>
       </div>
     {:else if !customEntry}
-      <form class="grid gap-5" onsubmit={(e) => e.preventDefault()}>
+      <form class="flex shrink-0 grow flex-col gap-5" onsubmit={(e) => e.preventDefault()}>
         <fieldset disabled={!!saveError} class="grid min-w-0 gap-5">
           {#if stashedSeries}
             <Button
@@ -1155,109 +1592,131 @@
             </Button>
           {/if}
           {@render entryPreview(item.entry)}
-          {#if refreshTarget && hasTmdbMediaReference(refreshTarget)}
-            <Button
-              variant="link"
-              class="h-auto justify-self-start px-0"
-              disabled={refreshingCatalog}
-              aria-busy={refreshingCatalog}
-              onclick={async () => {
-                refreshingCatalog = true;
-                refreshError = '';
-                try {
-                  if (refreshTarget) await library.refreshMedia(refreshTarget, true);
-                } catch (error) {
-                  refreshError =
-                    error instanceof Error ? error.message : 'Could not refresh from TMDB.';
-                } finally {
-                  refreshingCatalog = false;
-                }
-              }}
+          <Tabs.Root
+            value={editorTab}
+            activationMode="manual"
+            onValueChange={(value) => {
+              if (
+                value !== 'details' &&
+                value !== 'tracking' &&
+                value !== 'reviews' &&
+                value !== 'seasons'
+              )
+                return;
+              if (value === 'seasons' && !canonicalSeries) return;
+              if (editorTab === 'seasons') syncAutoTrackedSeries();
+              editorTab = value;
+            }}
+            class="grid min-w-0 gap-5"
+          >
+            <div
+              class="w-fit max-w-full overflow-x-auto"
+              {@attach slidingThumb(
+                '[data-state="active"], [aria-selected="true"]',
+                `${editorTab}:${seriesSeasonCount}`
+              )}
             >
-              <RefreshCw class={['size-4', { 'motion-safe:animate-spin': refreshingCatalog }]} />
-              {refreshingCatalog ? 'Refreshing from TMDB…' : 'Refresh from TMDB'}
-            </Button>
-            {#if refreshError}
-              <Alert.Root variant="destructive">
-                <Alert.Description>{refreshError}</Alert.Description>
-              </Alert.Root>
-            {/if}
-          {/if}
-          {#if canonicalSeries}
-            <Tabs.Root
-              value={seriesTab}
-              activationMode="manual"
-              onValueChange={(value) => {
-                if (value !== 'details' && value !== 'seasons') return;
-                if (
-                  seriesTab === 'details' &&
-                  value === 'seasons' &&
-                  customFieldEditor?.needsFlush()
-                ) {
-                  void customFieldEditor.flush().then((ok) => {
-                    if (ok) seriesTab = value;
-                  });
-                  return;
-                }
-                if (value === 'details') syncAutoTrackedSeries();
-                seriesTab = value;
-              }}
-              class="grid min-w-0 gap-5"
-            >
-              <div
-                class="w-fit"
-                {@attach slidingThumb(
-                  '[data-state="active"], [aria-selected="true"]',
-                  `${seriesTab}:${seriesSeasonCount}`
-                )}
-              >
-                <Tabs.List aria-label="TV series sections" class="relative w-fit bg-secondary">
-                  <span
-                    data-seg-thumb
-                    aria-hidden="true"
-                    class="seg-thumb pointer-events-none absolute top-0 left-0 z-0 rounded-md bg-background opacity-0 shadow-sm"
-                  ></span>
+              <Tabs.List aria-label="Media sections" class="relative w-fit bg-secondary">
+                <span
+                  data-seg-thumb
+                  aria-hidden="true"
+                  class="seg-thumb pointer-events-none absolute top-0 left-0 z-0 rounded-md bg-background opacity-0 shadow-sm"
+                ></span>
+                {#each ['details', 'tracking', 'reviews'] as tab (tab)}
                   <Tabs.Trigger
-                    value="details"
+                    id={`${uid}-tab-${tab}`}
+                    aria-controls={`${uid}-panel-${tab}`}
+                    value={tab}
                     disabled={busy}
                     class="relative z-10 data-active:bg-transparent group-data-[variant=default]/tabs-list:data-active:shadow-none data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none dark:data-active:border-transparent dark:data-active:bg-transparent"
                   >
-                    Details
+                    {tab === 'details' ? 'Details' : tab === 'tracking' ? 'Tracking' : 'Reviews'}
                   </Tabs.Trigger>
+                {/each}
+                {#if canonicalSeries}
                   <Tabs.Trigger
+                    id={`${uid}-tab-seasons`}
+                    aria-controls={`${uid}-panel-seasons`}
                     value="seasons"
                     disabled={busy}
                     class="relative z-10 data-active:bg-transparent group-data-[variant=default]/tabs-list:data-active:shadow-none data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none dark:data-active:border-transparent dark:data-active:bg-transparent"
                   >
                     Seasons ({seriesSeasonCount})
                   </Tabs.Trigger>
-                </Tabs.List>
+                {/if}
+              </Tabs.List>
+            </div>
+            <div
+              id={`${uid}-panel-details`}
+              role="tabpanel"
+              aria-labelledby={`${uid}-tab-details`}
+              hidden={editorTab !== 'details'}
+              style:display={editorTab === 'details' ? undefined : 'none'}
+              class="grid min-w-0 gap-5"
+            >
+              {#key item.entry.id}
+                <SharedMetadata
+                  bind:this={sharedMetadata}
+                  entryId={item.entry.id}
+                  request={(path, init) => library.request(path, init)}
+                  {administrator}
+                  editing={editingCatalog}
+                  classifications={item.entry.classifications}
+                />
+              {/key}
+            </div>
+            <div
+              id={`${uid}-panel-tracking`}
+              role="tabpanel"
+              aria-labelledby={`${uid}-tab-tracking`}
+              hidden={editorTab !== 'tracking'}
+              style:display={editorTab === 'tracking' ? undefined : 'none'}
+              class="grid min-w-0 gap-5"
+            >
+              {@render trackingPanel()}
+            </div>
+            <div
+              id={`${uid}-panel-reviews`}
+              role="tabpanel"
+              aria-labelledby={`${uid}-tab-reviews`}
+              hidden={editorTab !== 'reviews'}
+              style:display={editorTab === 'reviews' ? undefined : 'none'}
+              class="grid min-w-0 gap-5"
+            >
+              {@render reviewsPanel()}
+            </div>
+            {#if canonicalSeries && editorTab === 'seasons'}
+              <div
+                id={`${uid}-panel-seasons`}
+                role="tabpanel"
+                aria-labelledby={`${uid}-tab-seasons`}
+              >
+                <SeasonBrowser
+                  {library}
+                  series={canonicalSeries}
+                  {busy}
+                  expanded={expandedSeasons}
+                  onEditEntry={(part) => void openPartEditor(part)}
+                  onError={(err) => {
+                    message = err;
+                    retryAction = err && library.retryableWrite ? 'part' : undefined;
+                  }}
+                />
               </div>
-              <Tabs.Content value="details" class="grid min-w-0 gap-5">
-                {#if seriesTab === 'details'}
-                  {@render detailsPanel()}
-                {/if}
-              </Tabs.Content>
-              <Tabs.Content value="seasons" class="grid min-w-0 gap-5">
-                {#if seriesTab === 'seasons'}
-                  <SeasonBrowser
-                    {library}
-                    series={canonicalSeries}
-                    {busy}
-                    expanded={expandedSeasons}
-                    onEditEntry={(part) => void openPartEditor(part)}
-                    onError={(err) => {
-                      message = err;
-                      retryAction = err && library.retryableWrite ? 'part' : undefined;
-                    }}
-                  />
-                {/if}
-              </Tabs.Content>
-            </Tabs.Root>
-          {:else}
-            {@render detailsPanel()}
-          {/if}
+            {/if}
+          </Tabs.Root>
         </fieldset>
+        {#if refreshError}
+          <Alert.Root variant="destructive">
+            <Alert.Description>{refreshError}</Alert.Description>
+          </Alert.Root>
+        {/if}
+        {#if adminError}
+          <Alert.Root variant="destructive">
+            <Alert.Description>{adminError}</Alert.Description>
+          </Alert.Root>
+        {/if}
+        {@render editorFooter()}
       </form>
     {/if}
 

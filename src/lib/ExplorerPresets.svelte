@@ -520,7 +520,6 @@
                     </DropdownMenu.Trigger>
                     <DropdownMenu.Content
                       align="end"
-                      portalProps={{ disabled: true }}
                       aria-label={`${preset.title} actions`}
                       class="w-auto min-w-44"
                       onCloseAutoFocus={(event) => {

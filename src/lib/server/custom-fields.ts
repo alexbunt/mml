@@ -8,7 +8,8 @@ import {
 import {
   accessibleEntry,
   isAccessibleInAncestors,
-  readCatalogAncestors
+  readCatalogAncestors,
+  unblockedCatalogCondition
 } from './catalog-visibility';
 import { lockAdvisory, type DbTransaction } from './db';
 import {
@@ -16,6 +17,7 @@ import {
   customFieldOptions,
   customFieldValues
 } from './custom-fields-schema';
+import { catalog } from './movie-schema';
 
 export { accessibleEntry };
 
@@ -90,9 +92,11 @@ export async function countAffectedEntries(
       count: sql<number>`count(*)::int`
     })
     .from(customFieldValues)
+    .innerJoin(catalog, eq(catalog.id, customFieldValues.entryId))
     .where(
       and(
         eq(customFieldValues.userId, userId),
+        unblockedCatalogCondition,
         isNotNull(customFieldValues.value),
         fieldId ? eq(customFieldValues.fieldId, fieldId) : undefined
       )

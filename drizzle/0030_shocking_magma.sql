@@ -1,0 +1,1 @@
+ALTER TABLE "catalog_block_events" ADD COLUMN "transaction_id" text DEFAULT pg_current_xact_id()::text NOT NULL;

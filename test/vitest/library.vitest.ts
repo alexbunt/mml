@@ -80,7 +80,7 @@ describe('Movie refresh', () => {
     const tracked = trackEntry(movie, 1024);
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
-      if (path === `/api/catalog/movie/${movie.id}/refresh` && init?.method === 'POST')
+      if (path === `/api/catalog/${movie.id}/refresh` && init?.method === 'POST')
         return Response.json({ jobId: 'job-1', status: 'queued' });
       if (path.includes('/refresh?')) {
         updated = true;
@@ -256,7 +256,7 @@ describe('TV refresh', () => {
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
       if (path.includes('/refresh')) {
-        const id = path.split('/')[4];
+        const id = path.split('/')[3];
         if (init?.method === 'POST') {
           started.push(id);
           return Response.json({ jobId: id, status: 'queued' });
@@ -333,7 +333,7 @@ describe('TV refresh', () => {
       )
     ).toHaveLength(1);
     expect(fetchMock).toHaveBeenCalledWith(
-      `/api/catalog/tv/${series.id}/refresh`,
+      `/api/catalog/${series.id}/refresh`,
       expect.objectContaining({ method: 'POST' })
     );
     await vi.advanceTimersByTimeAsync(1050);
@@ -467,7 +467,12 @@ describe('Queue moves', () => {
   ];
   const queued = entries.map((item, index) => ({
     entry: item,
-    tracking: { ...newTracking(item, (index + 1) * 1024), status: 'queued' as const, version: 1 }
+    tracking: {
+      ...newTracking(item, (index + 1) * 1024),
+      status: 'queued' as const,
+      version: 1,
+      updatedAt: '2026-01-01T00:00:00.000Z'
+    }
   }));
 
   it('does not write when moving past either end or moving an unknown entry', async () => {

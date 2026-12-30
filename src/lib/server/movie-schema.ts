@@ -38,6 +38,10 @@ export const catalog = pgTable(
       .notNull()
       .default(sql`'{}'::text[]`),
     metadata: jsonb().$type<CatalogEntry['metadata']>().notNull(),
+    corrections: jsonb()
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
     revision: integer().notNull().default(1),
     blocked: boolean().notNull().default(false),
     parentId: uuid('parent_id').generatedAlwaysAs(sql`(metadata ->> 'parentId')::uuid`),
@@ -72,6 +76,26 @@ export const catalog = pgTable(
       sql`${table.volumeId} is null or ${table.format} in ('chapter', 'issue')`
     )
   ]
+);
+
+export const catalogRemovals = pgTable('catalog_removals', {
+  id: uuid().primaryKey(),
+  removedAt: timestamp('removed_at', { withTimezone: true })
+    .notNull()
+    .default(sql`clock_timestamp()`)
+});
+
+export const catalogRemovedReferences = pgTable(
+  'catalog_removed_references',
+  {
+    provider: text().notNull(),
+    mediaType: text('media_type').notNull(),
+    externalId: text('external_id').notNull(),
+    removedAt: timestamp('removed_at', { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`)
+  },
+  (table) => [primaryKey({ columns: [table.provider, table.mediaType, table.externalId] })]
 );
 
 export const catalogMergeAliases = pgTable(
@@ -335,9 +359,7 @@ export const catalogMutations = pgTable(
       .notNull()
       .references(() => user.id, { onDelete: 'cascade' }),
     id: uuid().notNull(),
-    entryId: uuid('entry_id')
-      .notNull()
-      .references(() => catalog.id),
+    entryId: uuid('entry_id').notNull(),
     collect: boolean().notNull(),
     kind: text(),
     payload: text()

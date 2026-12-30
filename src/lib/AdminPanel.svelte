@@ -3,6 +3,7 @@
   import { ArrowUp, LoaderCircle, Pause, Play, RefreshCw, RotateCcw, Trash2 } from '@lucide/svelte';
   import { z } from 'zod';
   import type { Library } from './library.svelte';
+  import CandidateManagement from './CandidateManagement.svelte';
   import * as Alert from './components/ui/alert/index.js';
   import { Badge } from './components/ui/badge/index.js';
   import { Button } from './components/ui/button/index.js';
@@ -65,7 +66,7 @@
   });
 
   type QueueSnapshot = z.infer<typeof queueSnapshotSchema>;
-  type AdminSubPage = 'queue' | 'users';
+  type AdminSubPage = 'queue' | 'users' | 'candidates';
   type StatusFilter = '' | 'queued' | 'running' | 'failed';
 
   let {
@@ -194,7 +195,12 @@
     <Tabs.List aria-label="Admin sections" class="mb-6">
       <Tabs.Trigger value="queue">Queue</Tabs.Trigger>
       <Tabs.Trigger value="users">Manage users</Tabs.Trigger>
+      <Tabs.Trigger value="candidates">Candidates</Tabs.Trigger>
     </Tabs.List>
+
+    <Tabs.Content value="candidates">
+      <CandidateManagement {library} />
+    </Tabs.Content>
 
     <Tabs.Content value="users">
       <Card.Root size="sm">

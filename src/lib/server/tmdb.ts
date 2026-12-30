@@ -1,4 +1,3 @@
-import { error } from '@sveltejs/kit';
 import { z } from 'zod';
 import {
   catalogCandidateSchema,
@@ -7,7 +6,13 @@ import {
   type ProviderReference,
   type SeriesStatus
 } from '../catalog';
-import { upstreamLimiter, type RequestLane } from './upstream-limiter';
+import {
+  DEFAULT_INTERACTIVE_TIMEOUT_MS,
+  unwrapUpstreamResult,
+  upstreamFetchJson,
+  type UpstreamFetchResult
+} from './upstream-fetch';
+import type { RequestLane } from './upstream-limiter';
 
 const isoDate = z.iso.date();
 
@@ -280,14 +285,7 @@ export function tmdbSeasonSchemaFor(
   );
 }
 
-export type TmdbFetchResult<T> =
-  | { ok: true; data: T }
-  | {
-      ok: false;
-      kind: 'unconfigured' | 'not_found' | 'rate_limited' | 'upstream' | 'invalid';
-      retryAfterMs?: number;
-      message: string;
-    };
+export type TmdbFetchResult<T> = UpstreamFetchResult<T>;
 
 function tmdbEndpointGroup(path: string): string {
   if (path.startsWith('search/')) return 'search';
@@ -297,27 +295,14 @@ function tmdbEndpointGroup(path: string): string {
   return 'default';
 }
 
-export const TMDB_INTERACTIVE_TIMEOUT_MS = 8_000;
-const TMDB_FETCH_TIMEOUT_MS = 8_000;
-const unavailable = {
-  ok: false,
-  kind: 'upstream',
-  message: 'TMDB is unavailable. Check the API token or try again later.'
-} as const;
+export const TMDB_INTERACTIVE_TIMEOUT_MS = DEFAULT_INTERACTIVE_TIMEOUT_MS;
 
-function retryAfterDelay(header: string | null, nowMs: number): number | undefined {
-  const value = header?.trim();
-  if (!value) return undefined;
-  if (/^\d+$/.test(value)) {
-    const delay = Number(value) * 1000;
-    // Keep the resulting cooldown within JavaScript's Date range.
-    return delay <= 8.64e15 - nowMs ? delay : undefined;
-  }
-  // HTTP dates start with a weekday; the obsolete asctime format omits GMT.
-  if (!/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)(?:[a-z]*,| )/i.test(value)) return undefined;
-  const date = Date.parse(value.includes(',') ? value : `${value} GMT`);
-  return Number.isNaN(date) ? undefined : Math.max(0, date - nowMs);
-}
+const tmdbMessages = {
+  unavailable: 'TMDB is unavailable. Check the API token or try again later.',
+  rateLimited: 'TMDB rate limit exceeded.',
+  notFound: 'TMDB resource not found.',
+  invalid: 'Unexpected TMDB data.'
+} as const;
 
 export async function tmdbSafe<T>(
   path: string,
@@ -333,52 +318,17 @@ export async function tmdbSafe<T>(
       message: 'TMDB search is not configured. Add an entry manually or set TMDB_TOKEN.'
     };
   }
-  const lane = options?.lane ?? 'interactive';
-  const endpoint = options?.endpoint ?? tmdbEndpointGroup(path);
-  const signal =
-    lane === 'interactive' ? AbortSignal.timeout(TMDB_INTERACTIVE_TIMEOUT_MS) : undefined;
-
-  try {
-    return await upstreamLimiter.schedule<TmdbFetchResult<T>>(
-      'tmdb',
-      endpoint,
-      lane,
-      async () => {
-        const fetchSignal = signal ?? AbortSignal.timeout(TMDB_FETCH_TIMEOUT_MS);
-        const response = await fetch('https://api.themoviedb.org/3/' + path, {
-          headers: { Authorization: 'Bearer ' + token },
-          signal: fetchSignal
-        }).catch(() => null);
-        if (!response) return unavailable;
-        if (response.status === 429) {
-          const nowMs = Date.now();
-          const retryAfterMs = retryAfterDelay(response.headers.get('Retry-After'), nowMs);
-          upstreamLimiter.setCooldown('tmdb', nowMs + (retryAfterMs ?? 10_000));
-          return {
-            ok: false,
-            kind: 'rate_limited',
-            retryAfterMs,
-            message: 'TMDB rate limit exceeded.'
-          };
-        }
-        if (response.status === 404) {
-          return { ok: false, kind: 'not_found', message: 'TMDB resource not found.' };
-        }
-        if (!response.ok) return unavailable;
-        const raw = await response.json().catch(() => null);
-        if (fetchSignal.aborted) return unavailable;
-        const data = schema.safeParse(raw);
-        if (!data.success) {
-          return { ok: false, kind: 'invalid', message: 'Unexpected TMDB data.' };
-        }
-        return { ok: true, data: data.data };
-      },
-      { signal, promote: options?.promote }
-    );
-  } catch (cause) {
-    if (signal?.aborted && cause === signal.reason) return unavailable;
-    throw cause;
-  }
+  return upstreamFetchJson({
+    provider: 'tmdb',
+    endpoint: options?.endpoint ?? tmdbEndpointGroup(path),
+    url: 'https://api.themoviedb.org/3/' + path,
+    schema,
+    init: { headers: { Authorization: 'Bearer ' + token } },
+    lane: options?.lane ?? 'interactive',
+    promote: options?.promote,
+    interactiveTimeoutMs: TMDB_INTERACTIVE_TIMEOUT_MS,
+    messages: tmdbMessages
+  });
 }
 
 export async function tmdb<T>(
@@ -386,7 +336,5 @@ export async function tmdb<T>(
   schema: z.ZodType<T>,
   options?: { lane?: RequestLane; endpoint?: string }
 ): Promise<T> {
-  const result = await tmdbSafe(path, schema, options);
-  if (result.ok) return result.data;
-  error(result.kind === 'unconfigured' ? 503 : 502, result.message);
+  return unwrapUpstreamResult(await tmdbSafe(path, schema, options));
 }

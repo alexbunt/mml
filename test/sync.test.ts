@@ -24,12 +24,18 @@ import {
   findCatalogClaims,
   importTmdbTvSeason,
   importTmdbTvSeries,
+  lockCatalogClaims,
   writeCatalogEntry
 } from '../src/lib/server/catalog';
-import { user } from '../src/lib/server/auth-schema';
-import { db } from '../src/lib/server/db';
+import { administration, user } from '../src/lib/server/auth-schema';
+import { customFieldDefinitions, customFieldValues } from '../src/lib/server/custom-fields-schema';
+import { db, lockCatalogRemoval } from '../src/lib/server/db';
+import { candidateBlocks, catalogBlockEvents } from '../src/lib/server/candidate-blocks-schema';
 import {
   catalog,
+  catalogMutations,
+  catalogRemovedReferences,
+  catalogRemovals,
   explorerMutations,
   explorerPresets,
   fetchJobs,
@@ -44,6 +50,8 @@ import {
 } from '../src/lib/server/tmdb-season-handler';
 import { tvSeasonDetail, tvSeriesDetail, type tmdbSafe } from '../src/lib/server/tmdb';
 import { refreshTmdbMovie, refreshTmdbSeries } from '../src/lib/server/tmdb-refresh-handler';
+import { refreshTmdbMetadata } from '../src/lib/server/tmdb-metadata';
+import { metadataRelationships } from '../src/lib/server/metadata-schema';
 import { upstreamLimiter } from '../src/lib/server/upstream-limiter';
 import { seriesRollup } from '../src/lib/tv';
 import {
@@ -92,7 +100,13 @@ function get(path: Resource, account: Account, etag?: string) {
   });
 }
 
-function mutate(path: Resource, account: Account, body: unknown, key = crypto.randomUUID()) {
+function mutate(
+  path: Resource,
+  account: Account,
+  body: unknown,
+  key = crypto.randomUUID(),
+  seenAt?: string
+) {
   return fetch(`${origin}/api/${path}`, {
     method: path === 'catalog' ? 'POST' : 'PUT',
     headers: {
@@ -100,7 +114,8 @@ function mutate(path: Resource, account: Account, body: unknown, key = crypto.ra
       origin,
       'Content-Type': 'application/json',
       'X-MML-User': account.id,
-      'Idempotency-Key': key
+      'Idempotency-Key': key,
+      ...(seenAt ? { 'X-MML-Catalog-Seen-At': seenAt } : {})
     },
     body: JSON.stringify(body)
   });
@@ -221,6 +236,264 @@ async function save(account: Account, entry: CatalogEntry, track = false) {
   return json<CatalogResult>(await mutate('catalog', account, { entry, track }));
 }
 
+async function removeTestAdministrator(id: string) {
+  await db.transaction(async (tx) => {
+    const [state] = await tx.select().from(administration).for('update');
+    const users = await tx.select({ id: user.id }).from(user);
+    const restore = state.administratorCount === 1 && users.length === 1 && users[0]?.id === id;
+    if (restore) await tx.update(administration).set({ administratorCount: 2 });
+    await tx.delete(user).where(eq(user.id, id));
+    if (restore)
+      await tx.update(administration).set({ administratorCount: null, bootstrapPending: true });
+  });
+}
+
+test.skipIf(!integration)(
+  'administrator Removal cascades hierarchy and rejects stale catalog replay',
+  async () => {
+    const admin = await registerUser();
+    const ordinary = await registerUser();
+    const ids: string[] = [];
+    const remove = (account: Account, id: string) =>
+      fetch(`${origin}/api/admin/catalog/${id}`, {
+        method: 'DELETE',
+        headers: { cookie: account.cookie, origin, 'X-MML-User': account.id }
+      });
+    try {
+      await db.update(user).set({ admin: true }).where(eq(user.id, admin.id));
+      const edition = { id: crypto.randomUUID(), title: 'Edition' };
+      const root = { ...series('Removal hierarchy'), editions: [edition] };
+      const key = crypto.randomUUID();
+      const payload = { entry: root, track: true };
+      const staleRead = await get('catalog', ordinary);
+      const staleToken = staleRead.headers.get('X-MML-Catalog-Seen-At')!;
+      await json<CatalogResult>(await mutate('catalog', ordinary, payload, key));
+      ids.push(root.id);
+      const season = (await save(ordinary, part('season', 'Season', root.id))).entry;
+      ids.push(season.id);
+      const episode = (await save(ordinary, part('episode', 'Episode', season.id), true)).entry;
+      ids.push(episode.id);
+      const fieldId = crypto.randomUUID();
+      await db.insert(customFieldDefinitions).values({
+        userId: ordinary.id,
+        id: fieldId,
+        label: 'Private annotation',
+        type: 'text',
+        position: 0,
+        version: 1
+      });
+      await db.insert(customFieldValues).values({
+        userId: ordinary.id,
+        entryId: episode.id,
+        fieldId,
+        value: 'private annotation value',
+        version: 1
+      });
+      const management = await fetch(`${origin}/api/admin/catalog`, {
+        headers: { cookie: admin.cookie, origin, 'X-MML-User': admin.id }
+      });
+      expect(await management.text()).not.toContain('private annotation value');
+      const tracked = (await save(admin, episode, true)).library!.tracking;
+      const trackingKey = crypto.randomUUID();
+      expect((await mutate('tracking', admin, tracked, trackingKey)).status).toBe(200);
+      const owned = { editionId: edition.id, owned: true };
+      const ownershipKey = crypto.randomUUID();
+      expect((await mutate('ownership', ordinary, owned, ownershipKey)).status).toBe(200);
+      const tvKey = crypto.randomUUID();
+      await db.insert(catalogMutations).values({
+        userId: ordinary.id,
+        id: tvKey,
+        entryId: root.id,
+        collect: false,
+        kind: 'catalog-tv'
+      });
+
+      expect((await remove(ordinary, root.id)).status).toBe(403);
+      const locked = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const pendingChild = db.transaction(async (tx) => {
+        await lockCatalogClaims(tx, [root.id], []);
+        locked.resolve();
+        await release.promise;
+        return writeCatalogEntry(tx, part('season', 'Concurrent season', root.id, 2));
+      });
+      await locked.promise;
+      const removal = remove(admin, root.id);
+      release.resolve();
+      const child = await pendingChild;
+      if ('entry' in child && child.entry) ids.push(child.entry.id);
+      else throw new Error(child.message);
+      expect((await removal).status).toBe(204);
+      expect((await remove(admin, root.id)).status).toBe(404);
+      expect((await mutate('catalog', ordinary, payload, key)).status).toBe(404);
+      expect((await mutate('catalog', ordinary, payload)).status).toBe(409);
+      expect(
+        (await mutate('catalog', ordinary, payload, crypto.randomUUID(), staleToken)).status
+      ).toBe(409);
+      const tvReplay = await fetch(`${origin}/api/catalog/tv`, {
+        method: 'POST',
+        headers: {
+          cookie: ordinary.cookie,
+          origin,
+          'X-MML-User': ordinary.id,
+          'Content-Type': 'application/json',
+          'Idempotency-Key': tvKey
+        },
+        body: JSON.stringify({ tmdbId: 1, track: false })
+      });
+      expect(tvReplay.status).toBe(404);
+      expect((await mutate('tracking', admin, tracked, trackingKey)).status).toBe(404);
+      expect((await mutate('ownership', ordinary, owned, ownershipKey)).status).toBe(404);
+      expect(
+        await db.select().from(customFieldValues).where(eq(customFieldValues.entryId, episode.id))
+      ).toEqual([]);
+      expect(await json<string[]>(await get('ownership', ordinary))).not.toContain(edition.id);
+      const freshRead = await get('catalog', ordinary);
+      const freshToken = freshRead.headers.get('X-MML-Catalog-Seen-At')!;
+      const entries = await json<CatalogEntry[]>(freshRead);
+      expect(entries.some((entry) => ids.includes(entry.id))).toBe(false);
+      for (const account of [admin, ordinary]) {
+        const library = await json<LibraryEntry[]>(await get('tracking', account));
+        expect(library.some((item) => ids.includes(item.entry.id))).toBe(false);
+      }
+      expect(
+        (await db.select().from(catalogRemovals).where(eq(catalogRemovals.id, episode.id))).length
+      ).toBe(1);
+      expect(
+        (await mutate('catalog', ordinary, payload, crypto.randomUUID(), freshToken)).status
+      ).toBe(200);
+    } finally {
+      if (ids[0]) await remove(admin, ids[0]);
+      for (const id of ids) await db.delete(catalogRemovals).where(eq(catalogRemovals.id, id));
+      await db.delete(user).where(eq(user.id, ordinary.id));
+      await removeTestAdministrator(admin.id);
+    }
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  'removing a volume preserves chapters linked to their series',
+  async () => {
+    const admin = await registerUser();
+    let rootId: string | undefined;
+    let volumeId: string | undefined;
+    const remove = (id: string) =>
+      fetch(`${origin}/api/admin/catalog/${id}`, {
+        method: 'DELETE',
+        headers: { cookie: admin.cookie, origin, 'X-MML-User': admin.id }
+      });
+    try {
+      await db.update(user).set({ admin: true }).where(eq(user.id, admin.id));
+      const root = (await save(admin, series('Series with volume'))).entry;
+      rootId = root.id;
+      const volume = (await save(admin, part('volume', 'Volume', root.id))).entry;
+      volumeId = volume.id;
+      const chapter = part('chapter', 'Chapter', root.id);
+      chapter.metadata = { ...chapter.metadata, volumeId: volume.id };
+      const tracked = (await save(admin, chapter, true)).entry;
+      expect((await remove(volume.id)).status).toBe(204);
+      const catalogRows = await json<CatalogEntry[]>(await get('catalog', admin));
+      const remaining = catalogRows.find((row) => row.id === tracked.id);
+      expect(remaining?.metadata).toMatchObject({ parentId: root.id });
+      expect(remaining?.metadata).not.toHaveProperty('volumeId');
+      expect(
+        (await json<LibraryEntry[]>(await get('tracking', admin))).some(
+          (row) => row.entry.id === tracked.id
+        )
+      ).toBe(true);
+    } finally {
+      if (rootId) await remove(rootId);
+      if (volumeId) await db.delete(catalogRemovals).where(eq(catalogRemovals.id, volumeId));
+      if (rootId) await db.delete(catalogRemovals).where(eq(catalogRemovals.id, rootId));
+      await removeTestAdministrator(admin.id);
+    }
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  'season imports do not resurrect a removed episode',
+  async () => {
+    const admin = await registerUser();
+    let rootId: string | undefined;
+    let seasonId: string | undefined;
+    let episodeId: string | undefined;
+    const tmdbEpisodeId = Math.floor(Math.random() * 1_000_000_000) + 1;
+    const remove = (id: string) =>
+      fetch(`${origin}/api/admin/catalog/${id}`, {
+        method: 'DELETE',
+        headers: { cookie: admin.cookie, origin, 'X-MML-User': admin.id }
+      });
+    try {
+      await db.update(user).set({ admin: true }).where(eq(user.id, admin.id));
+      const root = (await save(admin, series('Removal import'))).entry;
+      rootId = root.id;
+      const season = (await save(admin, part('season', 'Season', root.id))).entry;
+      seasonId = season.id;
+      const imported = tvSeasonDetail.parse({
+        id: 98765,
+        season_number: 1,
+        episodes: [
+          {
+            id: tmdbEpisodeId,
+            episode_number: 1,
+            name: 'Episode',
+            air_date: null,
+            runtime: null,
+            overview: ''
+          }
+        ]
+      });
+      const initial = await db.transaction((tx) =>
+        importTmdbTvSeason(tx, season.id, imported.episodes)
+      );
+      if (!('episodes' in initial)) throw new Error(initial.message);
+      episodeId = initial.episodes[0].id;
+      expect((await remove(episodeId)).status).toBe(204);
+      const refreshed = await db.transaction((tx) =>
+        importTmdbTvSeason(tx, season.id, imported.episodes)
+      );
+      if (!('episodes' in refreshed)) throw new Error(refreshed.message);
+      expect(refreshed.episodes.some((episode) => episode.id === episodeId)).toBe(false);
+      const renumbered = await db.transaction((tx) =>
+        importTmdbTvSeason(
+          tx,
+          season.id,
+          imported.episodes.map((episode) => ({ ...episode, number: 2 }))
+        )
+      );
+      if (!('episodes' in renumbered)) throw new Error(renumbered.message);
+      expect(renumbered.episodes).toEqual([]);
+      const fresh = await get('catalog', admin);
+      const token = fresh.headers.get('X-MML-Catalog-Seen-At')!;
+      const restored = await json<CatalogResult>(
+        await mutate(
+          'catalog',
+          admin,
+          {
+            entry: part('episode', 'Restored', season.id),
+            track: false
+          },
+          crypto.randomUUID(),
+          token
+        )
+      );
+      expect(restored.entry.id).toBe(episodeId);
+    } finally {
+      if (rootId) await remove(rootId);
+      if (episodeId) await db.delete(catalogRemovals).where(eq(catalogRemovals.id, episodeId));
+      await db
+        .delete(catalogRemovedReferences)
+        .where(eq(catalogRemovedReferences.externalId, String(tmdbEpisodeId)));
+      if (seasonId) await db.delete(catalogRemovals).where(eq(catalogRemovals.id, seasonId));
+      if (rootId) await db.delete(catalogRemovals).where(eq(catalogRemovals.id, rootId));
+      await removeTestAdministrator(admin.id);
+    }
+  },
+  20000
+);
+
 test.skipIf(!integration)('Reviews are isolated, retained and conflict-safe', async () => {
   const alice = await registerUser();
   const bob = await registerUser();
@@ -297,7 +570,7 @@ test.skipIf(!integration)(
     expect((await get('tracking', alice, visibleTag)).status).toBe(304);
 
     await db.update(catalog).set({ blocked: true }).where(eq(catalog.id, movie.id));
-    expect((await mutate('tracking', alice, edited.tracking)).status).toBe(404);
+    expect((await mutate('tracking', alice, edited.tracking)).status).toBe(409);
     const blockedResponse = await get('tracking', alice, visibleTag);
     expect(blockedResponse.status).toBe(200);
     const blockedTag = blockedResponse.headers.get('etag') ?? '';
@@ -315,6 +588,121 @@ test.skipIf(!integration)(
     expect(unblockedTracking.find((item) => item.entry.id === movie.id)?.tracking.review).toBe(
       editedReview
     );
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  'administrator Blocks preserve private Tracking and reject stale writes',
+  async () => {
+    const admin = await registerUser();
+    const ordinary = await registerUser();
+    let movieId: string | undefined;
+    const changeBlock = (account: Account, id: string, blocked: boolean) =>
+      fetch(`${origin}/api/admin/catalog/${id}`, {
+        method: 'PATCH',
+        headers: {
+          cookie: account.cookie,
+          origin,
+          'X-MML-User': account.id,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ blocked })
+      });
+    try {
+      await db.update(user).set({ admin: true }).where(eq(user.id, admin.id));
+      const { entry: movie, library } = await save(
+        ordinary,
+        entry('Private blocked draft', 2026),
+        true
+      );
+      movieId = movie.id;
+      const draft = { ...library!.tracking, review: 'Unsaved private draft' };
+      const retryKey = crypto.randomUUID();
+      expect((await changeBlock(ordinary, movie.id, true)).status).toBe(403);
+      expect((await changeBlock(admin, movie.id, true)).status).toBe(204);
+      expect(
+        (await json<CatalogEntry[]>(await get('catalog', ordinary))).some(
+          (row) => row.id === movie.id
+        )
+      ).toBe(false);
+      expect(
+        (await json<LibraryEntry[]>(await get('tracking', ordinary))).some(
+          (row) => row.entry.id === movie.id
+        )
+      ).toBe(false);
+      expect((await mutate('tracking', ordinary, draft, retryKey)).status).toBe(409);
+      expect((await mutate('tracking', ordinary, draft, retryKey)).status).toBe(409);
+      expect((await mutate('catalog', ordinary, { entry: movie, track: true })).status).toBe(409);
+      expect((await changeBlock(admin, movie.id, false)).status).toBe(204);
+      const restored = (await json<LibraryEntry[]>(await get('tracking', ordinary))).find(
+        (row) => row.entry.id === movie.id
+      );
+      expect(restored?.tracking.review).toBe('');
+    } finally {
+      await db.delete(user).where(eq(user.id, ordinary.id));
+      if (movieId) await db.delete(catalog).where(eq(catalog.id, movieId));
+      await removeTestAdministrator(admin.id);
+    }
+  },
+  20000
+);
+
+test.skipIf(!integration)(
+  'candidate Blocks guard provider identity and manual title/year',
+  async () => {
+    const admin = await registerUser();
+    const ordinary = await registerUser();
+    const externalId = crypto.randomUUID();
+    const reference = { provider: 'tmdb', mediaType: 'movie', externalId };
+    const candidate = { ...reference, title: `Candidate ${externalId}`, year: 1984 };
+    const createdIds: string[] = [];
+    const manage = (account: Account, method: string, body: object) =>
+      fetch(`${origin}/api/admin/candidate-blocks`, {
+        method,
+        headers: {
+          cookie: account.cookie,
+          origin,
+          'X-MML-User': account.id,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(body)
+      });
+    try {
+      await db.update(user).set({ admin: true }).where(eq(user.id, admin.id));
+      expect((await manage(ordinary, 'POST', candidate)).status).toBe(403);
+      expect((await manage(admin, 'POST', candidate)).status).toBe(200);
+      const manual = entry(`  CANDIDATE   ${externalId.toUpperCase()} `, 1984);
+      const blockedKey = crypto.randomUUID();
+      expect(
+        (await mutate('catalog', ordinary, { entry: manual, track: true }, blockedKey)).status
+      ).toBe(409);
+      expect(
+        (await mutate('catalog', ordinary, { entry: manual, track: true }, blockedKey)).status
+      ).toBe(409);
+      const otherYear = { ...manual, id: crypto.randomUUID(), year: 2021 };
+      createdIds.push(otherYear.id);
+      expect((await mutate('catalog', ordinary, { entry: otherYear, track: true })).status).toBe(
+        200
+      );
+      const byId = {
+        ...manual,
+        id: crypto.randomUUID(),
+        title: 'Different title',
+        references: [reference]
+      };
+      expect((await mutate('catalog', ordinary, { entry: byId, track: true })).status).toBe(409);
+      expect((await manage(admin, 'PATCH', { ...reference, allowManual: true })).status).toBe(200);
+      const allowed = { ...manual, id: crypto.randomUUID() };
+      createdIds.push(allowed.id);
+      expect((await mutate('catalog', ordinary, { entry: allowed, track: true })).status).toBe(200);
+      expect((await mutate('catalog', ordinary, { entry: byId, track: true })).status).toBe(409);
+    } finally {
+      await manage(admin, 'DELETE', reference);
+      await db.delete(user).where(eq(user.id, ordinary.id));
+      for (const id of createdIds) await db.delete(catalog).where(eq(catalog.id, id));
+      await removeTestAdministrator(admin.id);
+    }
   },
   20000
 );
@@ -1354,67 +1742,22 @@ test.skipIf(!integration)(
 );
 
 test.skipIf(!integration)(
-  'a catalog receipt replayed through TV import returns the hierarchy without restoring Tracking',
+  'a catalog receipt cannot be reused for a TV import',
   async () => {
     const account = await registerUser();
     const key = crypto.randomUUID();
     const root = series('Replay series');
-    const created = await json<CatalogResult>(
-      await mutate('catalog', account, { entry: root, track: true }, key)
-    );
-    if (!created.library) throw new Error('expected tracked series');
-    const special = await save(account, part('season', 'Specials', created.entry.id, 0));
-    const regular = await save(account, part('season', 'Season 1', created.entry.id, 1));
-    const specialEpisode = await save(account, part('episode', 'Special', special.entry.id));
-    const secondSpecial = await save(account, part('episode', 'Special 2', special.entry.id, 2));
-    const regularEpisode = await save(account, part('episode', 'Episode', regular.entry.id));
-    const secondEpisode = await save(account, part('episode', 'Episode 2', regular.entry.id, 2));
-    await json(await mutate('tracking', account, { ...created.library.tracking, deleted: true }));
+    const payload = { entry: root, track: true };
+    const created = await json<CatalogResult>(await mutate('catalog', account, payload, key));
 
-    const requestReplay = () =>
-      fetch(`${origin}/api/catalog/tv`, {
-        method: 'POST',
-        headers: {
-          cookie: account.cookie,
-          origin,
-          'Content-Type': 'application/json',
-          'X-MML-User': account.id,
-          'Idempotency-Key': key
-        },
-        body: JSON.stringify({ tmdbId: 42, track: true })
-      });
-    const responses = await Promise.all([requestReplay(), requestReplay()]);
-    const replays = await Promise.all(
-      responses.map((response) =>
-        json<{
-          entry: CatalogEntry;
-          seasons: CatalogEntry[];
-          episodes: CatalogEntry[];
-          library: LibraryEntry | null;
-        }>(response)
-      )
+    const responses = await Promise.all([
+      importTv(account, 42, true, key),
+      importTv(account, 42, true, key)
+    ]);
+    expect(responses.map((response) => response.status)).toEqual([409, 409]);
+    expect(await json<CatalogResult>(await mutate('catalog', account, payload, key))).toEqual(
+      created
     );
-    const episodeIds = [
-      specialEpisode.entry.id,
-      secondSpecial.entry.id,
-      regularEpisode.entry.id,
-      secondEpisode.entry.id
-    ];
-    for (const replay of replays) {
-      expect(replay.entry.id).toBe(created.entry.id);
-      expect(replay.seasons.map((item) => item.id)).toEqual([special.entry.id, regular.entry.id]);
-      expect(replay.episodes).toHaveLength(episodeIds.length);
-      expect(new Set(replay.episodes.map((item) => item.id))).toEqual(new Set(episodeIds));
-      expect(replay.library).toBeNull();
-    }
-    const catalog = await json<CatalogEntry[]>(await get('catalog', account));
-    for (const id of [created.entry.id, special.entry.id, regular.entry.id, ...episodeIds]) {
-      expect(catalog.filter((item) => item.id === id)).toHaveLength(1);
-    }
-    const tracking = await json<LibraryEntry[]>(await get('tracking', account));
-    const removed = tracking.filter((item) => item.entry.id === created.entry.id);
-    expect(removed).toHaveLength(1);
-    expect(removed[0].tracking.deleted).toBe(true);
   },
   20000
 );
@@ -1477,17 +1820,25 @@ test.skipIf(!tmdbFixture)(
 
     const callsUrl = `http://127.0.0.1:${process.env.PLAYWRIGHT_TMDB_CONTROL_PORT}/${tmdbId}`;
     const calls = await json<string[]>(await fetch(callsUrl));
-    const replay = await json<TvImport>(await importTv(account, tmdbId, true, key));
-    expectFixtureHierarchy(replay);
-    expect(replay.entry.id).toBe(created.entry.id);
-    expect(replay.seasons.map((season) => season.id)).toEqual(
-      created.seasons.map((season) => season.id)
+    const replays = await Promise.all(
+      [importTv(account, tmdbId, true, key), importTv(account, tmdbId, true, key)].map(
+        async (response) => json<TvImport>(await response)
+      )
     );
-    expect(new Set(replay.episodes.map((episode) => episode.id))).toEqual(
-      new Set(created.episodes.map((episode) => episode.id))
-    );
-    expect(replay.library).toBeNull();
-    expect(await json<string[]>(await fetch(callsUrl))).toEqual(calls);
+    for (const replay of replays) {
+      expectFixtureHierarchy(replay);
+      expect(replay.entry.id).toBe(created.entry.id);
+      expect(replay.seasons.map((season) => season.id)).toEqual(
+        created.seasons.map((season) => season.id)
+      );
+      expect(new Set(replay.episodes.map((episode) => episode.id))).toEqual(
+        new Set(created.episodes.map((episode) => episode.id))
+      );
+      expect(replay.library).toBeNull();
+    }
+    expect(
+      (await json<string[]>(await fetch(callsUrl))).filter((path) => path.includes('/season/'))
+    ).toEqual(calls.filter((path) => path.includes('/season/')));
     const tracking = await json<LibraryEntry[]>(await get('tracking', account));
     expect(tracking.find(({ entry }) => entry.id === created.entry.id)?.tracking.deleted).toBe(
       true
@@ -1546,6 +1897,75 @@ test.skipIf(!tmdbFixture)(
       ).toContain(tracked.entry.id);
     }
     expect(await json<LibraryEntry[]>(await get('tracking', bob))).toEqual([]);
+  },
+  20000
+);
+
+test.skipIf(!tmdbFixture).each(['blocked', 'unblocked', 'overlapping transaction'])(
+  'candidate Block cancels an in-flight eager TV import (%s)',
+  async (mode) => {
+    const admin = await registerUser();
+    const account = await registerUser();
+    const tmdbId = fixtureTvId();
+    const reference = { provider: 'tmdb', mediaType: 'tv', externalId: String(tmdbId) };
+    const control = `http://127.0.0.1:${process.env.PLAYWRIGHT_TMDB_CONTROL_PORT}/${tmdbId}`;
+    const manage = (method: string, body: object) =>
+      fetch(`${origin}/api/admin/candidate-blocks`, {
+        method,
+        headers: {
+          cookie: admin.cookie,
+          origin,
+          'X-MML-User': admin.id,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(body)
+      });
+    try {
+      await db.update(user).set({ admin: true }).where(eq(user.id, admin.id));
+      expect((await fetch(`${control}/pause`, { method: 'POST' })).ok).toBe(true);
+      const inserted = Promise.withResolvers<void>();
+      const commit = Promise.withResolvers<void>();
+      const blockTransaction =
+        mode === 'overlapping transaction'
+          ? db.transaction(async (tx) => {
+              await lockCatalogRemoval(tx, true);
+              await tx.insert(candidateBlocks).values({
+                ...reference,
+                title: 'Blocked series',
+                normalizedTitle: 'blocked series',
+                year: 2026
+              });
+              await tx.insert(catalogBlockEvents).values(reference);
+              inserted.resolve();
+              await commit.promise;
+            })
+          : undefined;
+      if (blockTransaction) await inserted.promise;
+      const pending = importTv(account, tmdbId, true);
+      try {
+        expect((await fetch(`${control}/paused`)).status).toBe(204);
+        if (blockTransaction) {
+          commit.resolve();
+          await blockTransaction;
+        } else {
+          expect(
+            (await manage('POST', { ...reference, title: 'Blocked series', year: 2026 })).status
+          ).toBe(200);
+        }
+        if (mode !== 'blocked') expect((await manage('DELETE', reference)).status).toBe(200);
+      } finally {
+        commit.resolve();
+        await blockTransaction;
+        await fetch(`${control}/release`, { method: 'POST' });
+      }
+      expect((await pending).status).toBe(409);
+      expect(await findCatalogClaims(db, [], [reference])).toEqual([]);
+      expect(await json<LibraryEntry[]>(await get('tracking', account))).toEqual([]);
+    } finally {
+      await manage('DELETE', reference);
+      await db.delete(user).where(eq(user.id, account.id));
+      await removeTestAdministrator(admin.id);
+    }
   },
   20000
 );
@@ -2020,6 +2440,105 @@ test.skipIf(!integration)(
   20000
 );
 
+test.skipIf(!integration).each(['series', 'season', 'episode candidate'])(
+  'Block of %s cancels an in-flight queued season import even after unblock',
+  async (target) => {
+    const admin = await registerUser();
+    const baseId = 800_000_000 + Math.floor(Math.random() * 100_000_000);
+    const detail = tvSeriesDetail.parse({
+      id: baseId,
+      name: 'Interrupted series',
+      seasons: [{ id: baseId + 1, season_number: 1, episode_count: 1 }]
+    });
+    const provider = `blocked-season-${crypto.randomUUID()}`;
+    const imported = await db.transaction(async (tx) => {
+      const result = await importTmdbTvSeries(tx, detail, undefined);
+      if ('entry' in result)
+        await tx.update(fetchJobs).set({ provider }).where(eq(fetchJobs.parentId, result.entry.id));
+      return result;
+    });
+    if ('status' in imported) throw new Error(imported.message);
+    const season = imported.seasons[0];
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const reference = { provider: 'tmdb', mediaType: 'tv-episode', externalId: String(baseId + 2) };
+    const changeBlock = (blocked: boolean) =>
+      fetch(
+        target === 'episode candidate'
+          ? `${origin}/api/admin/candidate-blocks`
+          : `${origin}/api/admin/catalog/${target === 'series' ? imported.entry.id : season.id}`,
+        {
+          method: target === 'episode candidate' ? (blocked ? 'POST' : 'DELETE') : 'PATCH',
+          headers: {
+            cookie: admin.cookie,
+            origin,
+            'X-MML-User': admin.id,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(
+            target === 'episode candidate'
+              ? blocked
+                ? { ...reference, title: 'Interrupted episode', year: null }
+                : reference
+              : { blocked }
+          )
+        }
+      );
+    try {
+      await db.update(user).set({ admin: true }).where(eq(user.id, admin.id));
+      const pending = processNextFetchJob({
+        database: db,
+        provider,
+        parentId: imported.entry.id,
+        runJob: async () =>
+          seasonOutcomeToFetchResult(
+            await loadAndImportTmdbSeason(
+              season.id,
+              baseId,
+              1,
+              db,
+              async () => {
+                started.resolve();
+                await finish.promise;
+                return {
+                  ok: true,
+                  data: tvSeasonDetail.parse({
+                    id: baseId + 1,
+                    season_number: 1,
+                    episodes: [{ id: baseId + 2, episode_number: 1, name: 'Interrupted episode' }]
+                  })
+                };
+              },
+              'background'
+            )
+          )
+      });
+      await started.promise;
+      try {
+        const status = target === 'episode candidate' ? 200 : 204;
+        expect((await changeBlock(true)).status).toBe(status);
+        expect((await changeBlock(false)).status).toBe(status);
+      } finally {
+        finish.resolve();
+      }
+      expect(await pending).toMatchObject({ kind: 'completed', requeued: false });
+      expect(
+        await db.select().from(fetchJobs).where(eq(fetchJobs.parentId, imported.entry.id))
+      ).toEqual([]);
+      expect(await findCatalogClaims(db, [await partId(season.id, 'episode', 1)], [])).toEqual([]);
+      const [savedSeason] = await findCatalogClaims(db, [season.id], []);
+      expect(savedSeason.metadata).not.toHaveProperty('loadedEpisodeNumbers');
+    } finally {
+      await fetch(`${origin}/api/admin/catalog/${imported.entry.id}`, {
+        method: 'DELETE',
+        headers: { cookie: admin.cookie, origin, 'X-MML-User': admin.id }
+      });
+      await removeTestAdministrator(admin.id);
+    }
+  },
+  20000
+);
+
 test.skipIf(!integration)(
   'eager season jobs include Specials, promote shared on-demand loads, and reject stale season imports',
   async () => {
@@ -2032,9 +2551,17 @@ test.skipIf(!integration)(
         { id: baseId + 2, season_number: 1, name: 'Season 1', episode_count: 1 }
       ]
     });
-    const seriesImport = await db.transaction((tx) =>
-      importTmdbTvSeries(tx, detail, '2026-04-01T12:00:00.000Z')
-    );
+    const provider = `season-test-${crypto.randomUUID()}`;
+    const seriesImport = await db.transaction(async (tx) => {
+      const imported = await importTmdbTvSeries(tx, detail, '2026-04-01T12:00:00.000Z');
+      if ('entry' in imported) {
+        await tx
+          .update(fetchJobs)
+          .set({ provider })
+          .where(eq(fetchJobs.parentId, imported.entry.id));
+      }
+      return imported;
+    });
     if (!('entry' in seriesImport)) throw new Error('expected series import');
     const [specials, season] = seriesImport.seasons;
     const seriesId = seriesImport.entry.id;
@@ -2085,17 +2612,19 @@ test.skipIf(!integration)(
     });
     const staleStep = await processNextFetchJob({
       database: db,
-      provider: 'tmdb',
+      provider,
       parentId: seriesId,
       runJob: async () => {
         const outcome = await loadAndImportTmdbSeason(season.id, baseId, 1, db, async () => {
-          const refreshed = await db.transaction((tx) =>
-            importTmdbTvSeries(
+          const refreshed = await db.transaction(async (tx) => {
+            const imported = await importTmdbTvSeries(
               tx,
               { ...detail, seasons: [{ ...detail.seasons[1], episodeCount: 2 }] },
               '2026-04-02T12:00:00.000Z'
-            )
-          );
+            );
+            await tx.update(fetchJobs).set({ provider }).where(eq(fetchJobs.parentId, seriesId));
+            return imported;
+          });
           expect(refreshed).toMatchObject({ seasons: [{ metadata: { episodeCount: 2 } }] });
           return { ok: true, data: staleDetail };
         });
@@ -2116,7 +2645,7 @@ test.skipIf(!integration)(
     });
     const finalStep = await processNextFetchJob({
       database: db,
-      provider: 'tmdb',
+      provider,
       parentId: seriesId,
       runJob: async () =>
         seasonOutcomeToFetchResult(
@@ -2128,6 +2657,144 @@ test.skipIf(!integration)(
     });
     expect(finalStep).toMatchObject({ kind: 'completed', requeued: false, detail: '2 episodes' });
     expect(await queued()).toEqual([]);
+  },
+  20000
+);
+
+test.skipIf(!integration).each(['movie', 'series', 'metadata'])(
+  'Block and unblock cancels an in-flight %s refresh',
+  async (kind) => {
+    const admin = await registerUser();
+    const base = 500_000_000 + Math.floor(Math.random() * 100_000_000);
+    const reference = {
+      provider: 'tmdb',
+      mediaType: kind === 'series' ? 'tv' : 'movie',
+      externalId: String(base)
+    };
+    let root: CatalogEntry;
+    let seasonId: string | undefined;
+    if (kind === 'series') {
+      const imported = await db.transaction((tx) =>
+        importTmdbTvSeries(
+          tx,
+          tvSeriesDetail.parse({
+            id: base,
+            name: 'Before refresh',
+            seasons: [{ id: base + 1, season_number: 1, episode_count: 1 }]
+          }),
+          undefined,
+          false
+        )
+      );
+      if ('status' in imported) throw new Error(imported.message);
+      root = imported.entry;
+      seasonId = imported.seasons[0].id;
+    } else {
+      root = (await save(admin, entry('Before refresh', 2020, [reference]))).entry;
+    }
+    const [job] = await db
+      .insert(fetchJobs)
+      .values({
+        dedupeKey: `blocked-refresh:${crypto.randomUUID()}`,
+        provider: `test-${crypto.randomUUID()}`,
+        endpoint: 'test',
+        kind: `tmdb.${kind}_refresh`,
+        subjectId: root.id,
+        parentId: root.id,
+        payload: {},
+        status: 'running',
+        leaseToken: crypto.randomUUID(),
+        leasedUntil: new Date(Date.now() + 60_000)
+      })
+      .returning();
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const fetcher = (async (path: string, schema: { parse: (value: unknown) => unknown }) => {
+      if (!path.includes('/season/')) {
+        started.resolve();
+        await finish.promise;
+      }
+      const value =
+        kind === 'metadata'
+          ? {
+              id: base,
+              genres: [{ id: base + 3, name: 'New genre' }],
+              production_companies: [],
+              credits: { cast: [], crew: [] }
+            }
+          : kind === 'movie'
+            ? { id: base, title: 'After refresh', release_date: '2020-01-01' }
+            : path.includes('/season/')
+              ? {
+                  id: base + 1,
+                  season_number: 1,
+                  episodes: [{ id: base + 2, episode_number: 1, name: 'New episode' }]
+                }
+              : {
+                  id: base,
+                  name: 'After refresh',
+                  seasons: [{ id: base + 1, season_number: 1, episode_count: 1 }]
+                };
+      return { ok: true, data: schema.parse(value) };
+    }) as unknown as typeof tmdbSafe;
+    const changeBlock = (blocked: boolean) =>
+      fetch(`${origin}/api/admin/catalog/${seasonId ?? root.id}`, {
+        method: 'PATCH',
+        headers: {
+          cookie: admin.cookie,
+          origin,
+          'X-MML-User': admin.id,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ blocked })
+      });
+    try {
+      await db.update(user).set({ admin: true }).where(eq(user.id, admin.id));
+      const pending =
+        kind === 'series'
+          ? refreshTmdbSeries(
+              { seriesId: root.id, tmdbSeriesId: base },
+              { database: db, job },
+              fetcher
+            )
+          : kind === 'movie'
+            ? refreshTmdbMovie(
+                { movieId: root.id, tmdbMovieId: base },
+                { database: db, job },
+                fetcher
+              )
+            : refreshTmdbMetadata(
+                { entryId: root.id, format: 'movie', tmdbId: base, label: root.title },
+                { database: db, job },
+                fetcher
+              );
+      await started.promise;
+      try {
+        expect((await changeBlock(true)).status).toBe(204);
+        expect((await changeBlock(false)).status).toBe(204);
+      } finally {
+        finish.resolve();
+      }
+      expect(await pending).toEqual({ kind: 'ok' });
+      expect((await findCatalogClaims(db, [root.id], []))[0].title).toBe('Before refresh');
+      if (seasonId)
+        expect(await findCatalogClaims(db, [await partId(seasonId, 'episode', 1)], [])).toEqual([]);
+      expect(
+        await db
+          .select()
+          .from(metadataRelationships)
+          .where(eq(metadataRelationships.entryId, root.id))
+      ).toEqual([]);
+      expect(await db.select().from(fetchJobs).where(eq(fetchJobs.parentId, root.id))).toHaveLength(
+        1
+      );
+    } finally {
+      await fetch(`${origin}/api/admin/catalog/${root.id}`, {
+        method: 'DELETE',
+        headers: { cookie: admin.cookie, origin, 'X-MML-User': admin.id }
+      });
+      await removeTestAdministrator(admin.id);
+    }
   },
   20000
 );

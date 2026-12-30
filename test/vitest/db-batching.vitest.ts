@@ -4,7 +4,7 @@ import type { CustomFieldDefinition } from '../../src/lib/custom-fields';
 import {
   hydrateCatalogEntries,
   indexCatalogClaims,
-  persistTmdbEntries,
+  persistCatalogEntries,
   reconcileTmdbEpisode,
   reconcileTmdbSeason,
   type CatalogBaseRow
@@ -405,7 +405,7 @@ describe('enqueueFetchJobs', () => {
   });
 });
 
-describe('persistTmdbEntries', () => {
+describe('persistCatalogEntries', () => {
   it('batches N catalog updates into a single execute(unnest) and 1 reference insert', async () => {
     const update = vi.fn();
     const execute = vi.fn(async () => []);
@@ -433,7 +433,7 @@ describe('persistTmdbEntries', () => {
       metadata: { runtime: 100 }
     });
 
-    await persistTmdbEntries(tx, [
+    await persistCatalogEntries(tx, [
       {
         kind: 'update',
         entry: makeMovie('11111111-1111-4111-8111-111111111111', 'One'),
@@ -565,8 +565,8 @@ describe('POST /api/tracking batch writes', () => {
 
     expect(response.status).toBe(200);
     expect(trackingUpdates).not.toHaveBeenCalled();
-    // 1: lockCatalogClaims, 2: lockTrackingOwner, 3: single bulk UPDATE tracking ... FROM unnest
-    expect(executeCount).toBe(3);
+    // Removal lock, catalog claims lock, tracking owner lock, then one bulk UPDATE.
+    expect(executeCount).toBe(4);
   });
 
   it('batches season mark-watched upserts into a single insert(onConflictDoUpdate) and preserves appendQueueOrder', async () => {
@@ -914,14 +914,13 @@ describe('custom fields bulk writes', () => {
               };
             }
             if (table === customFieldValues) {
-              return {
-                where: () => {
-                  const rows: unknown[] = [];
-                  return Object.assign(Promise.resolve(rows), {
-                    groupBy: async () => []
-                  });
-                }
+              const where = () => {
+                const rows: unknown[] = [];
+                return Object.assign(Promise.resolve(rows), {
+                  groupBy: async () => []
+                });
               };
+              return { where, innerJoin: () => ({ where }) };
             }
             if (table === customFieldMutationParts) {
               return { where: async () => opts.receiptParts ?? [] };

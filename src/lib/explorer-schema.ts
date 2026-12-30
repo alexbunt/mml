@@ -128,6 +128,11 @@ export const explorerQueryConfigSchema = z.strictObject({
 });
 export type ExplorerQueryConfig = z.infer<typeof explorerQueryConfigSchema>;
 
+const displayFieldListSchema = z
+  .array(z.string().min(1).max(100))
+  .max(100)
+  .refine((ids) => new Set(ids).size === ids.length, 'Duplicate display fields are not allowed.');
+
 const cardSettingsSchema = z.strictObject({
   layout: z.enum(['grid', 'shelf', 'list']),
   width: z.number().min(100).max(400),
@@ -135,8 +140,51 @@ const cardSettingsSchema = z.strictObject({
   shelfRows: z.number().int().min(1).max(5),
   radius: z.number().min(0).max(32),
   fit: z.enum(['cover', 'contain']),
-  artwork: z.boolean()
+  artwork: z.boolean(),
+  fields: displayFieldListSchema.optional()
 });
+
+const tableWidthSchema = z.number().finite().min(60).max(800);
+const tableWidthsSchema = z
+  .record(z.string().min(1).max(100), tableWidthSchema)
+  .refine((record) => Object.keys(record).length <= 100, 'Too many column widths.');
+
+export const tableDensityValues = ['compact', 'comfortable', 'spacious'] as const;
+export type TableDensity = (typeof tableDensityValues)[number];
+
+export const tableColumnAlignValues = ['left', 'center', 'right'] as const;
+export type TableColumnAlign = (typeof tableColumnAlignValues)[number];
+
+export const tableColumnPinValues = ['left', 'right'] as const;
+export type TableColumnPin = (typeof tableColumnPinValues)[number];
+
+const tableColumnOptionSchema = z
+  .strictObject({
+    alias: z.string().trim().min(1).max(60).optional(),
+    align: z.enum(tableColumnAlignValues).optional(),
+    wrap: z.boolean().optional(),
+    truncate: z.boolean().optional(),
+    pin: z.enum(tableColumnPinValues).optional()
+  })
+  .refine((option) => Object.keys(option).length > 0, 'Empty column options are not allowed.');
+export type TableColumnOption = z.infer<typeof tableColumnOptionSchema>;
+
+const tableColumnOptionsSchema = z
+  .record(z.string().min(1).max(100), tableColumnOptionSchema)
+  .refine((record) => Object.keys(record).length <= 100, 'Too many column options.')
+  .refine(
+    (record) => record.title?.pin === undefined,
+    'Title column stays pinned left and cannot set an explicit pin.'
+  );
+
+const tableSettingsSchema = z.strictObject({
+  columns: displayFieldListSchema.optional(),
+  widths: tableWidthsSchema.optional(),
+  density: z.enum(tableDensityValues).optional(),
+  thumbnails: z.boolean().optional(),
+  columnOptions: tableColumnOptionsSchema.optional()
+});
+export type TableSettings = z.infer<typeof tableSettingsSchema>;
 
 function defaultCardSettings(): z.infer<typeof cardSettingsSchema> {
   return {
@@ -155,7 +203,7 @@ function defaultCardSettings(): z.infer<typeof cardSettingsSchema> {
 const baseExplorerDisplayConfigSchema = z.strictObject({
   layout: z.enum(explorerLayoutValues),
   cardSettings: z.union([cardSettingsSchema, z.strictObject({}).transform(defaultCardSettings)]),
-  tableSettings: z.strictObject({}),
+  tableSettings: tableSettingsSchema,
   statusBar: z.boolean().default(true)
 });
 export const explorerDisplayConfigSchema = z.union([

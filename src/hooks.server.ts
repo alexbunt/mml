@@ -2,8 +2,7 @@ import { building } from '$app/env';
 import type { Handle } from '@sveltejs/kit/hooks';
 import { auth } from '#lib/server/auth.ts';
 import { ensureFetchQueueStarted } from '#lib/server/fetch-queue.ts';
-import '#lib/server/tmdb-season-handler.ts';
-import '#lib/server/tmdb-refresh-handler.ts';
+import '#lib/server/providers.ts';
 
 function withNoStore(response: Response): Response {
   try {

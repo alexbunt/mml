@@ -101,7 +101,9 @@ test('separates shared Dune catalog entries from private library and tracking', 
     await aliceNav.getByRole('button', { name: 'Library', exact: true }).click();
     await aliceCards.click();
     const aliceEdit = alice.getByRole('dialog', { name: 'Edit movie' });
+    await aliceEdit.getByRole('tab', { name: 'Tracking' }).click();
     await aliceEdit.getByLabel('Status').selectOption('queued');
+    await aliceEdit.getByRole('tab', { name: 'Reviews' }).click();
     await aliceEdit.getByLabel('Review', { exact: true }).fill('Alice’s review');
     await closeEditor(aliceEdit);
     const aliceTracking = await alice.request.get('/api/tracking', {
@@ -123,6 +125,7 @@ test('separates shared Dune catalog entries from private library and tracking', 
     await expect(bobCard).toContainText('2021 · Backlog');
     await bobCard.click();
     const bobEdit = bob.getByRole('dialog', { name: 'Edit movie' });
+    await bobEdit.getByRole('tab', { name: 'Reviews' }).click();
     await expect(bobEdit.getByLabel('Review', { exact: true })).toHaveValue('');
     await bobEdit.getByRole('button', { name: 'Close' }).click();
     await bobNav.getByRole('button', { name: 'Queue', exact: true }).click();
@@ -484,6 +487,7 @@ test('converges concurrent exact-reference adds after a lost response and signal
     // Save a review for Alice on entry A, and create a separate entry B for Bob with a review.
     await alice.locator('section.cards button.card', { hasText: title }).click();
     const aliceEdit = alice.getByRole('dialog', { name: 'Edit movie' });
+    await aliceEdit.getByRole('tab', { name: 'Reviews' }).click();
     await aliceEdit.getByLabel('Review', { exact: true }).fill('Alice keeps this');
     await closeEditor(aliceEdit);
 
@@ -540,12 +544,14 @@ test('converges concurrent exact-reference adds after a lost response and signal
     // Both users' data and Catalog UUIDs remain completely intact after reload.
     await alice.reload();
     await alice.locator('section.cards button.card', { hasText: title }).click();
+    await aliceEdit.getByRole('tab', { name: 'Reviews' }).click();
     await expect(aliceEdit.getByLabel('Review', { exact: true })).toHaveValue('Alice keeps this');
     await aliceEdit.getByRole('button', { name: 'Close' }).click();
 
     await bob.reload();
     await bob.locator('section.cards button.card', { hasText: `Second ${title}` }).click();
     const bobEdit = bob.getByRole('dialog', { name: 'Edit movie' });
+    await bobEdit.getByRole('tab', { name: 'Reviews' }).click();
     await expect(bobEdit.getByLabel('Review', { exact: true })).toHaveValue('Bob keeps this');
     await bobEdit.getByRole('button', { name: 'Close' }).click();
 

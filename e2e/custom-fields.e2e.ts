@@ -26,6 +26,7 @@ async function openMovie(page: Page, title: string) {
 }
 
 test('manages custom fields and retains entry values without tracking', async ({ page }) => {
+  test.setTimeout(60_000);
   await signUp(page, uniqueUser('custom-details'));
   const prefix = `Custom ${crypto.randomUUID()}`;
   const tracked = `${prefix} tracked`;
@@ -51,7 +52,9 @@ test('manages custom fields and retains entry values without tracking', async ({
     .click();
 
   let editor = await openMovie(page, tracked);
+  await editor.getByRole('tab', { name: 'Reviews' }).click();
   await expect(editor.getByLabel('Review', { exact: true })).toHaveValue('Built-in review');
+  await editor.getByRole('tab', { name: 'Tracking' }).click();
   await editor.getByLabel('Personal score', { exact: true }).fill('0');
   await editor.getByLabel('Personal remark', { exact: true }).fill('Keep after untracking');
   const flagCheckbox = editor.getByRole('checkbox', { name: 'Personal flag', exact: true });
@@ -65,7 +68,9 @@ test('manages custom fields and retains entry values without tracking', async ({
 
   await page.reload();
   editor = await openMovie(page, tracked);
+  await editor.getByRole('tab', { name: 'Reviews' }).click();
   await expect(editor.getByLabel('Review', { exact: true })).toHaveValue('Built-in review');
+  await editor.getByRole('tab', { name: 'Tracking' }).click();
   await expect(editor.getByLabel('Personal score', { exact: true })).toHaveValue('0');
   await expect(editor.getByLabel('Personal remark', { exact: true })).toHaveValue(
     'Keep after untracking'
@@ -82,6 +87,7 @@ test('manages custom fields and retains entry values without tracking', async ({
   await expect(library.getByText(tracked, { exact: true })).toBeVisible();
   await expect(library.getByText(untracked, { exact: true })).toBeVisible();
   editor = await openMovie(page, tracked);
+  await editor.getByRole('tab', { name: 'Tracking' }).click();
   await expect(editor.getByLabel('Personal score', { exact: true })).toHaveValue('0');
   await expect(editor.getByLabel('Personal remark', { exact: true })).toHaveValue(
     'Keep after untracking'
@@ -95,6 +101,7 @@ test('manages custom fields and retains entry values without tracking', async ({
     }
   });
   editor = await openMovie(page, untracked);
+  await editor.getByRole('tab', { name: 'Tracking' }).click();
   await editor.getByLabel('Personal remark', { exact: true }).fill('Never tracked');
   await expect(editor.getByRole('status')).toHaveText('Changes saved');
   await closeEditor(editor);
@@ -105,6 +112,7 @@ test('manages custom fields and retains entry values without tracking', async ({
   await library.getByLabel('Filter by tracked').selectOption('false');
   await expect(library.getByText(untracked, { exact: true })).toBeVisible();
   editor = await openMovie(page, untracked);
+  await editor.getByRole('tab', { name: 'Tracking' }).click();
   await expect(editor.getByLabel('Personal remark', { exact: true })).toHaveValue('Never tracked');
   await editor.getByRole('button', { name: 'Manage custom fields', exact: true }).click();
   const settings = page.getByRole('dialog', { name: 'Custom fields' });
@@ -124,6 +132,7 @@ test('manages custom fields and retains entry values without tracking', async ({
   await settings.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(editor.getByLabel('Renamed score', { exact: true })).toBeVisible();
   await closeEditor(editor);
+  if ((await filters.getAttribute('aria-expanded')) !== 'true') await filters.click();
   await library.getByLabel('Filter by tracked').selectOption('true');
   await expect(library.getByText(untracked, { exact: true })).toHaveCount(0);
 });
@@ -145,8 +154,11 @@ test('edits, filters and sorts custom columns in an Explorer', async ({ page }) 
     .getByRole('group', { name: 'Layout' })
     .getByRole('button', { name: 'Table' })
     .click();
-  await library.getByRole('button', { name: 'Configure fields' }).click();
-  await library.getByRole('checkbox', { name: 'Personal score', exact: true }).check();
+  await page.getByRole('button', { name: 'Account menu', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Explorer fields', exact: true }).click();
+  const fieldsDialog = page.getByRole('dialog', { name: 'Explorer fields' });
+  await fieldsDialog.getByRole('checkbox', { name: 'Personal score', exact: true }).check();
+  await fieldsDialog.getByRole('button', { name: 'Close', exact: true }).click();
   for (const [title, value] of [
     [alpha, '0'],
     [beta, '5']

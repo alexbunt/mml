@@ -2,9 +2,9 @@ import type { RequestHandler } from '@sveltejs/kit';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { jsonError, parseIdempotentBody, uuidSchema } from '#lib/server/api.ts';
-import { accessibleEntry } from '#lib/server/catalog-visibility.ts';
+import { accessibleEntry, unblockedCatalogCondition } from '#lib/server/catalog-visibility.ts';
 import { db } from '#lib/server/db.ts';
-import { editions, ownership, ownershipMutations } from '#lib/server/movie-schema.ts';
+import { catalog, editions, ownership, ownershipMutations } from '#lib/server/movie-schema.ts';
 
 const ownershipSchema = z.strictObject({ editionId: uuidSchema, owned: z.boolean() });
 
@@ -12,7 +12,9 @@ export const GET: RequestHandler = async ({ locals }) => {
   const rows = await db
     .select({ editionId: ownership.editionId })
     .from(ownership)
-    .where(eq(ownership.userId, locals.user!.id));
+    .innerJoin(editions, eq(editions.id, ownership.editionId))
+    .innerJoin(catalog, eq(catalog.id, editions.entryId))
+    .where(and(eq(ownership.userId, locals.user!.id), unblockedCatalogCondition));
   return Response.json(rows.map((row) => row.editionId));
 };
 

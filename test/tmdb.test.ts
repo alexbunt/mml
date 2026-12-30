@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { catalogCandidateSchema, catalogEntrySchema, partId } from '../src/lib/catalog';
+import { parseTmdbMetadata } from '../src/lib/server/tmdb-metadata';
 import {
   reconcileTmdbEpisode,
   reconcileTmdbSeason,
@@ -12,6 +13,159 @@ import {
   tvSeasonDetail,
   tvSeriesDetail
 } from '../src/lib/server/tmdb';
+
+test('TMDB metadata retains scoped identities, aliases and multiple credit roles', () => {
+  const sources = parseTmdbMetadata(
+    {
+      id: 1,
+      genres: [{ id: 28, name: 'Action' }],
+      production_companies: [{ id: 7, name: 'Studio' }],
+      belongs_to_collection: { id: 8, name: 'Saga' },
+      credits: {
+        cast: [
+          { id: 4, name: 'Actor', original_name: 'Original', character: 'Hero' },
+          { id: 4, name: 'Actor', character: 'Villain' }
+        ],
+        crew: [{ id: 4, name: 'Actor', job: 'Director' }]
+      }
+    },
+    'movie'
+  );
+
+  expect(sources).toContainEqual({
+    type: 'person',
+    provider: 'tmdb',
+    scope: 'person',
+    externalId: '4',
+    name: 'Actor',
+    aliases: ['Original'],
+    relationships: [
+      { role: 'cast', detail: 'Hero' },
+      { role: 'cast', detail: 'Villain' },
+      { role: 'crew', detail: 'Director' }
+    ]
+  });
+  expect(sources).toContainEqual({
+    type: 'classification',
+    provider: 'tmdb',
+    scope: 'movie-genre',
+    externalId: '28',
+    name: 'Action',
+    aliases: [],
+    relationships: [{ role: 'genre' }]
+  });
+  expect(sources).toContainEqual({
+    type: 'franchise',
+    provider: 'tmdb',
+    scope: 'collection',
+    externalId: '8',
+    name: 'Saga',
+    aliases: [],
+    relationships: [{ role: 'franchise' }]
+  });
+});
+
+test('TV metadata does not require a movie collection', () => {
+  expect(
+    parseTmdbMetadata(
+      {
+        id: 2,
+        genres: [{ id: 28, name: 'Action' }],
+        production_companies: [],
+        credits: { cast: [], crew: [] }
+      },
+      'tv'
+    )
+  ).toEqual([
+    {
+      type: 'classification',
+      provider: 'tmdb',
+      scope: 'tv-genre',
+      externalId: '28',
+      name: 'Action',
+      aliases: [],
+      relationships: [{ role: 'genre' }]
+    }
+  ]);
+});
+
+test('TMDB metadata parses company logo and person profile images safely', () => {
+  const sources = parseTmdbMetadata(
+    {
+      id: 3,
+      genres: [],
+      production_companies: [
+        { id: 10, name: 'Showtime', logo_path: '/showtime.png' },
+        { id: 11, name: 'Bad Logo', logo_path: '/../evil.png' },
+        { id: 12, name: 'No Logo', logo_path: null }
+      ],
+      credits: {
+        cast: [
+          { id: 20, name: 'Melanie Lynskey', profile_path: '/melanie.jpg', character: 'Shauna' }
+        ],
+        crew: [
+          { id: 20, name: 'Melanie Lynskey', profile_path: null, job: 'Producer' },
+          { id: 21, name: 'Director Name', profile_path: '/dir.jpg', job: 'Director' }
+        ]
+      }
+    },
+    'tv'
+  );
+
+  expect(sources).toContainEqual({
+    type: 'company',
+    provider: 'tmdb',
+    scope: 'company',
+    externalId: '10',
+    name: 'Showtime',
+    image: 'https://image.tmdb.org/t/p/w185/showtime.png',
+    aliases: [],
+    relationships: [{ role: 'production_company' }]
+  });
+  expect(sources).toContainEqual({
+    type: 'company',
+    provider: 'tmdb',
+    scope: 'company',
+    externalId: '11',
+    name: 'Bad Logo',
+    image: null,
+    aliases: [],
+    relationships: [{ role: 'production_company' }]
+  });
+  expect(sources).toContainEqual({
+    type: 'company',
+    provider: 'tmdb',
+    scope: 'company',
+    externalId: '12',
+    name: 'No Logo',
+    image: null,
+    aliases: [],
+    relationships: [{ role: 'production_company' }]
+  });
+  expect(sources).toContainEqual({
+    type: 'person',
+    provider: 'tmdb',
+    scope: 'person',
+    externalId: '20',
+    name: 'Melanie Lynskey',
+    image: 'https://image.tmdb.org/t/p/w185/melanie.jpg',
+    aliases: [],
+    relationships: [
+      { role: 'cast', detail: 'Shauna' },
+      { role: 'crew', detail: 'Producer' }
+    ]
+  });
+  expect(sources).toContainEqual({
+    type: 'person',
+    provider: 'tmdb',
+    scope: 'person',
+    externalId: '21',
+    name: 'Director Name',
+    image: 'https://image.tmdb.org/t/p/w185/dir.jpg',
+    aliases: [],
+    relationships: [{ role: 'crew', detail: 'Director' }]
+  });
+});
 
 test('maps TMDB TV statuses to canonical seriesStatus values', () => {
   expect(mapTmdbSeriesStatus('Returning Series')).toBe('ongoing');

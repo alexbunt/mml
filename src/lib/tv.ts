@@ -67,12 +67,44 @@ export function tmdbSeriesId(entry: Pick<CatalogEntry, 'format' | 'references'>)
   return tmdbExternalId(entry, 'series', 'tv');
 }
 
+export type RefreshableReferenceRule = {
+  format: CatalogEntry['format'];
+  provider: string;
+  mediaType: string;
+  validId?: (externalId: string) => boolean;
+};
+
+const positiveIntId = (externalId: string) => {
+  const id = Number(externalId);
+  return Number.isInteger(id) && id > 0;
+};
+
+export const refreshableReferenceRules: readonly RefreshableReferenceRule[] = [
+  { format: 'movie', provider: 'tmdb', mediaType: 'movie', validId: positiveIntId },
+  { format: 'series', provider: 'tmdb', mediaType: 'tv', validId: positiveIntId }
+];
+
+export function hasRefreshableReference(
+  entry: Pick<CatalogEntry, 'format' | 'references'>
+): boolean {
+  return refreshableReferenceRules.some(
+    (rule) =>
+      rule.format === entry.format &&
+      entry.references.some(
+        (ref) =>
+          ref.provider === rule.provider &&
+          ref.mediaType === rule.mediaType &&
+          (rule.validId ? rule.validId(ref.externalId) : ref.externalId.length > 0)
+      )
+  );
+}
+
 export function hasTmdbMediaReference(entry: MediaEntry): boolean {
   return (entry.format === 'movie' ? tmdbMovieId(entry) : tmdbSeriesId(entry)) !== null;
 }
 
 export function isMediaRefreshStale(entry: MediaEntry, now = Date.now()): boolean {
-  if (!hasTmdbMediaReference(entry)) return false;
+  if (!hasRefreshableReference(entry)) return false;
   const refreshed = entry.metadata.refreshedAt ? Date.parse(entry.metadata.refreshedAt) : NaN;
   const days =
     entry.format === 'series' &&
@@ -117,6 +149,44 @@ export type SeriesRollupIndexes = {
   episodesBySeason: ReadonlyMap<string, readonly EpisodeEntry[]>;
   consumption: ReadonlyMap<string, Tracking>;
 };
+
+export function seriesSeasonCount(
+  seriesId: string,
+  index: Pick<CatalogIndex, 'seasonsBySeries'>
+): number {
+  let count = 0;
+  for (const season of index.seasonsBySeries.get(seriesId) ?? []) {
+    if (season.metadata.number > 0) count++;
+  }
+  return count;
+}
+
+export function seriesReleasedEpisodeCount(
+  seriesId: string,
+  index: Pick<CatalogIndex, 'seasonsBySeries' | 'episodesBySeason'>,
+  currentDay = today()
+): number {
+  let total = 0;
+  for (const season of index.seasonsBySeries.get(seriesId) ?? []) {
+    if (season.metadata.number <= 0) continue;
+    const seasonReleased = isReleased(season.metadata.airDate, currentDay);
+    const episodes = index.episodesBySeason.get(season.id) ?? [];
+    const loaded = season.metadata.loadedEpisodeNumbers;
+    const seasonComplete =
+      (loaded !== undefined
+        ? seasonEpisodesLoaded(season, episodes)
+        : !isTmdbSeason(season) && season.metadata.episodeCount !== undefined) &&
+      (season.metadata.episodeCount === undefined ||
+        episodes.length >= season.metadata.episodeCount);
+    for (const episode of episodes) {
+      if (isReleased(episode.metadata.airDate, currentDay)) total++;
+    }
+    if (seasonReleased && !seasonComplete && season.metadata.episodeCount !== undefined) {
+      total += Math.max(0, season.metadata.episodeCount - episodes.length);
+    }
+  }
+  return total;
+}
 
 export function seriesRollup(
   series: SeriesEntry,

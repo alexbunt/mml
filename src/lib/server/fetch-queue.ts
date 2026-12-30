@@ -15,7 +15,7 @@ import {
   sql
 } from 'drizzle-orm';
 import type { z } from 'zod';
-import { db, type DbExecutor } from './db';
+import { db, lockCatalogRemoval, type DbExecutor, type DbTransaction } from './db';
 import { fetchJobs, fetchProviders } from './movie-schema';
 import { upstreamLimiter } from './upstream-limiter';
 
@@ -24,6 +24,7 @@ export const PRIORITY_IMPORT = 50;
 export const PRIORITY_REFRESH = 10;
 
 const LEASE_MS = 60_000;
+const LEASE_RENEW_INTERVAL_MS = 20_000;
 const BASE_BACKOFF_MS = 30_000;
 const MAX_BACKOFF_MS = 3_600_000;
 const STARTUP_RETRY_MS = 10_000;
@@ -79,6 +80,51 @@ export function registerFetchHandler<TPayload>(kind: string, handler: FetchHandl
 
 export function getFetchHandler(kind: string): FetchHandler<unknown> | undefined {
   return handlers.get(kind);
+}
+
+export function renewJobLease({
+  database,
+  job
+}: {
+  database: Pick<typeof db, 'update'>;
+  job: Pick<FetchJobRow, 'id' | 'leaseToken'>;
+}) {
+  // Long-running jobs may span many rate-limited requests. Renew only while this worker owns the lease.
+  const timer = setInterval(() => {
+    void database
+      .update(fetchJobs)
+      .set({ leasedUntil: new Date(Date.now() + LEASE_MS) })
+      .where(and(eq(fetchJobs.id, job.id), eq(fetchJobs.leaseToken, job.leaseToken!)))
+      .catch(() => {});
+  }, LEASE_RENEW_INTERVAL_MS);
+  timer.unref?.();
+  return timer;
+}
+
+export async function lockJobLease(
+  tx: DbTransaction,
+  job: Pick<FetchJobRow, 'id' | 'leaseToken'>
+): Promise<boolean> {
+  // Take the catalog gate before the lease, matching Removal's lock order.
+  await lockCatalogRemoval(tx);
+  // Lock the lease through all catalog writes; expired owners must never publish.
+  const [lease] = await tx
+    .select({ id: fetchJobs.id })
+    .from(fetchJobs)
+    .where(
+      and(
+        eq(fetchJobs.id, job.id),
+        eq(fetchJobs.leaseToken, job.leaseToken!),
+        gt(fetchJobs.leasedUntil, new Date())
+      )
+    )
+    .for('update');
+  if (!lease) return false;
+  await tx
+    .update(fetchJobs)
+    .set({ leasedUntil: new Date(Date.now() + LEASE_MS) })
+    .where(eq(fetchJobs.id, job.id));
+  return true;
 }
 
 type NormalizedFetchJobInput = {

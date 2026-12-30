@@ -225,7 +225,7 @@ describe('parseQuickFilter', () => {
 
   test('normalizes enum options (value and label) and boolean shorthands/literals', () => {
     const parsed = parseQuickFilter(
-      '--status="In progress" --status!=BACKLOG --format=TV --priority=High --favourite --no-owned --tracked=yes --deleted=0 --owned!=false',
+      '--status="In progress" --status!=BACKLOG --format=TV --priority=High --favourite --no-owned --tracked=yes --has-review=0 --owned!=false',
       fields
     );
     expect(parsed.errors).toEqual([]);
@@ -237,7 +237,7 @@ describe('parseQuickFilter', () => {
       { kind: 'predicate', fieldId: 'favourite', operator: 'eq', value: true },
       { kind: 'predicate', fieldId: 'owned', operator: 'eq', value: false },
       { kind: 'predicate', fieldId: 'tracked', operator: 'eq', value: true },
-      { kind: 'predicate', fieldId: 'tracking.deleted', operator: 'eq', value: false },
+      { kind: 'predicate', fieldId: 'hasReview', operator: 'eq', value: false },
       { kind: 'predicate', fieldId: 'owned', operator: 'neq', value: false }
     ]);
   });

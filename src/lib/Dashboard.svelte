@@ -14,6 +14,7 @@
     Settings,
     Shield,
     SlidersHorizontal,
+    Columns3,
     Ellipsis
   } from '@lucide/svelte';
   import type { Session } from './auth-client';
@@ -28,6 +29,8 @@
   } from './tv';
   import { Library } from './library.svelte';
   import DashboardList from './DashboardList.svelte';
+  import ExplorerFields from './ExplorerFields.svelte';
+  import CatalogManagement from './CatalogManagement.svelte';
   import MediaExplorer from './MediaExplorer.svelte';
   import MediaPoster from './MediaPoster.svelte';
   import ExplorerPresets, { type PresetDialogMode } from './ExplorerPresets.svelte';
@@ -71,8 +74,10 @@
     { format: 'movie' | 'series' | 'season' | 'episode' }
   > | null>(null);
   let accountOpen = $state(false);
+  let catalogManagementOpen = $state(false);
   let editorTrigger: HTMLElement | null = null;
   let customSettingsOpen = $state(false);
+  let fieldAvailabilityOpen = $state(false);
   let userMenuOpen = $state(false);
   let explorerMenu = $state.raw<{ id: string; trigger: HTMLElement }>();
   let explorerMenuEl = $state<HTMLDivElement | null>(null);
@@ -415,7 +420,13 @@
           <DropdownMenu.Item onSelect={() => (customSettingsOpen = true)}>
             <SlidersHorizontal size={15} />Custom fields
           </DropdownMenu.Item>
+          <DropdownMenu.Item onSelect={() => (fieldAvailabilityOpen = true)}>
+            <Columns3 size={15} />Explorer fields
+          </DropdownMenu.Item>
           {#if user.admin === true}
+            <DropdownMenu.Item onSelect={() => (catalogManagementOpen = true)}>
+              <LibraryBig size={15} />Manage Catalog
+            </DropdownMenu.Item>
             <DropdownMenu.Item
               class={tab === 'Admin' ? 'bg-primary/10 text-primary' : ''}
               onSelect={() => {
@@ -606,6 +617,7 @@
         openPresets={(presetKind, mode, trigger, fallback) => {
           presetDialog = { controller, presetKind, mode, trigger, fallback };
         }}
+        openFieldAvailability={() => (fieldAvailabilityOpen = true)}
         pending={library.pending}
         {seriesWithNonTvParts}
         {displayStatus}
@@ -843,6 +855,10 @@
   </div>
 {/snippet}
 
+{#if user.admin === true}
+  <CatalogManagement bind:open={catalogManagementOpen} {library} />
+{/if}
+
 {#if presetDialog}
   <ExplorerPresets
     {library}
@@ -865,6 +881,7 @@
   {:then { default: Editor }}
     <Editor
       {library}
+      administrator={user.admin === true}
       initial={editing ?? null}
       untracked={editingUntracked}
       close={closeEditor}
@@ -905,6 +922,13 @@
   {:catch}
     {@render customFieldsLoading(true)}
   {/await}
+{/if}
+{#if fieldAvailabilityOpen}
+  <ExplorerFields
+    bind:open={fieldAvailabilityOpen}
+    fields={libraryExplorer.fields}
+    preferences={library.fieldPreferences}
+  />
 {/if}
 {#if accountOpen}
   {#await import('./AccountDialog.svelte')}

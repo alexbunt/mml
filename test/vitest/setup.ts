@@ -24,6 +24,9 @@ if (typeof HTMLElement !== 'undefined') {
   if (!Element.prototype.releasePointerCapture) {
     Element.prototype.releasePointerCapture = () => {};
   }
+  if (!Element.prototype.getAnimations) {
+    Element.prototype.getAnimations = () => [];
+  }
   if (!Element.prototype.animate) {
     Element.prototype.animate = ((
       _keyframes: Keyframe[] | PropertyIndexedKeyframes | null,

@@ -1,5 +1,5 @@
 import type { RequestHandler } from '@sveltejs/kit';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { partId, type CatalogEntry } from '#lib/catalog.ts';
 import { deepEqual } from '#lib/deep-equal.ts';
@@ -21,8 +21,20 @@ import {
   reconcileTmdbSeason,
   reconcileTmdbSeries
 } from '#lib/server/catalog.ts';
+import {
+  isAccessibleInAncestors,
+  lockCatalogAncestors,
+  unblockedCatalogCondition
+} from '#lib/server/catalog-visibility.ts';
+import {
+  blockedSince,
+  hasBlockedReferences,
+  isCandidateBlocked
+} from '#lib/server/candidate-blocks.ts';
+import { catalogSeenAt, removedSince } from '#lib/server/catalog-removal.ts';
 import { db, lockAdvisory } from '#lib/server/db.ts';
-import { catalog, catalogMutations } from '#lib/server/movie-schema.ts';
+import { catalog, catalogMutations, catalogRemovedReferences } from '#lib/server/movie-schema.ts';
+import { enqueueTmdbMetadata } from '#lib/server/tmdb-metadata.ts';
 import {
   tmdb,
   tmdbSeasonSchemaFor,
@@ -60,6 +72,9 @@ export const POST: RequestHandler = async ({ request, locals }) => {
   const parsed = await parseIdempotentBody(request, importSchema);
   if (!parsed.ok) return parsed.response;
   const { key: mutationId, data: inputData, payload } = parsed;
+  const [start] = await db.execute<{ startedAt: string; snapshot: string }>(
+    sql`select clock_timestamp()::text as "startedAt", pg_current_snapshot()::text as snapshot`
+  );
 
   // Check if this mutation was already acknowledged before hitting TMDB.
   const [already] = await db
@@ -132,23 +147,37 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       await lockAdvisory(tx, `${userId}:${mutationId}`);
       const [previous] = await tx
         .select({
-          entry: catalogEntryColumns,
+          entryId: catalogMutations.entryId,
           track: catalogMutations.collect,
           kind: catalogMutations.kind,
           payload: catalogMutations.payload
         })
         .from(catalogMutations)
-        .innerJoin(catalog, eq(catalog.id, catalogMutations.entryId))
         .where(and(eq(catalogMutations.userId, userId), eq(catalogMutations.id, mutationId)));
 
       if (previous) {
-        if (previous.kind === 'catalog-tv' && previous.payload && previous.payload !== payload)
+        if (previous.kind !== 'catalog-tv' || (previous.payload && previous.payload !== payload))
           throw new ImportConflict('Mutation ID already used for a different operation.', 409);
-        const entry = previous.entry as CatalogEntry;
+        const ancestors = await lockCatalogAncestors(tx, [previous.entryId]);
+        if (!ancestors.has(previous.entryId)) throw new ImportConflict('Entry not found.', 404);
+        if (!isAccessibleInAncestors(previous.entryId, ancestors))
+          throw new ImportConflict('Catalog entry is blocked.', 409);
+        const [saved] = await tx
+          .select(catalogEntryColumns)
+          .from(catalog)
+          .where(eq(catalog.id, previous.entryId));
+        if (!saved) throw new ImportConflict('Entry not found.', 404);
+        const entry = saved as CatalogEntry;
         const seasonRows = await tx
           .select(catalogBaseColumns)
           .from(catalog)
-          .where(and(eq(catalog.parentId, entry.id), eq(catalog.format, 'season')));
+          .where(
+            and(
+              eq(catalog.parentId, entry.id),
+              eq(catalog.format, 'season'),
+              unblockedCatalogCondition
+            )
+          );
         const seasons = (await hydrateCatalogEntries(tx, seasonRows)) as SeasonEntry[];
         seasons.sort((a, b) => a.metadata.number - b.metadata.number);
         const episodeRows = seasons.length
@@ -161,7 +190,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
                     catalog.parentId,
                     seasons.map((season) => season.id)
                   ),
-                  eq(catalog.format, 'episode')
+                  eq(catalog.format, 'episode'),
+                  unblockedCatalogCondition
                 )
               )
           : [];
@@ -195,13 +225,43 @@ export const POST: RequestHandler = async ({ request, locals }) => {
           );
         }
       }
-      await lockCatalogClaims(tx, ids, [
+      const references = [
         reference,
         ...detail.seasons.flatMap((season) => season.references),
         ...seasonDetails.flatMap((season) =>
           season.episodes.flatMap((episode) => episode.references)
         )
-      ]);
+      ];
+      await lockCatalogClaims(tx, ids, references);
+      const ancestors = await lockCatalogAncestors(tx, ids);
+      if (
+        (await blockedSince(
+          tx,
+          start.startedAt,
+          start.snapshot,
+          [...ids, ...ancestors.keys()],
+          references
+        )) ||
+        [...ancestors.keys()].some((id) => !isAccessibleInAncestors(id, ancestors)) ||
+        (await hasBlockedReferences(tx, references))
+      )
+        throw new ImportConflict('Catalog entry or candidate was blocked while loading.', 409);
+      if (await isCandidateBlocked(tx, detail.series))
+        throw new ImportConflict('Catalog candidate is blocked.', 409);
+      if (await removedSince(tx, [], [reference], catalogSeenAt(request)))
+        throw new ImportConflict('Catalog entry was removed. Refresh and try again.', 409);
+      const [removed] = await tx
+        .select({ provider: catalogRemovedReferences.provider })
+        .from(catalogRemovedReferences)
+        .where(
+          and(
+            eq(catalogRemovedReferences.provider, reference.provider),
+            eq(catalogRemovedReferences.mediaType, reference.mediaType),
+            eq(catalogRemovedReferences.externalId, reference.externalId),
+            sql`${catalogRemovedReferences.removedAt} >= ${start.startedAt}::timestamptz`
+          )
+        );
+      if (removed) throw new ImportConflict('Series was removed while loading. Try again.', 409);
       const currentClaims = await findCatalogClaims(tx, [], [reference]);
       const [current] = currentClaims.length
         ? await tx
@@ -322,15 +382,27 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         }
       }
       if (!entry) {
-        const imported = await importTmdbTvSeries(tx, detail, new Date().toISOString(), false);
+        const imported = await importTmdbTvSeries(
+          tx,
+          detail,
+          new Date().toISOString(),
+          false,
+          !current
+        );
         if ('status' in imported) throw new ImportConflict(imported.message, imported.status);
         entry = imported.entry;
         seasons = imported.seasons;
         episodes = [];
         for (const seasonDetail of seasonDetails) {
           const season = seasons.find((item) => item.metadata.number === seasonDetail.seasonNumber);
-          if (!season) throw new Error('TMDB season identity conflict.');
-          const saved = await importTmdbTvSeason(tx, season.id, seasonDetail.episodes);
+          if (!season) continue;
+          const saved = await importTmdbTvSeason(
+            tx,
+            season.id,
+            seasonDetail.episodes,
+            undefined,
+            !current
+          );
           if ('status' in saved) throw new ImportConflict(saved.message, saved.status);
           Object.assign(season, saved.season);
           episodes.push(...saved.episodes);
@@ -372,5 +444,15 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 
   if (result instanceof ImportConflict)
     return Response.json({ message: result.message }, { status: result.status });
+  try {
+    await enqueueTmdbMetadata(db, {
+      entryId: result.entry.id,
+      format: 'tv',
+      tmdbId: inputData.tmdbId,
+      label: result.entry.title
+    });
+  } catch (error) {
+    console.error('Could not schedule TMDB metadata import:', error);
+  }
   return Response.json(result);
 };

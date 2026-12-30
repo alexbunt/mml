@@ -1,5 +1,8 @@
 export {
+  defaultTableFields,
   explorerFields,
+  resolveCardFields,
+  resolveTableFields,
   type ExplorerField,
   type ExplorerFieldCategory,
   type ExplorerFieldContext,
@@ -35,6 +38,9 @@ export {
   explorerWorkingSchema,
   filterPresetMutationSchema,
   filterPresetStateSchema,
+  tableColumnAlignValues,
+  tableColumnPinValues,
+  tableDensityValues,
   validateExplorerFilter,
   type DisplayPresetMutation,
   type DisplayPresetState,
@@ -51,7 +57,12 @@ export {
   type ExplorerStack,
   type ExplorerWorking,
   type FilterPresetMutation,
-  type FilterPresetState
+  type FilterPresetState,
+  type TableColumnAlign,
+  type TableColumnOption,
+  type TableColumnPin,
+  type TableDensity,
+  type TableSettings
 } from './explorer-schema';
 export {
   formatLeadingThe,

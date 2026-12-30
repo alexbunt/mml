@@ -28,6 +28,7 @@ test.describe('Server-confirmed library', () => {
     await signIn(aliceDevice, alice);
     await expect(card(aliceDevice, title)).toBeVisible();
     const editor = await editMovie(aliceDevice, title);
+    await editor.getByRole('tab', { name: 'Reviews' }).click();
     await expect(editor.getByLabel('Review', { exact: true })).toHaveValue('Alice private review');
     await expect(editor.getByRole('button', { name: 'Favourite' })).toHaveAttribute(
       'aria-pressed',
@@ -44,11 +45,13 @@ test.describe('Server-confirmed library', () => {
     await add.getByRole('button', { name: /2024.*Add to library$/ }).click();
     await expect(add).toBeHidden();
     const bobEditor = await editMovie(bobPage, title);
+    await bobEditor.getByRole('tab', { name: 'Reviews' }).click();
     await expect(bobEditor.getByLabel('Review', { exact: true })).toHaveValue('');
     await bobEditor.getByLabel('Review', { exact: true }).fill('Bob private review');
     await expect(bobEditor.getByText('Changes saved')).toBeVisible();
     await aliceDevice.reload();
     const aliceEditor = await editMovie(aliceDevice, title);
+    await aliceEditor.getByRole('tab', { name: 'Reviews' }).click();
     await expect(aliceEditor.getByLabel('Review', { exact: true })).toHaveValue(
       'Alice private review'
     );
@@ -80,6 +83,7 @@ test.describe('Server-confirmed library', () => {
       return route.continue();
     });
 
+    await editor.getByRole('tab', { name: 'Reviews' }).click();
     await editor.getByLabel('Review', { exact: true }).fill('Saved once');
     await received.promise;
     await expect(editor.getByText('Saving…')).toBeVisible();
@@ -97,6 +101,7 @@ test.describe('Server-confirmed library', () => {
     const device = await fresh.newPage();
     await signIn(device, user);
     const confirmed = await editMovie(device, title);
+    await confirmed.getByRole('tab', { name: 'Reviews' }).click();
     await expect(confirmed.getByLabel('Review', { exact: true })).toHaveValue('Saved once');
     await fresh.close();
   });
@@ -141,9 +146,11 @@ test.describe('Server-confirmed library', () => {
       await gate.promise;
       return route.abort('failed');
     });
+    await draft.getByRole('tab', { name: 'Reviews' }).click();
     await draft.getByLabel('Review', { exact: true }).fill('Unsent draft');
     await received.promise;
     const remote = await editMovie(other, title);
+    await remote.getByRole('tab', { name: 'Tracking' }).click();
     await remote.getByLabel('Status').selectOption('in-progress');
     await expect(remote.getByText('Changes saved')).toBeVisible();
 
@@ -224,9 +231,11 @@ test.describe('Server-confirmed library', () => {
       await gate.promise;
       return route.continue();
     });
+    await draft.getByRole('tab', { name: 'Reviews' }).click();
     await draft.getByLabel('Review', { exact: true }).fill('My conflicting draft');
     await received.promise;
     const remote = await editMovie(other, title);
+    await remote.getByRole('tab', { name: 'Reviews' }).click();
     await remote.getByLabel('Review', { exact: true }).fill('Newer confirmed edit');
     await expect(remote.getByText('Changes saved')).toBeVisible();
     gate.resolve();

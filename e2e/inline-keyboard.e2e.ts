@@ -14,10 +14,13 @@ test('inline controls stay inside their table cells', async ({ page }) => {
     .getByRole('region', { name: 'Display settings' })
     .getByRole('button', { name: 'Table', exact: true })
     .click();
-  await library.getByRole('button', { name: 'Configure fields' }).click();
+  await page.getByRole('button', { name: 'Account menu', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Explorer fields', exact: true }).click();
+  const fieldsDialog = page.getByRole('dialog', { name: 'Explorer fields' });
   for (const field of ['Progress minutes', 'History started']) {
-    await library.getByRole('checkbox', { name: field, exact: true }).check();
+    await fieldsDialog.getByRole('checkbox', { name: field, exact: true }).check();
   }
+  await fieldsDialog.getByRole('button', { name: 'Close', exact: true }).click();
 
   for (const field of ['Status', 'Priority', 'Tag', 'Progress minutes', 'History started']) {
     const button = library.getByRole('button', { name: `Edit ${field} for Cell bounds` });
@@ -61,8 +64,11 @@ test('Tab and Shift+Tab leave editors at cell boundaries, but invalid values sta
     .getByRole('region', { name: 'Display settings' })
     .getByRole('button', { name: 'Table', exact: true })
     .click();
-  await library.getByRole('button', { name: 'Configure fields' }).click();
-  await library.getByRole('checkbox', { name: 'Progress minutes', exact: true }).check();
+  await page.getByRole('button', { name: 'Account menu', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Explorer fields', exact: true }).click();
+  const fieldsDialog = page.getByRole('dialog', { name: 'Explorer fields' });
+  await fieldsDialog.getByRole('checkbox', { name: 'Progress minutes', exact: true }).check();
+  await fieldsDialog.getByRole('button', { name: 'Close', exact: true }).click();
 
   const progressButton = library.getByRole('button', {
     name: 'Edit Progress minutes for Boundary movie'

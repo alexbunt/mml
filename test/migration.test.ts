@@ -17,7 +17,7 @@ import {
   catalogBaseColumns,
   catalogEntryColumns,
   hydrateCatalogEntries,
-  persistTmdbEntries,
+  persistCatalogEntries,
   trackingColumns
 } from '../src/lib/server/catalog';
 import { countAffectedEntries, removeChoiceValues } from '../src/lib/server/custom-fields';
@@ -222,10 +222,18 @@ test.skipIf(!integration)(
         await execMigrationFile(sql, 'drizzle/0012_remove_explorer_collapse.sql');
         await execMigrationFile(sql, 'drizzle/0013_explorer_presets.sql');
         await execMigrationFile(sql, 'drizzle/0014_separate_tracking_and_consumption.sql');
+        await execMigrationFile(sql, 'drizzle/0015_explorer_field_availability.sql');
+        await execMigrationFile(sql, 'drizzle/0016_explorer_display_presets.sql');
         await execMigrationFile(sql, 'drizzle/0017_custom_fields.sql');
         await execMigrationFile(sql, 'drizzle/0018_quick_spectrum.sql');
         await execMigrationFile(sql, 'drizzle/0019_server_hygiene_and_indexes.sql');
         await execMigrationFile(sql, 'drizzle/0020_drop_private_notes.sql');
+        await execMigrationFile(sql, 'drizzle/0021_perf_indexes.sql');
+        await execMigrationFile(sql, 'drizzle/0022_small_wildside.sql');
+        await execMigrationFile(sql, 'drizzle/0023_solid_piledriver.sql');
+        await execMigrationFile(sql, 'drizzle/0024_tiny_otto_octavius.sql');
+        await execMigrationFile(sql, 'drizzle/0025_red_newton_destine.sql');
+        await execMigrationFile(sql, 'drizzle/0026_amazing_darkhawk.sql');
         const legacyReceipts = await sql`
           SELECT "payload" FROM "tracking_mutations" WHERE "user_id" = ${aliceId} AND "id" = ${keyA}
         `;
@@ -931,8 +939,8 @@ test.skipIf(!integration)(
         expect(hydratedFull[1].references).toEqual([]);
         expect(hydratedFull[1].editions).toEqual([]);
 
-        // 3. Verify bulk persistTmdbEntries updates rows, handles NULLs, bumps revision, adds refs.
-        await persistTmdbEntries(db, [
+        // 3. Verify bulk persistCatalogEntries updates rows, handles NULLs, bumps revision, adds refs.
+        await persistCatalogEntries(db, [
           {
             kind: 'update',
             entry: {

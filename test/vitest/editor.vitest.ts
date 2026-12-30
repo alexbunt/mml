@@ -47,7 +47,11 @@ function makeLibrary(
     catalog: CatalogEntry[];
   }> = {}
 ) {
-  const request = vi.fn<Library['request']>();
+  const request = vi
+    .fn<Library['request']>()
+    .mockImplementation(async (path) =>
+      path.startsWith('metadata?') ? Response.json({ identities: [] }) : Response.json([])
+    );
   const add = vi
     .fn<Library['add']>()
     .mockImplementation(async (entry) => ({ entry, library: null }));
@@ -136,6 +140,47 @@ describe('Editor.svelte', () => {
     vi.useRealTimers();
   });
 
+  it('separates details, tracking and reviews while preserving drafts across tabs', async () => {
+    vi.useFakeTimers();
+    const initial = makeLibraryEntry();
+    const { library, saveEntryTracking } = makeLibrary();
+    render(Editor, { library, initial, close: vi.fn() });
+
+    expect(screen.getByRole('tab', { name: 'Details', selected: true })).toBeTruthy();
+    expect(screen.getByText('Linguistics meets first contact.')).toBeTruthy();
+    expect(screen.queryByRole('tab', { name: /Seasons/ })).toBeNull();
+    expect(screen.getByRole('tabpanel', { name: 'Details' })).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole('tab', { name: 'Tracking' }));
+    expect(
+      screen.getByText('Linguistics meets first contact.').closest('[role="tabpanel"]')
+    ).toBeNull();
+    const tags = screen.getByLabelText<HTMLInputElement>('Tags');
+    await fireEvent.input(tags, { target: { value: 'unfinished tag' } });
+    await fireEvent.change(screen.getByLabelText('Priority'), { target: { value: 'high' } });
+
+    await fireEvent.click(screen.getByRole('tab', { name: 'Reviews' }));
+    expect(
+      screen.getByText('Linguistics meets first contact.').closest('[role="tabpanel"]')
+    ).toBeNull();
+    await fireEvent.input(screen.getByLabelText('Review'), { target: { value: 'My draft' } });
+    await fireEvent.click(screen.getByRole('tab', { name: 'Details' }));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(saveEntryTracking.mock.lastCall?.[1]).toMatchObject({
+      priority: 'high',
+      review: 'My draft',
+      tags: []
+    });
+
+    await fireEvent.click(screen.getByRole('tab', { name: 'Tracking' }));
+    expect(screen.getByLabelText<HTMLInputElement>('Tags').value).toBe('unfinished tag');
+    await fireEvent.click(screen.getByRole('tab', { name: 'Reviews' }));
+    expect(screen.getByLabelText<HTMLTextAreaElement>('Review').value).toBe('My draft');
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saveEntryTracking.mock.lastCall?.[1].tags).toEqual(['unfinished tag']);
+  });
+
   it('revalidates a TMDB movie on open and offers manual retry after an outage', async () => {
     const movie = makeLibraryEntry();
     const { library } = makeLibrary({ catalog: [movie.entry] });
@@ -211,6 +256,7 @@ describe('Editor.svelte', () => {
       );
       const { library, saveEntryTracking } = makeLibrary();
       render(Editor, { library, initial, close: vi.fn() });
+      await fireEvent.click(screen.getByRole('tab', { name: 'Reviews' }));
 
       await fireEvent.input(screen.getByLabelText('Review'), {
         target: { value: 'Updated review' }
@@ -242,6 +288,7 @@ describe('Editor.svelte', () => {
 
     render(Editor, { library, initial, close });
 
+    await fireEvent.click(screen.getByRole('tab', { name: 'Tracking' }));
     const statusSelect = screen.getByLabelText('Status') as HTMLSelectElement;
     const progressInput = screen.getByLabelText('Progress (min)') as HTMLInputElement;
 
@@ -279,6 +326,7 @@ describe('Editor.svelte', () => {
     const { library, saveEntryTracking } = makeLibrary();
     render(Editor, { library, initial, close: vi.fn() });
 
+    await fireEvent.click(screen.getByRole('tab', { name: 'Tracking' }));
     const statusSelect = screen.getByLabelText('Status') as HTMLSelectElement;
     const progressInput = screen.getByLabelText('Progress (min)') as HTMLInputElement;
 
@@ -291,6 +339,7 @@ describe('Editor.svelte', () => {
     expect(screen.queryByText(/Viewing history/)).toBeNull();
 
     // Persist a real change alongside the reverted fields.
+    await fireEvent.click(screen.getByRole('tab', { name: 'Reviews' }));
     await fireEvent.input(screen.getByLabelText('Review'), {
       target: { value: 'Keep for later' }
     });
@@ -309,6 +358,7 @@ describe('Editor.svelte', () => {
     const { library, saveEntryTracking } = makeLibrary();
     render(Editor, { library, initial, close: vi.fn() });
 
+    await fireEvent.click(screen.getByRole('tab', { name: 'Reviews' }));
     await fireEvent.input(screen.getByLabelText('Review'), { target: { value: 'New review' } });
     await screen.findByText('Changes saved');
     expect(saveEntryTracking.mock.lastCall?.[1]).toMatchObject({
@@ -328,6 +378,7 @@ describe('Editor.svelte', () => {
     render(Editor, { library, initial, close });
 
     expect(screen.queryByRole('button', { name: /save/i })).toBeNull();
+    await fireEvent.click(screen.getByRole('tab', { name: 'Tracking' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Remove tag old' }));
     const tagsInput = screen.getByLabelText('Tags');
     await fireEvent.input(tagsInput, {
@@ -349,6 +400,7 @@ describe('Editor.svelte', () => {
     const close = vi.fn();
     render(Editor, { library, initial, close });
 
+    await fireEvent.click(screen.getByRole('tab', { name: 'Tracking' }));
     const tags = screen.getByLabelText<HTMLInputElement>('Tags');
     await fireEvent.input(tags, { target: { value: 's' } });
     await vi.advanceTimersByTimeAsync(500);
@@ -356,12 +408,14 @@ describe('Editor.svelte', () => {
     expect(tags.value).toBe('s');
 
     // Autosaving another field must not commit or wipe the in-progress tag draft.
+    await fireEvent.click(screen.getByRole('tab', { name: 'Reviews' }));
     await fireEvent.input(screen.getByLabelText('Review'), { target: { value: 'Draft review' } });
     await vi.advanceTimersByTimeAsync(250);
     expect(saveEntryTracking).toHaveBeenCalledTimes(1);
     expect(saveEntryTracking.mock.calls[0][1].tags).toEqual(['existing']);
     expect(tags.value).toBe('s');
 
+    await fireEvent.click(screen.getByRole('tab', { name: 'Tracking' }));
     await fireEvent.input(tags, { target: { value: 'sci-fi' } });
     await vi.advanceTimersByTimeAsync(500);
     expect(saveEntryTracking).toHaveBeenCalledTimes(1);
@@ -384,6 +438,7 @@ describe('Editor.svelte', () => {
 
     render(Editor, { library, initial, close: vi.fn() });
 
+    await fireEvent.click(screen.getByRole('tab', { name: 'Tracking' }));
     const status = screen.getByLabelText<HTMLSelectElement>('Status');
     const review = screen.getByLabelText<HTMLTextAreaElement>('Review');
     const tags = screen.getByLabelText<HTMLInputElement>('Tags');
@@ -433,6 +488,7 @@ describe('Editor.svelte', () => {
     });
 
     const tags = screen.getByLabelText<HTMLInputElement>('Tags');
+    await fireEvent.click(screen.getByRole('tab', { name: 'Tracking' }));
     const removeAlpha = screen.getByRole('button', { name: 'Remove tag alpha' });
     const alphaSlot = removeAlpha.closest('.tag-slot') as HTMLElement;
     // Pre-existing tags do not play the enter outline-draw animation.
@@ -469,6 +525,7 @@ describe('Editor.svelte', () => {
     vi.useFakeTimers();
     const { library, saveEntryTracking } = makeLibrary();
     render(Editor, { library, initial: makeLibraryEntry(), close: vi.fn() });
+    await fireEvent.click(screen.getByRole('tab', { name: 'Tracking' }));
     const tags = screen.getByLabelText<HTMLInputElement>('Tags');
 
     await fireEvent.input(tags, { target: { value: 'sci-fi,' } });
@@ -503,6 +560,7 @@ describe('Editor.svelte', () => {
     const close = vi.fn();
     render(Editor, { library, initial, close });
 
+    await fireEvent.click(screen.getByRole('tab', { name: 'Reviews' }));
     const review = screen.getByLabelText('Review');
     await fireEvent.input(review, { target: { value: 'First draft' } });
     await fireEvent.input(review, { target: { value: 'Latest draft' } });
@@ -531,6 +589,7 @@ describe('Editor.svelte', () => {
     const close = vi.fn();
     render(Editor, { library, initial: makeLibraryEntry(), close });
 
+    await fireEvent.click(screen.getByRole('tab', { name: 'Reviews' }));
     const review = screen.getByLabelText<HTMLTextAreaElement>('Review');
     await fireEvent.input(review, { target: { value: 'Keep this draft' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
@@ -559,6 +618,7 @@ describe('Editor.svelte', () => {
     const close = vi.fn();
     const { unmount } = render(Editor, { library, initial, close });
 
+    await fireEvent.click(screen.getByRole('tab', { name: 'Reviews' }));
     const review = screen.getByLabelText<HTMLTextAreaElement>('Review');
     await fireEvent.input(review, { target: { value: 'Local draft' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
@@ -577,6 +637,7 @@ describe('Editor.svelte', () => {
       initial: { entry: initial.entry, tracking: { ...initial.tracking, review: 'Server review' } },
       close: vi.fn()
     });
+    await fireEvent.click(screen.getByRole('tab', { name: 'Reviews' }));
     expect(screen.getByLabelText<HTMLTextAreaElement>('Review').value).toBe('Server review');
   });
 
@@ -593,6 +654,7 @@ describe('Editor.svelte', () => {
     const close = vi.fn();
     render(Editor, { library, initial, close });
 
+    await fireEvent.click(screen.getByRole('tab', { name: 'Tracking' }));
     const progressInput = screen.getByLabelText('Progress (min)') as HTMLInputElement;
     await fireEvent.input(progressInput, { target: { value: '95' } });
 
@@ -622,6 +684,7 @@ describe('Editor.svelte', () => {
     const backlogMovie = makeLibraryEntry({ metadata: { runtime: 100 } }, { status: 'backlog' });
     const { library: lib1 } = makeLibrary();
     render(Editor, { library: lib1, initial: backlogMovie, close: vi.fn() });
+    await fireEvent.click(screen.getByRole('tab', { name: 'Tracking' }));
 
     expect(screen.queryByRole('button', { name: /Rewatch/i })).toBeNull();
     await fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'completed' } });
@@ -639,6 +702,7 @@ describe('Editor.svelte', () => {
     );
     const { library: lib2, saveEntryTracking } = makeLibrary();
     render(Editor, { library: lib2, initial: completedMovie, close: vi.fn() });
+    await fireEvent.click(screen.getByRole('tab', { name: 'Tracking' }));
 
     const rewatchBtn = screen.getByRole('button', { name: /Rewatch/i });
     expect(rewatchBtn).toBeTruthy();
@@ -692,6 +756,7 @@ describe('Editor.svelte', () => {
     });
     expect(screen.getByRole('button', { name: /Example Show.*Add to library/ })).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'Browse seasons for Example Show' }));
+    await fireEvent.click(screen.getByRole('tab', { name: 'Seasons (1)' }));
     await fireEvent.click(screen.getByRole('button', { name: /^Season 1/ }));
     expect(screen.getByText('E1: Pilot')).toBeTruthy();
     await fireEvent.click(screen.getByRole('checkbox', { name: 'Mark Pilot watched' }));
@@ -949,8 +1014,8 @@ describe('Editor.svelte', () => {
         expect(screen.queryByLabelText(field)).toBeNull();
       }
       expect(request).toHaveBeenNthCalledWith(1, 'search?q=Alien');
-      expect(request).toHaveBeenNthCalledWith(2, 'search/679');
-      expect(request).toHaveBeenNthCalledWith(3, 'search/679');
+      expect(request).toHaveBeenNthCalledWith(2, 'search/679?provider=tmdb');
+      expect(request).toHaveBeenNthCalledWith(3, 'search/679?provider=tmdb');
 
       await fireEvent.click(screen.getByRole('button', { name: label }));
       expect(add).toHaveBeenCalledExactlyOnceWith(
@@ -978,6 +1043,7 @@ describe('Editor.svelte', () => {
     for (const label of ['Title', 'Year', 'Runtime (min)']) {
       expect(screen.queryByLabelText(label)).toBeNull();
     }
+    await fireEvent.click(screen.getByRole('tab', { name: 'Reviews' }));
     await fireEvent.input(screen.getByLabelText('Review'), { target: { value: 'Revisit' } });
     await screen.findByText('Changes saved');
     expect(saveEntryTracking).toHaveBeenCalledTimes(1);
@@ -998,6 +1064,7 @@ describe('Editor.svelte', () => {
     const close = vi.fn();
     render(Editor, { library, initial, close });
 
+    await fireEvent.click(screen.getByRole('tab', { name: 'Reviews' }));
     const review = screen.getByLabelText<HTMLTextAreaElement>('Review');
     await fireEvent.input(review, { target: { value: 'Revisit' } });
     await screen.findByText('Saving…');
@@ -1027,6 +1094,7 @@ describe('Editor.svelte', () => {
     const { library, saveEntryTracking } = makeLibrary();
     render(Editor, { library, initial, close: vi.fn() });
 
+    await fireEvent.click(screen.getByRole('tab', { name: 'Reviews' }));
     expect(screen.getByRole('radio', { name: '3.5 stars' }).getAttribute('aria-checked')).toBe(
       'true'
     );
@@ -1123,6 +1191,7 @@ describe('Editor.svelte', () => {
       expect(screen.queryByLabelText(field)).toBeNull();
     }
 
+    await fireEvent.click(screen.getByRole('tab', { name: 'Reviews' }));
     await fireEvent.input(screen.getByLabelText('Review'), { target: { value: 'Revisit' } });
     await screen.findByText('Changes saved');
     expect(saveEntryTracking).toHaveBeenCalledTimes(1);
@@ -1196,7 +1265,7 @@ describe('Editor.svelte', () => {
     expect(await screen.findByRole('heading', { name: 'Severance' })).toBeTruthy();
     expect(screen.getByText(/TV series · 2022 · Ongoing · 2 seasons/)).toBeTruthy();
     expect(request).toHaveBeenNthCalledWith(1, 'search?q=Severance&format=tv');
-    expect(request).toHaveBeenNthCalledWith(2, 'search/95396?format=tv');
+    expect(request).toHaveBeenNthCalledWith(2, 'search/95396?format=tv&provider=tmdb');
 
     await fireEvent.click(screen.getByRole('button', { name: 'Add to library' }));
     await vi.waitFor(() => expect(importTmdbSeries).toHaveBeenCalledExactlyOnceWith(95396, true));
@@ -1254,7 +1323,8 @@ describe('Editor.svelte', () => {
       close: vi.fn()
     });
 
-    // Add Season 2 from the default Seasons tab.
+    // Add Season 2 from the Seasons tab.
+    await fireEvent.click(screen.getByRole('tab', { name: 'Seasons (1)' }));
     await fireEvent.input(screen.getByLabelText('Season title'), {
       target: { value: 'Season Two' }
     });
@@ -1386,7 +1456,8 @@ describe('Editor.svelte', () => {
       });
 
     render(Editor, { library, initial: trackEntry(series, 1024), close: vi.fn() });
-    expect(screen.getByRole('tab', { name: 'Seasons (2)', selected: true })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Details', selected: true })).toBeTruthy();
+    await fireEvent.click(screen.getByRole('tab', { name: 'Seasons (2)' }));
 
     // Seasons appear in canonical season-number order (Season 1 before Season 2).
     const seasonButtons = screen.getAllByRole('button', { name: /^Season [12]/ });
@@ -1483,6 +1554,7 @@ describe('Editor.svelte', () => {
     await fireEvent.click(screen.getByRole('button', { name: /E1: Good News About Hell/ }));
 
     expect(await screen.findByRole('heading', { name: 'Edit episode' })).toBeTruthy();
+    await fireEvent.click(screen.getByRole('tab', { name: 'Tracking' }));
 
     // Runtime validation rejects minutes > 57.
     await fireEvent.input(screen.getByLabelText('Progress (min)'), { target: { value: '60' } });
@@ -1496,18 +1568,19 @@ describe('Editor.svelte', () => {
     await fireEvent.input(screen.getByLabelText('Progress (min)'), { target: { value: '30' } });
     await fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'queued' } });
     await fireEvent.change(screen.getByLabelText('Priority'), { target: { value: 'high' } });
-    await fireEvent.click(screen.getByRole('radio', { name: '4.5 stars' }));
-    expect(screen.getByText('4.5 / 5')).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'Favourite' }));
     const episodeTags = screen.getByLabelText('Tags');
     await fireEvent.input(episodeTags, { target: { value: 'pilot, thriller' } });
     await fireEvent.keyDown(episodeTags, { key: 'Enter' });
-    await fireEvent.input(screen.getByLabelText('Review'), {
-      target: { value: 'Great opening scene' }
-    });
     await fireEvent.click(screen.getByRole('button', { name: 'Add viewing' }));
     await fireEvent.change(screen.getByLabelText('Started'), { target: { value: '2026-04-01' } });
     await fireEvent.change(screen.getByLabelText('Finished'), { target: { value: '2026-04-02' } });
+    await fireEvent.click(screen.getByRole('tab', { name: 'Reviews' }));
+    await fireEvent.click(screen.getByRole('radio', { name: '4.5 stars' }));
+    expect(screen.getByText('4.5 / 5')).toBeTruthy();
+    await fireEvent.input(screen.getByLabelText('Review'), {
+      target: { value: 'Great opening scene' }
+    });
 
     await screen.findByText('Changes saved');
     expect(saveEntryTracking).toHaveBeenCalledTimes(1);
@@ -1529,6 +1602,7 @@ describe('Editor.svelte', () => {
     expect(await screen.findByRole('heading', { name: 'Edit TV series' })).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'Edit Season 1' }));
     expect(await screen.findByRole('heading', { name: 'Edit season' })).toBeTruthy();
+    await fireEvent.click(screen.getByRole('tab', { name: 'Reviews' }));
 
     await fireEvent.click(screen.getByRole('radio', { name: '3.5 stars' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Clear rating' }));
@@ -1610,6 +1684,7 @@ describe('Editor.svelte', () => {
     render(Editor, { library, initial: trackEntry(series, 1024), close: vi.fn() });
 
     // Expanding manual season on a TMDB series does NOT hit TMDB.
+    await fireEvent.click(screen.getByRole('tab', { name: 'Seasons (2)' }));
     await fireEvent.click(screen.getByRole('button', { name: /^Manual Season/ }));
     expect(loadSeasonEpisodes).not.toHaveBeenCalled();
 
@@ -1630,7 +1705,7 @@ describe('Editor.svelte', () => {
     expect(checkbox.checked).toBe(false);
 
     // Series review flushes when drilling into Season 1 and survives returning.
-    await fireEvent.click(screen.getByRole('tab', { name: 'Details' }));
+    await fireEvent.click(screen.getByRole('tab', { name: 'Reviews' }));
     await fireEvent.input(screen.getByLabelText('Review'), {
       target: { value: 'Series draft' }
     });
@@ -1643,6 +1718,7 @@ describe('Editor.svelte', () => {
     expect(saveEntryTracking.mock.calls[0][1].review).toBe('Series draft');
 
     // Season progress reverts from 100 when switching Completed -> Backlog.
+    await fireEvent.click(screen.getByRole('tab', { name: 'Tracking' }));
     const progressPct = screen.getByLabelText('Progress (%)') as HTMLInputElement;
     await fireEvent.input(progressPct, { target: { value: '40' } });
     await fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'completed' } });
@@ -1663,16 +1739,16 @@ describe('Editor.svelte', () => {
     expect(saveEntryTracking.mock.calls[1][0]).toEqual(season1);
     expect(saveEntryTracking.mock.calls[1][1].history).toHaveLength(2);
 
-    // Returning to series keeps Season 1 expanded and preserves series review on Details.
+    // Returning to series keeps Season 1 expanded and preserves series review.
     await fireEvent.click(screen.getByRole('button', { name: 'Back to Severance' }));
     expect(
       (await screen.findByRole('button', { name: /^Season 1/ })).getAttribute('aria-expanded')
     ).toBe('true');
-    await fireEvent.click(screen.getByRole('tab', { name: 'Details' }));
+    await fireEvent.click(screen.getByRole('tab', { name: 'Reviews' }));
     expect((screen.getByLabelText('Review') as HTMLTextAreaElement).value).toBe('Series draft');
   });
 
-  it('shows and auto-saves custom fields inline in Details without creating Tracking, and resolves conflicts', async () => {
+  it('shows and auto-saves custom fields inline in Tracking without creating Tracking, and resolves conflicts', async () => {
     const entry = makeEntry({ title: 'Dune' });
     const scoreField: CustomFieldDefinition = {
       id: crypto.randomUUID(),
@@ -1717,6 +1793,7 @@ describe('Editor.svelte', () => {
 
     const { library, request, saveEntryTracking } = makeLibrary({ catalog: [entry] });
     request.mockImplementation(async (path, init) => {
+      if (path.startsWith('metadata?')) return Response.json({ identities: [] });
       if (path.startsWith('custom-fields') && (!init?.method || init.method === 'GET')) {
         return Response.json({
           definitions,
@@ -1760,7 +1837,8 @@ describe('Editor.svelte', () => {
       openCustomFields
     });
 
-    // Applicable fields appear inline in Details; inapplicable media-type fields do not.
+    await fireEvent.click(screen.getByRole('tab', { name: 'Tracking' }));
+    // Applicable fields appear inline in Tracking; inapplicable media-type fields do not.
     const scoreInput = (await screen.findByLabelText('Personal score')) as HTMLInputElement;
     const remarkInput = screen.getByLabelText('Personal remark') as HTMLInputElement;
     const flagCheckbox = screen.getByRole('checkbox', { name: 'Personal flag' });
@@ -1811,6 +1889,10 @@ describe('Editor.svelte', () => {
     await fireEvent.input(scoreInput, { target: { value: '7' } });
     expect(await screen.findByText(/Value changed\./)).toBeTruthy();
     expect(scoreInput.value).toBe('7');
+    await fireEvent.click(screen.getByRole('tab', { name: 'Details' }));
+    await fireEvent.click(screen.getByRole('tab', { name: 'Tracking' }));
+    expect(scoreInput.value).toBe('7');
+    expect(screen.getByText(/Value changed\./)).toBeTruthy();
 
     // Close stays open while conflict is unresolved.
     await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
@@ -1845,7 +1927,130 @@ describe('Editor.svelte', () => {
       close: vi.fn(),
       openCustomFields
     });
+    await fireEvent.click(screen.getByRole('tab', { name: 'Tracking' }));
     expect(((await screen.findByLabelText('Personal score')) as HTMLInputElement).value).toBe('7');
     expect(screen.queryByRole('button', { name: /^Undo / })).toBeNull();
+  });
+
+  it('places admin and refresh actions on the left and untrack on the right of the actions bar', async () => {
+    const movie = makeLibraryEntry();
+    const { library, request } = makeLibrary({ catalog: [movie.entry] });
+    render(Editor, { library, initial: movie, administrator: true, close: vi.fn() });
+
+    const permRemove = screen.getByRole('button', { name: 'Remove' });
+    const correct = screen.getByRole('button', { name: 'Correct shared details' });
+    const refresh = screen.getByRole('button', { name: 'Refresh from TMDB' });
+    const untrack = screen.getByRole('button', { name: 'Remove movie' });
+
+    // Admin actions + refresh appear before untrack in DOM order (left -> right).
+    expect(
+      permRemove.compareDocumentPosition(untrack) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      correct.compareDocumentPosition(untrack) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      refresh.compareDocumentPosition(untrack) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    // Actions bar stays available across tabs (e.g., Tracking).
+    await fireEvent.click(screen.getByRole('tab', { name: 'Tracking' }));
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Refresh from TMDB' })).toBeTruthy();
+
+    // Refreshing from upstream also reloads shared metadata.
+    const metadataCallsBefore = request.mock.calls.filter(([path]) =>
+      path.startsWith('metadata?')
+    ).length;
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh from TMDB' }));
+    await vi.waitFor(() => {
+      const metadataCallsAfter = request.mock.calls.filter(([path]) =>
+        path.startsWith('metadata?')
+      ).length;
+      expect(metadataCallsAfter).toBeGreaterThan(metadataCallsBefore);
+    });
+
+    // Non-admins do not see admin actions but still see Refresh and Untrack.
+    cleanup();
+    render(Editor, { library, initial: movie, administrator: false, close: vi.fn() });
+    expect(screen.queryByRole('button', { name: /^Remove$/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Block$/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Correct shared details' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Refresh from TMDB' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Remove movie' })).toBeTruthy();
+  });
+
+  it('toggles inline catalog editing with the pencil button and gates metadata management', async () => {
+    const movie = makeLibraryEntry();
+    const personIdentity = {
+      id: 'person-1',
+      type: 'person',
+      name: 'Amy Adams',
+      overrideName: null,
+      image: null,
+      sources: [
+        {
+          id: 'src-1',
+          provider: 'tmdb',
+          scope: 'person',
+          externalId: '9273',
+          name: 'Amy Adams',
+          image: null,
+          aliases: []
+        }
+      ],
+      relationships: [{ role: 'cast', detail: 'Louise Banks' }]
+    };
+    const { library, request } = makeLibrary({ catalog: [movie.entry] });
+    request.mockImplementation(async (path, init) => {
+      if (path.startsWith('metadata?')) return Response.json({ identities: [personIdentity] });
+      if (path === `admin/catalog/${movie.entry.id}/correction` && !init) {
+        return Response.json({ overrides: {} });
+      }
+      if (path === `admin/catalog/${movie.entry.id}/correction` && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body)) as { title?: string; year?: number };
+        const updated = { ...movie.entry, ...body };
+        library.catalog = [updated];
+        return Response.json({ entry: updated, overrides: body });
+      }
+      return Response.json([]);
+    });
+
+    render(Editor, { library, initial: movie, administrator: true, close: vi.fn() });
+
+    // Outside edit mode, metadata is visible but NOT a manage button (reserved for future entity pages).
+    expect(await screen.findByText('Amy Adams')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Manage Amy Adams' })).toBeNull();
+    expect(screen.queryByLabelText('Title')).toBeNull();
+
+    // Clicking the edit pencil switches into inline edit mode without opening a second dialog.
+    const editToggle = screen.getByRole('button', { name: 'Correct shared details' });
+    expect(editToggle.getAttribute('aria-pressed')).toBe('false');
+    await fireEvent.click(editToggle);
+
+    const titleInput = (await screen.findByLabelText('Title')) as HTMLInputElement;
+    expect(editToggle.getAttribute('aria-pressed')).toBe('true');
+    expect(titleInput.value).toBe('Arrival');
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+
+    // Edit mode enables clicking metadata items to open the identity management modal.
+    expect(screen.getByRole('button', { name: 'Manage Amy Adams' })).toBeTruthy();
+
+    // Saving inline edits sends only changed fields and returns to read-only view.
+    await fireEvent.input(titleInput, { target: { value: 'Arrival (Corrected)' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save corrections' }));
+
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith(
+        `admin/catalog/${movie.entry.id}/correction`,
+        expect.objectContaining({
+          method: 'PATCH',
+          body: JSON.stringify({ title: 'Arrival (Corrected)' })
+        })
+      )
+    );
+    await vi.waitFor(() => expect(screen.queryByLabelText('Title')).toBeNull());
+    expect(screen.getByText('Arrival (Corrected) 2016')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Manage Amy Adams' })).toBeNull();
   });
 });

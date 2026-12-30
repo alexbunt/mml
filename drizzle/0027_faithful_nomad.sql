@@ -1,0 +1,1 @@
+ALTER TABLE "metadata_sources" ADD COLUMN "image" text;

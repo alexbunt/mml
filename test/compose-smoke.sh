@@ -18,7 +18,12 @@ compose() {
 cleanup() {
   local status=$?
   if [[ -f $checkout/.env ]]; then
-    if ((status)); then compose logs --tail 30 web db >&2 || true; fi
+    if ((status)); then
+      if [[ -n ${COMPOSE_SMOKE_LOG_FILE:-} ]]; then
+        compose logs --no-color web db > "$COMPOSE_SMOKE_LOG_FILE" 2>&1 || true
+      fi
+      compose logs --tail 30 web db >&2 || true
+    fi
     for project in "$base" "$base-restore"; do
       compose down --volumes --rmi local >/dev/null || true
     done

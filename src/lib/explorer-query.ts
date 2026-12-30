@@ -364,14 +364,16 @@ function titleAware(
 }
 
 function makeFieldContext(context: ExplorerContext, library: boolean): ExplorerFieldContext {
-  const { rollups, childRollupStatus, ownedEditionIds } = context;
+  const { rollups, childRollupStatus, ownedEditionIds, catalogIndex, currentDay } = context;
   return {
     entry: undefined!,
     tracking: null,
     rollups,
     childRollupStatus,
     library,
-    ownedEditionIds
+    ownedEditionIds,
+    catalogIndex,
+    currentDay
   };
 }
 

@@ -152,6 +152,7 @@ function createFakeDb(state: FakeRowSet) {
             return query;
           },
           orderBy: () => query,
+          innerJoin: () => query,
           groupBy: () => query,
           limit: () => query,
           for: (mode: string) => {

@@ -14,7 +14,7 @@ import {
   catalogEntryColumns,
   hydrateCatalogEntries
 } from '#lib/server/catalog.ts';
-import { accessibleEntry } from '#lib/server/catalog-visibility.ts';
+import { accessibleEntry, unblockedCatalogCondition } from '#lib/server/catalog-visibility.ts';
 import { db } from '#lib/server/db.ts';
 import { catalog } from '#lib/server/movie-schema.ts';
 import { loadAndImportTmdbSeason } from '#lib/server/tmdb-season-handler.ts';
@@ -61,7 +61,7 @@ export const POST: RequestHandler = async ({ params }) => {
         and(
           eq(catalog.parentId, seasonId),
           eq(catalog.format, 'episode'),
-          eq(catalog.blocked, false)
+          unblockedCatalogCondition
         )
       );
     const existingEpisodes = sortParts(

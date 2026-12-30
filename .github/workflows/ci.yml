@@ -5,6 +5,14 @@ on:
     branches:
       - main
   pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+  schedule:
+    - cron: '15 6 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,8 +23,12 @@ concurrency:
 
 jobs:
   quality:
-    name: Lint, format, typecheck, unit tests & build
+    name: Lint, format, typecheck & unit tests
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -37,14 +49,69 @@ jobs:
       - name: Run ESLint
         run: bun run lint
 
-      - name: Typecheck app and service worker
+      - name: Typecheck app
         run: bun run check
 
-      - name: Run unit tests
-        run: bun test
+      - name: Run unit tests with coverage
+        run: bun test --coverage --coverage-reporter=text --coverage-reporter=lcov
+
+      - name: Write unit coverage summary
+        if: ${{ !cancelled() && hashFiles('coverage/lcov.info') != '' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_CAN_PUBLISH: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_ARTIFACT_NAME: Unit Test Coverage
+        run: bun scripts/ci-summary.ts lcov coverage/lcov.info "Unit Test Coverage"
+
+      - name: Upload unit coverage report
+        if: ${{ !cancelled() && hashFiles('coverage/lcov.info') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: unit-coverage
+          path: coverage/lcov.info
+          retention-days: 30
+
+  build:
+    name: Build production bundle
+    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
 
       - name: Build production bundle
         run: bun run build
+
+      - name: Analyze SPA bundle size
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_CAN_PUBLISH: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_ARTIFACT_NAME: SPA Bundle Size
+        run: bun scripts/ci-summary.ts bundle build/client bundle-stats.json
+
+      - name: Upload bundle stats
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: bundle-stats
+          path: bundle-stats.json
+          retention-days: 30
 
       - name: Upload production bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -55,10 +122,25 @@ jobs:
           include-hidden-files: true
 
   e2e:
-    name: Playwright E2E
-    needs: quality
+    name: Playwright E2E (${{ matrix.browser }} ${{ matrix.shard }}/4)
+    needs: build
+    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     timeout-minutes: 15
     runs-on: ubuntu-latest
+    container:
+      image: mcr.microsoft.com/playwright:v1.66.1-noble
+      options: --ipc=host
+    strategy:
+      fail-fast: false
+      matrix:
+        browser:
+          - chromium
+          - firefox
+        shard:
+          - 1
+          - 2
+          - 3
+          - 4
     services:
       postgres:
         image: postgres:19-alpine
@@ -66,8 +148,6 @@ jobs:
           POSTGRES_DB: mml
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
-        ports:
-          - 5432:5432
         options: >-
           --health-cmd="pg_isready -h 127.0.0.1 -U postgres -d mml"
           --health-interval=2s
@@ -78,13 +158,15 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install unzip
+        run: apt-get update && apt-get install -y unzip
+
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: package.json
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
-
-      - name: Install Playwright Chromium
-        run: bunx playwright install --with-deps --only-shell chromium
 
       - name: Download production bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -93,21 +175,173 @@ jobs:
           path: build/
 
       - name: Run Playwright E2E tests
-        run: bun run test:e2e
+        run: bun run test:e2e --project="$BROWSER" --shard="$SHARD/4"
         env:
-          DATABASE_URL: postgres://postgres:postgres@localhost:5432/mml
+          BROWSER: ${{ matrix.browser }}
+          SHARD: ${{ matrix.shard }}
+          PLAYWRIGHT_BLOB_OUTPUT_NAME: report-${{ matrix.browser }}-${{ matrix.shard }}.zip
+          HOME: /root
+          DATABASE_URL: postgres://postgres:postgres@postgres:5432/mml
           MML_TV_DISPOSABLE_DATABASE: 'true'
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - name: Upload Playwright blob report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ !cancelled() }}
+        with:
+          name: blob-report-${{ matrix.browser }}-${{ matrix.shard }}
+          path: blob-report/
+          if-no-files-found: ignore
+          retention-days: 1
+
+      - name: Upload Playwright failure traces
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ failure() }}
+        with:
+          name: playwright-traces-${{ matrix.browser }}-${{ matrix.shard }}
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  e2e-webkit:
+    name: Playwright E2E (webkit ${{ matrix.shard }}/2)
+    needs: build
+    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    container:
+      image: mcr.microsoft.com/playwright:v1.66.1-noble
+      options: --ipc=host
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - 1
+          - 2
+    services:
+      postgres:
+        image: postgres:19-alpine
+        env:
+          POSTGRES_DB: mml
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        options: >-
+          --health-cmd="pg_isready -h 127.0.0.1 -U postgres -d mml"
+          --health-interval=2s
+          --health-timeout=5s
+          --health-retries=15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install unzip
+        run: apt-get update && apt-get install -y unzip
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Download production bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: production-bundle
+          path: build/
+
+      - name: Run Playwright E2E tests
+        run: bun run test:e2e --project=webkit --shard="$SHARD/2"
+        env:
+          SHARD: ${{ matrix.shard }}
+          PLAYWRIGHT_WORKERS: '2'
+          PLAYWRIGHT_BLOB_OUTPUT_NAME: report-webkit-${{ matrix.shard }}.zip
+          HOME: /root
+          DATABASE_URL: postgres://postgres:postgres@postgres:5432/mml
+          MML_TV_DISPOSABLE_DATABASE: 'true'
+
+      - name: Upload Playwright blob report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: blob-report-webkit-${{ matrix.shard }}
+          path: blob-report/
+          if-no-files-found: ignore
+          retention-days: 1
+
+      - name: Upload Playwright failure traces
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ failure() }}
+        with:
+          name: playwright-traces-webkit-${{ matrix.shard }}
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  e2e-report:
+    name: Merge Playwright E2E report
+    needs:
+      - e2e
+      - e2e-webkit
+    if: ${{ !cancelled() && (needs.e2e.result == 'success' || needs.e2e.result == 'failure' || needs.e2e-webkit.result == 'success' || needs.e2e-webkit.result == 'failure') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Download Playwright blob reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: all-blob-reports
+          pattern: blob-report-*
+          merge-multiple: true
+
+      - name: Merge into HTML report
+        if: ${{ hashFiles('all-blob-reports/*.zip') != '' }}
+        run: bunx playwright merge-reports --reporter=html ./all-blob-reports
+
+      - name: Write Playwright summary
+        if: ${{ hashFiles('all-blob-reports/*.zip') != '' }}
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: playwright-results.json
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_CAN_PUBLISH: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_ARTIFACT_NAME: Playwright E2E
+        run: |
+          bunx playwright merge-reports --reporter=json ./all-blob-reports
+          bun scripts/ci-summary.ts playwright playwright-results.json
+
+      - name: Upload Playwright report
+        if: ${{ hashFiles('all-blob-reports/*.zip') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: playwright-report
           path: playwright-report/
-          retention-days: 14
+          retention-days: 30
 
   integration:
     name: API integration tests (PostgreSQL 19)
+    needs: build
+    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     services:
       postgres:
         image: postgres:19-alpine
@@ -144,17 +378,20 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      - name: Download production bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: production-bundle
+          path: build/
+
       - name: Apply database migrations
         run: bun run db:migrate
-
-      - name: Build production bundle
-        run: bun run build
 
       - name: Run integration tests against live server
         run: |
           BETTER_AUTH_SECRET="$(openssl rand -hex 32)"
           export BETTER_AUTH_SECRET
-          bun --preload ./e2e/tmdb-fixture.ts ./build &
+          bun --preload ./e2e/tmdb-fixture.ts ./build > integration-server.log 2>&1 &
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT
           for _ in $(seq 1 30); do
@@ -163,12 +400,73 @@ jobs:
             fi
             sleep 1
           done
-          curl -fsS http://localhost:5173/ >/dev/null
-          bun test
+          if ! curl -fsS http://localhost:5173/ >/dev/null; then
+            tail -n 40 integration-server.log >&2 || true
+            exit 1
+          fi
+          bun test --coverage --coverage-reporter=text --coverage-reporter=lcov
+
+      - name: Write integration coverage summary
+        if: ${{ !cancelled() && hashFiles('coverage/lcov.info') != '' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_CAN_PUBLISH: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_ARTIFACT_NAME: Integration Test Coverage
+        run: bun scripts/ci-summary.ts lcov coverage/lcov.info "Integration & Unit Test Coverage"
+
+      - name: Upload integration coverage report
+        if: ${{ !cancelled() && hashFiles('coverage/lcov.info') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: integration-coverage
+          path: coverage/lcov.info
+          retention-days: 30
+
+      - name: Upload integration server logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: integration-server-log
+          path: integration-server.log
+          if-no-files-found: ignore
+          retention-days: 30
+
+  compose-smoke:
+    name: Docker Compose backup & restore smoke test
+    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run Compose smoke test
+        env:
+          COMPOSE_SMOKE_LOG_FILE: compose-smoke.log
+        run: bash test/compose-smoke.sh
+
+      - name: Upload Compose smoke logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: compose-smoke-log
+          path: compose-smoke.log
+          if-no-files-found: ignore
+          retention-days: 30
 
   docker:
     name: Docker build & image scan
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      security-events: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -187,6 +485,91 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Generate Docker SBOM (CycloneDX)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: mml:ci
+          format: cyclonedx
+          output: sbom.cdx.json
+          exit-code: '0'
+
+      - name: Upload Docker SBOM
+        if: ${{ !cancelled() && hashFiles('sbom.cdx.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: docker-sbom
+          path: sbom.cdx.json
+          retention-days: 30
+
+      - name: Generate full Trivy report
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: mml:ci
+          format: json
+          output: trivy-report.json
+          exit-code: '0'
+          vuln-type: os,library
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+
+      - name: Upload full Trivy report
+        if: ${{ !cancelled() && hashFiles('trivy-report.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: trivy-report
+          path: trivy-report.json
+          retention-days: 30
+
+      - name: Write Trivy vulnerability summary
+        if: ${{ !cancelled() && hashFiles('trivy-report.json') != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_CAN_PUBLISH: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          {
+            echo "## Docker Image Vulnerabilities (Trivy)"
+            echo ""
+            echo "| Severity | Total | Fixable | Unfixed |"
+            echo "| --- | ---: | ---: | ---: |"
+            jq -r '
+              [.Results[]?.Vulnerabilities[]?] as $v |
+              ["CRITICAL","HIGH","MEDIUM","LOW","UNKNOWN"][] as $s |
+              ($v | map(select(.Severity == $s))) as $g |
+              ($g | map(select((.FixedVersion // "") != "")) | length) as $fix |
+              "| \($s) | \($g | length) | \($fix) | \(($g | length) - $fix) |"
+            ' trivy-report.json
+          } > trivy-summary.md
+          cat trivy-summary.md >> "$GITHUB_STEP_SUMMARY"
+          if [ "$PR_CAN_PUBLISH" = "true" ]; then
+            jq -n \
+              --rawfile body trivy-summary.md \
+              --arg commit "$PR_HEAD_SHA" \
+              '{type: "generic", body: $body, commit_oid: $commit}' |
+              gh api -X PUT \
+                "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/artifacts/Docker%20Vulnerabilities" \
+                --input - >/dev/null ||
+              echo "::warning::Failed to publish Docker Vulnerabilities PR artifact"
+          fi
+
+      - name: Generate Trivy SARIF report
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: mml:ci
+          format: sarif
+          output: trivy-results.sarif
+          exit-code: '0'
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+
+      - name: Upload Trivy SARIF report
+        if: ${{ !cancelled() && hashFiles('trivy-results.sarif') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy-docker
+
       - name: Scan image with Trivy
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -196,3 +579,45 @@ jobs:
           ignore-unfixed: true
           vuln-type: os,library
           severity: CRITICAL,HIGH
+
+  ci-gate:
+    name: CI gate
+    needs:
+      - quality
+      - build
+      - e2e
+      - e2e-webkit
+      - integration
+      - compose-smoke
+      - docker
+    if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Verify required CI jobs succeeded
+        env:
+          QUALITY_RESULT: ${{ needs.quality.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          E2E_RESULT: ${{ needs.e2e.result }}
+          E2E_WEBKIT_RESULT: ${{ needs.e2e-webkit.result }}
+          INTEGRATION_RESULT: ${{ needs.integration.result }}
+          COMPOSE_SMOKE_RESULT: ${{ needs.compose-smoke.result }}
+          DOCKER_RESULT: ${{ needs.docker.result }}
+        run: |
+          failed=0
+          for entry in \
+            "quality=$QUALITY_RESULT" \
+            "build=$BUILD_RESULT" \
+            "e2e=$E2E_RESULT" \
+            "e2e-webkit=$E2E_WEBKIT_RESULT" \
+            "integration=$INTEGRATION_RESULT" \
+            "compose-smoke=$COMPOSE_SMOKE_RESULT" \
+            "docker=$DOCKER_RESULT"; do
+            job="${entry%%=*}"
+            result="${entry#*=}"
+            if [ "$result" != "success" ]; then
+              echo "::error::CI job '$job' finished with status '$result'"
+              failed=1
+            fi
+          done
+          exit "$failed"

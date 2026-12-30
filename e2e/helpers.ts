@@ -159,12 +159,18 @@ export async function addManualMovie(page: Page, input: ManualMovieInput, track 
     .filter({ has: page.getByText(input.title, { exact: true }) })
     .click();
   const editor = page.getByRole('dialog', { name: 'Edit movie' });
+  if (status !== undefined || priority !== undefined || progress !== undefined || tags?.length) {
+    await editor.getByRole('tab', { name: 'Tracking' }).click();
+  }
   if (status !== undefined) await editor.getByLabel('Status').selectOption(status);
   if (priority !== undefined) await editor.getByLabel('Priority').selectOption(priority);
   if (progress !== undefined) await editor.getByLabel('Progress (min)').fill(String(progress));
-  if (rating !== undefined) await setRating(editor, rating);
   if (favourite) await editor.getByRole('button', { name: 'Favourite' }).click();
   if (tags?.length) await editor.getByLabel('Tags').fill(tags.join(', '));
+  if (rating !== undefined || review !== undefined) {
+    await editor.getByRole('tab', { name: 'Reviews' }).click();
+  }
+  if (rating !== undefined) await setRating(editor, rating);
   if (review !== undefined) await editor.getByLabel('Review', { exact: true }).fill(review);
 
   await closeEditor(editor);

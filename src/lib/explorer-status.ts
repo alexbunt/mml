@@ -1,4 +1,3 @@
-import { deepEqual } from './deep-equal';
 import {
   resolveExplorerSelection,
   type ExplorerContext,
@@ -148,10 +147,9 @@ export function formatFilterNode(
 
 export function buildSelectionChip(
   selectedIds: ExplorerQueryConfig['selectedIds'],
-  context: Pick<ExplorerContext, 'catalog' | 'aliases'>,
-  baselineSelectedIds: ExplorerQueryConfig['selectedIds'] = null
+  context: Pick<ExplorerContext, 'catalog' | 'aliases'>
 ): SelectionChip | null {
-  if (selectedIds === null || deepEqual(selectedIds, baselineSelectedIds)) return null;
+  if (selectedIds === null) return null;
   const { titles, count, unavailable } = formatSelectionTitles(selectedIds, context, 5);
 
   let label: string;
@@ -175,29 +173,14 @@ export function buildSelectionChip(
 
 export function buildFilterChips(
   filter: ExplorerFilterGroup,
-  fields: readonly ExplorerField[],
-  baselineFilter?: ExplorerFilterGroup | null
+  fields: readonly ExplorerField[]
 ): FilterChip[] {
-  if (baselineFilter === null) return [];
-  if (baselineFilter && deepEqual(filter, baselineFilter)) return [];
-
   if (filter.op === 'all') {
-    const remainingBaseline = baselineFilter?.op === 'all' ? [...baselineFilter.children] : [];
-    const chips: FilterChip[] = [];
-    for (let index = 0; index < filter.children.length; index++) {
-      const child = filter.children[index];
-      const matchIndex = remainingBaseline.findIndex((candidate) => deepEqual(child, candidate));
-      if (matchIndex >= 0) {
-        remainingBaseline.splice(matchIndex, 1);
-        continue;
-      }
-      chips.push({
-        key: `child-${index}`,
-        index,
-        ...formatFilterNode(child, fields)
-      });
-    }
-    return chips;
+    return filter.children.map((child, index) => ({
+      key: `child-${index}`,
+      index,
+      ...formatFilterNode(child, fields)
+    }));
   }
 
   if (filter.children.length === 0 && filter.op === 'none') return [];
@@ -208,12 +191,8 @@ export function buildFilterChips(
 
 export function buildSortChips(
   sorts: readonly ExplorerSortRule[],
-  fields: readonly ExplorerField[],
-  baselineSorts?: readonly ExplorerSortRule[] | null
+  fields: readonly ExplorerField[]
 ): SortChip[] {
-  if (baselineSorts === null) return [];
-  if (baselineSorts && deepEqual(sorts, baselineSorts)) return [];
-
   return sorts.map((rule, index) => {
     const field = fields.find((item) => item.id === rule.fieldId && item.sortable);
     const label = field?.label ?? rule.fieldId;
