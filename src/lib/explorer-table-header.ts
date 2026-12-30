@@ -369,21 +369,23 @@ export function measureColumnFitWidth(
 
       if (fieldId === 'rating') {
         const stars = td.querySelector<HTMLElement>('.table-stars');
-        const starsW = stars ? Math.max(stars.scrollWidth, stars.getBoundingClientRect().width) : 0;
-        maxWidth = Math.max(maxWidth, starsW + paddingX + 8);
-        continue;
+        if (stars) {
+          const starsW = Math.max(stars.scrollWidth, stars.getBoundingClientRect().width);
+          maxWidth = Math.max(maxWidth, starsW + paddingX + 8);
+          continue;
+        }
       }
 
       if (fieldId === 'favourite') {
         const heart = td.querySelector<HTMLElement>('.heart-toggle');
-        const heartW = heart
-          ? Math.max(heart.offsetWidth, heart.getBoundingClientRect().width)
-          : 30;
-        maxWidth = Math.max(maxWidth, heartW + paddingX + 12);
-        continue;
+        if (heart) {
+          const heartW = Math.max(heart.offsetWidth, heart.getBoundingClientRect().width);
+          maxWidth = Math.max(maxWidth, heartW + paddingX + 12);
+          continue;
+        }
       }
 
-      if (fieldId === 'tag') {
+      if (fieldId === 'tag' || fieldId === 'catalog.classifications' || fieldId.startsWith('custom.')) {
         const chips = td.querySelectorAll<HTMLElement>('[data-tag-chip], .tag-chip');
         if (chips.length > 0) {
           let total = 0;

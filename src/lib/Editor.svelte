@@ -26,6 +26,12 @@
   import * as Dialog from './components/ui/dialog/index.js';
   import * as Tabs from './components/ui/tabs/index.js';
   import { isAllowedPosterUrl, type CatalogEntry, type SeriesStatus } from './catalog';
+  import type { ExplorerFormatting } from './explorer';
+  import {
+    formatEntryPreviewDate,
+    formatEntryPreviewRuntime,
+    resolveFieldFormatting
+  } from './explorer-formatting';
   import {
     isCustomFieldValueRecord,
     type CustomFieldValueRecord,
@@ -52,6 +58,7 @@
     type TrackingStatus
   } from './tracking';
   import {
+    hasActiveChildren,
     seasonEpisodesLoaded,
     isTmdbSeason,
     hasRefreshableReference,
@@ -153,6 +160,7 @@
     library,
     initial,
     untracked = null,
+    formatting,
     close,
     openCustomFields,
     customFieldsOpen = false,
@@ -188,11 +196,18 @@
     };
     initial: LibraryEntry | null;
     untracked?: EditableEntry | null;
+    formatting?: ExplorerFormatting;
     close: () => void;
     openCustomFields?: () => void;
     customFieldsOpen?: boolean;
     administrator?: boolean;
   } = $props();
+
+  const ratingFormat = $derived(resolveFieldFormatting(formatting, 'rating'));
+  const genreChipStyle = $derived(
+    resolveFieldFormatting(formatting, 'catalog.classifications').chipStyle
+  );
+  const progressFormat = $derived(resolveFieldFormatting(formatting, 'tracking.progress.minutes'));
 
   let dialogOpen = $state(false);
   let searchInputEl = $state<HTMLInputElement | null>(null);
@@ -266,6 +281,23 @@
   let catalogBusy = $derived(catalogLoading || catalogSaving);
 
   let currentStatusLabels = $derived(item ? statusLabels(item.entry.format) : {});
+  let blockedPreWatchStatuses = $derived(
+    item
+      ? hasActiveChildren(
+          item.entry,
+          library.catalog,
+          (id) => (library.recordFor?.(id) ?? library.itemFor(id))?.tracking.status
+        )
+      : false
+  );
+  let displayedStatusValue = $derived(
+    item
+      ? blockedPreWatchStatuses &&
+        (item.tracking.status === 'backlog' || item.tracking.status === 'queued')
+        ? 'in-progress'
+        : item.tracking.status
+      : 'backlog'
+  );
 
   let canonicalSeries = $derived.by((): SeriesEntry | undefined => {
     if (!item || item.entry.format !== 'series') return undefined;
@@ -540,9 +572,10 @@
   }
 
   function syncAutoTrackedSeries() {
-    if (!canonicalSeries || !item || !isSeriesItem(item) || !sourceItem || !isUntracked) return;
+    if (!canonicalSeries || !item || !isSeriesItem(item) || !sourceItem) return;
     const confirmed = library.itemFor(canonicalSeries.id);
     if (!confirmed || !isSeriesItem(confirmed)) return;
+    if (!isUntracked && confirmed.tracking.version === sourceItem.tracking.version) return;
     if (!isDirty) {
       loadEditable(confirmed, false);
     } else {
@@ -591,7 +624,15 @@
     const saved = stashedSeries;
     stashedSeries = null;
     const confirmed = library.itemFor(saved.canonicalSeries.id);
-    if (saved.isUntracked && confirmed && isSeriesItem(confirmed)) {
+    const savedDirty =
+      JSON.stringify({ ...saved.item.tracking, tags: saved.tags }) !==
+      JSON.stringify(saved.sourceItem.tracking);
+    if (
+      confirmed &&
+      isSeriesItem(confirmed) &&
+      (saved.isUntracked ||
+        (!savedDirty && confirmed.tracking.version !== saved.sourceItem.tracking.version))
+    ) {
       loadEditable(confirmed, false);
       editorTab = 'seasons';
       return;
@@ -1156,7 +1197,7 @@
         </h3>
         {#if data.format === 'movie' && data.metadata.runtime !== null}
           <p class="mt-0.5 text-xs font-medium text-muted-foreground">
-            {data.metadata.runtime} min
+            {formatEntryPreviewRuntime(data.metadata.runtime, formatting)}
           </p>
         {:else if data.format === 'series'}
           <p class="mt-0.5 text-xs font-medium text-muted-foreground">
@@ -1172,7 +1213,7 @@
           <p class="mt-0.5 text-xs font-medium text-muted-foreground">
             {[
               `Season ${data.metadata.number}`,
-              data.metadata.airDate,
+              data.metadata.airDate && formatEntryPreviewDate(data.metadata.airDate, formatting),
               data.metadata.episodeCount !== undefined &&
                 `${data.metadata.episodeCount} ${data.metadata.episodeCount === 1 ? 'episode' : 'episodes'}`
             ]
@@ -1183,8 +1224,9 @@
           <p class="mt-0.5 text-xs font-medium text-muted-foreground">
             {[
               `Episode ${data.metadata.number}`,
-              data.metadata.runtime != null && `${data.metadata.runtime} min`,
-              data.metadata.airDate
+              data.metadata.runtime != null &&
+                formatEntryPreviewRuntime(data.metadata.runtime, formatting),
+              data.metadata.airDate && formatEntryPreviewDate(data.metadata.airDate, formatting)
             ]
               .filter(Boolean)
               .join(' · ')}
@@ -1203,21 +1245,35 @@
 {#snippet trackingPanel()}
   {#if item}
     <div class="grid grid-cols-2 gap-4">
-      <Label class="grid gap-1.5 text-sm font-medium text-foreground">
-        Status
-        <NativeSelect
-          bind:ref={statusSelectEl}
-          disabled={busy}
-          bind:value={
-            () => item?.tracking.status ?? 'backlog',
-            (value) => setStatus(trackingStatusSchema.parse(value))
-          }
-        >
-          {#each Object.entries(currentStatusLabels) as [key, label] (key)}<option value={key}>
-              {label}
-            </option>{/each}
-        </NativeSelect>
-      </Label>
+      <div class="grid gap-1.5">
+        <Label class="grid gap-1.5 text-sm font-medium text-foreground">
+          Status
+          <NativeSelect
+            bind:ref={statusSelectEl}
+            disabled={busy}
+            bind:value={
+              () => displayedStatusValue,
+              (value) => {
+                const parsed = trackingStatusSchema.parse(value);
+                if (blockedPreWatchStatuses && (parsed === 'backlog' || parsed === 'queued')) return;
+                setStatus(parsed);
+              }
+            }
+          >
+            {#each Object.entries(currentStatusLabels) as [key, label] (key)}<option
+                value={key}
+                disabled={blockedPreWatchStatuses && (key === 'backlog' || key === 'queued')}
+              >
+                {label}
+              </option>{/each}
+          </NativeSelect>
+        </Label>
+        {#if blockedPreWatchStatuses}
+          <p class="m-0 text-xs font-normal text-muted-foreground">
+            Unmark watched or in-progress parts to return to Backlog or Queued.
+          </p>
+        {/if}
+      </div>
       <Label class="grid gap-1.5 text-sm font-medium text-foreground">
         Priority
         <NativeSelect bind:value={item.tracking.priority} disabled={busy}>
@@ -1238,6 +1294,23 @@
             bind:value={item.tracking.progress.minutes}
             oninput={() => (autoProgress = false)}
           />
+          {#if item.entry.metadata.runtime && (progressFormat.progressStyle === 'bar' || progressFormat.progressStyle === 'bar-text' || progressFormat.progressShowBound)}
+            {const pct = $derived(
+              Math.min(
+                100,
+                Math.round((item.tracking.progress.minutes / item.entry.metadata.runtime) * 100)
+              )
+            )}
+            <span class="flex items-center gap-2 text-xs font-normal text-muted-foreground tabular-nums">
+              <span class="h-1.5 flex-1 overflow-hidden rounded-full bg-secondary">
+                <span
+                  class="block h-full rounded-full bg-primary transition-[width] duration-150"
+                  style:width="{pct}%"
+                ></span>
+              </span>
+              <span>{pct}%</span>
+            </span>
+          {/if}
         </Label>
       {:else if isSeasonItem(item)}
         <Label class="grid gap-1.5 text-sm font-medium text-foreground">
@@ -1314,6 +1387,10 @@
       <RatingInput
         value={item.tracking.rating}
         disabled={busy}
+        style={ratingFormat.ratingStyle}
+        starStep={ratingFormat.ratingStarStep}
+        locale={ratingFormat.locale}
+        precision={ratingFormat.decimalPrecision}
         resetKey={item.entry.id}
         onchange={(next) => {
           if (item) item.tracking.rating = next;
@@ -1680,6 +1757,7 @@
                   {administrator}
                   editing={editingCatalog}
                   classifications={item.entry.classifications}
+                  chipStyle={genreChipStyle}
                   onupdated={(type) => {
                     if (type === 'classification') void syncSharedClassifications();
                   }}

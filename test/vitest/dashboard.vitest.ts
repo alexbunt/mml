@@ -2392,7 +2392,7 @@ describe('Dashboard.svelte', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
     const displayPanel = screen.getByRole('region', { name: 'Display settings' });
-    expect(displayPanel.querySelectorAll('[data-slot="separator"]').length).toBe(5);
+    expect(displayPanel.querySelectorAll('[data-slot="separator"]').length).toBe(6);
 
     await setLayout('Table');
     const tagsButton = screen.getByRole('button', { name: 'Edit Tags for Chip Movie' });
@@ -2401,17 +2401,11 @@ describe('Dashboard.svelte', () => {
     expect(cellChips[0].textContent).toContain('sci-fi');
     expect(cellChips[1].textContent).toContain('noir');
 
-    const showPicker = vi.fn();
-    const originalShowPicker = HTMLSelectElement.prototype.showPicker;
-    HTMLSelectElement.prototype.showPicker = showPicker;
-    try {
-      const statusButton = screen.getByRole('button', { name: 'Edit Status for Chip Movie' });
-      await fireEvent.click(statusButton, { detail: 1 });
-      expect(screen.getByLabelText('Status for Chip Movie')).toBeTruthy();
-      expect(showPicker).toHaveBeenCalledTimes(1);
-    } finally {
-      HTMLSelectElement.prototype.showPicker = originalShowPicker;
-    }
+    const statusButton = screen.getByRole('button', { name: 'Edit Status for Chip Movie' });
+    await fireEvent.click(statusButton, { detail: 1 });
+    const statusListbox = screen.getByRole('listbox', { name: 'Status for Chip Movie' });
+    expect(statusListbox).toBeTruthy();
+    expect(statusListbox.querySelectorAll('[data-semantic-pill]').length).toBeGreaterThan(0);
 
     await fireEvent.click(tagsButton);
     const tagInput = screen.getByLabelText<HTMLInputElement>('Tags for Chip Movie');
@@ -2805,7 +2799,7 @@ describe('Dashboard.svelte', () => {
     });
     await fireEvent.click(enabledPopover.getByRole('button', { name: 'Runtime' }));
     expect(columnHeaders()).toContain('Runtime');
-    expect(within(screen.getByRole('table')).getByRole('cell', { name: '116' })).toBeTruthy();
+    expect(within(screen.getByRole('table')).getByRole('cell', { name: '116 min' })).toBeTruthy();
 
     // Disabling a field globally hides it at render time without deleting it or exposing global enable inside Display.
     globalDialog = await openFields();

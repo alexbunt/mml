@@ -17,6 +17,7 @@ import {
 import type { CatalogEntry } from '../catalog';
 import type {
   ExplorerDisplayConfig,
+  ExplorerFormatting,
   ExplorerPresetKind,
   ExplorerQueryConfig,
   ExplorerWorking
@@ -430,4 +431,24 @@ export const fetchJobs = pgTable(
       .where(sql`${table.subjectId} is not null`),
     index('fetch_jobs_parent_idx').on(table.parentId)
   ]
+);
+
+export const userDisplayPreferences = pgTable('user_display_preferences', {
+  userId: text('user_id')
+    .primaryKey()
+    .references(() => user.id, { onDelete: 'cascade' }),
+  formatting: jsonb().$type<ExplorerFormatting>().notNull(),
+  updatedAt: text('updated_at').notNull()
+});
+
+export const userDisplayPreferenceMutations = pgTable(
+  'user_display_preference_mutations',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    id: uuid().notNull(),
+    payload: text().notNull()
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.id] })]
 );

@@ -4,6 +4,7 @@
   import * as Card from './components/ui/card/index.js';
   import { Checkbox } from './components/ui/checkbox/index.js';
   import { Label } from './components/ui/label/index.js';
+  import { NativeSelect } from './components/ui/native-select/index.js';
   import { Separator } from './components/ui/separator/index.js';
   import ExplorerCardSettings from './ExplorerCardSettings.svelte';
   import ExplorerDisplayFields from './ExplorerDisplayFields.svelte';
@@ -14,12 +15,23 @@
     defaultTableFields,
     resolveTableFields,
     tableDensityValues,
+    type ChipOverflow,
+    type DateStyle,
     type ExplorerContext,
     type ExplorerDisplayConfig,
     type ExplorerField,
+    type ExplorerFormatting,
+    type ProgressStyle,
+    type RatingStyle,
     type TableDensity,
+    type TableEditTrigger,
     type TableSettings
   } from './explorer';
+  import {
+    countFormattingCustomizations,
+    normalizeExplorerFormatting,
+    resolveExplorerFormatting
+  } from './explorer-formatting';
   import { effectiveTableDensity, normalizeTableSettings } from './explorer-table-header';
   import type { ExplorerPresets } from './explorer-presets.svelte';
   import type { ExplorerController } from './explorer-store.svelte';
@@ -28,16 +40,19 @@
     controller,
     context,
     displayPresets,
+    siteFormatting,
     isEnabled = () => true,
     defaultColumnInclude = isEnabled,
     displayModified,
     onReset,
     onOpenPresets,
-    onOpenFieldAvailability
+    onOpenFieldAvailability,
+    onOpenAccountSettings
   }: {
     controller: ExplorerController;
     context: ExplorerContext;
     displayPresets: ExplorerPresets<'display'>;
+    siteFormatting?: ExplorerFormatting;
     isEnabled?: (field: ExplorerField) => boolean;
     defaultColumnInclude?: (field: ExplorerField) => boolean;
     displayModified: boolean;
@@ -48,6 +63,7 @@
       fallback?: HTMLElement
     ) => void;
     onOpenFieldAvailability?: () => void;
+    onOpenAccountSettings?: () => void;
   } = $props();
 
   const id = $props.id();
@@ -73,12 +89,41 @@
   const customizedColumnCount = $derived(Object.keys(tableSettings.columnOptions ?? {}).length);
   const resizedWidthCount = $derived(Object.keys(tableSettings.widths ?? {}).length);
   const hasTableCustomizations = $derived(Object.keys(tableSettings).length > 0);
+  const formatting = $derived(controller.working.display.formatting);
+  const siteResolved = $derived(resolveExplorerFormatting(siteFormatting));
+  const formattingCustomCount = $derived(countFormattingCustomizations(formatting));
+  const formattingSummary = $derived(
+    formattingCustomCount > 0
+      ? `View overrides · ${formattingCustomCount} customized`
+      : 'View overrides · Inheriting site defaults'
+  );
   const columnsSummary = $derived.by(() => {
     const parts = [`${visibleTableFields.length} visible`, `${pinnedColumnCount} pinned`];
     if (customizedColumnCount > 0) parts.push(`${customizedColumnCount} customized`);
     if (resizedWidthCount > 0) parts.push(`${resizedWidthCount} resized`);
     return `Columns · ${parts.join(' · ')}`;
   });
+
+  function updateFormatting(patch: Partial<ExplorerFormatting>) {
+    const merged: ExplorerFormatting = { ...(formatting ?? {}), ...patch };
+    for (const [key, value] of Object.entries(merged)) {
+      if (value === undefined) delete (merged as Record<string, unknown>)[key];
+    }
+    const next = normalizeExplorerFormatting(merged, siteResolved);
+    if (next === undefined) {
+      const display = { ...controller.working.display };
+      delete display.formatting;
+      controller.updateDisplay(display, { immediate: true });
+    } else {
+      controller.updateDisplay({ formatting: next }, { immediate: true });
+    }
+  }
+
+  function resetFormatting() {
+    const display = { ...controller.working.display };
+    delete display.formatting;
+    controller.updateDisplay(display, { immediate: true });
+  }
 
   function setLayout(cards: boolean) {
     controller.updateDisplay({ layout: cards ? 'cards' : 'table' }, { immediate: true });
@@ -274,6 +319,165 @@
       </details>
     </div>
   {/if}
+  <Separator />
+  <div class="display-section">
+    <span class="section-label" aria-hidden="true">Format</span>
+    <details class="min-w-0">
+      <summary class="min-h-8 cursor-pointer text-[13px] leading-8 text-foreground select-none">
+        {formattingSummary}
+      </summary>
+      <div class="grid gap-3 pt-2">
+        <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="grid gap-1">
+            <Label for="{id}-fmt-rating" class="text-xs text-muted-foreground">Rating style</Label>
+            <NativeSelect
+              id="{id}-fmt-rating"
+              size="sm"
+              class="w-full bg-background text-[13px]"
+              value={formatting?.ratingStyle ?? ''}
+              onchange={(e) =>
+                updateFormatting({
+                  ratingStyle: (e.currentTarget.value || undefined) as RatingStyle | undefined
+                })}
+            >
+              <option value="">Site default ({siteResolved.ratingStyle})</option>
+              <option value="stars">Stars (5-star)</option>
+              <option value="stars-numeric">Stars + numeric</option>
+              <option value="numeric-10">Numeric (/10)</option>
+              <option value="numeric-5">Numeric (/5)</option>
+              <option value="badge">Badge</option>
+            </NativeSelect>
+          </div>
+
+          <div class="grid gap-1">
+            <Label for="{id}-fmt-date" class="text-xs text-muted-foreground">Dates</Label>
+            <NativeSelect
+              id="{id}-fmt-date"
+              size="sm"
+              class="w-full bg-background text-[13px]"
+              value={formatting?.dateStyle ?? ''}
+              onchange={(e) =>
+                updateFormatting({
+                  dateStyle: (e.currentTarget.value || undefined) as DateStyle | undefined
+                })}
+            >
+              <option value="">Site default ({siteResolved.dateStyle})</option>
+              <option value="relative">Relative (3d ago)</option>
+              <option value="short">Short (Dec 29)</option>
+              <option value="medium">Medium (Dec 29, 2026)</option>
+              <option value="iso">ISO (2026-12-29)</option>
+            </NativeSelect>
+          </div>
+
+          <div class="grid gap-1">
+            <Label for="{id}-fmt-progress" class="text-xs text-muted-foreground">Progress</Label>
+            <NativeSelect
+              id="{id}-fmt-progress"
+              size="sm"
+              class="w-full bg-background text-[13px]"
+              value={formatting?.progressStyle ?? ''}
+              onchange={(e) =>
+                updateFormatting({
+                  progressStyle: (e.currentTarget.value || undefined) as ProgressStyle | undefined
+                })}
+            >
+              <option value="">Site default ({siteResolved.progressStyle})</option>
+              <option value="text">Text (42 min)</option>
+              <option value="bar">Progress bar</option>
+              <option value="bar-text">Bar + text</option>
+              <option value="percentage">Percentage</option>
+            </NativeSelect>
+          </div>
+
+          <div class="grid gap-1">
+            <Label for="{id}-fmt-chip-overflow" class="text-xs text-muted-foreground">
+              Chip overflow
+            </Label>
+            <NativeSelect
+              id="{id}-fmt-chip-overflow"
+              size="sm"
+              class="w-full bg-background text-[13px]"
+              value={formatting?.chipOverflow ?? ''}
+              onchange={(e) =>
+                updateFormatting({
+                  chipOverflow: (e.currentTarget.value || undefined) as ChipOverflow | undefined
+                })}
+            >
+              <option value="">Site default ({siteResolved.chipOverflow})</option>
+              <option value="wrap">Wrap all</option>
+              <option value="cap">Cap with +N</option>
+              <option value="scroll">Single line</option>
+            </NativeSelect>
+          </div>
+
+          {#if (formatting?.chipOverflow ?? siteResolved.chipOverflow) === 'cap'}
+            <div class="grid gap-1">
+              <Label for="{id}-fmt-chip-limit" class="text-xs text-muted-foreground">
+                Max chips
+              </Label>
+              <NativeSelect
+                id="{id}-fmt-chip-limit"
+                size="sm"
+                class="w-full bg-background text-[13px]"
+                value={formatting?.chipLimit !== undefined ? String(formatting.chipLimit) : ''}
+                onchange={(e) =>
+                  updateFormatting({
+                    chipLimit: e.currentTarget.value ? Number(e.currentTarget.value) : undefined
+                  })}
+              >
+                <option value="">Site default ({siteResolved.chipLimit})</option>
+                {#each [1, 2, 3, 4, 5, 6] as n (n)}
+                  <option value={String(n)}>{n}</option>
+                {/each}
+              </NativeSelect>
+            </div>
+          {/if}
+
+          <div class="grid gap-1">
+            <Label for="{id}-fmt-edit" class="text-xs text-muted-foreground">Table editing</Label>
+            <NativeSelect
+              id="{id}-fmt-edit"
+              size="sm"
+              class="w-full bg-background text-[13px]"
+              value={formatting?.editTrigger ?? ''}
+              onchange={(e) =>
+                updateFormatting({
+                  editTrigger: (e.currentTarget.value || undefined) as TableEditTrigger | undefined
+                })}
+            >
+              <option value="">Site default ({siteResolved.editTrigger})</option>
+              <option value="click">Single click</option>
+              <option value="dblclick">Double click</option>
+              <option value="readonly">Read-only lock</option>
+            </NativeSelect>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-3">
+          {#if onOpenAccountSettings}
+            <Button
+              variant="link"
+              size="xs"
+              class="h-auto px-0 text-xs"
+              onclick={onOpenAccountSettings}
+            >
+              Edit site-wide display defaults…
+            </Button>
+          {/if}
+          {#if formattingCustomCount > 0}
+            <Button
+              variant="ghost"
+              size="sm"
+              class="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+              onclick={resetFormatting}
+            >
+              <RotateCcw class="size-3" aria-hidden="true" />Reset view overrides
+            </Button>
+          {/if}
+        </div>
+      </div>
+    </details>
+  </div>
   <Separator />
   <div class="display-section">
     <span class="section-label" aria-hidden="true">Status</span>

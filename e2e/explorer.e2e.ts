@@ -288,13 +288,16 @@ test.describe('Inline table editing', () => {
     await page.keyboard.press('ArrowDown');
     await expect(betaStatus).toBeFocused();
     await page.keyboard.press('Enter');
-    const status = library.getByLabel('Status for Keyboard Beta', { exact: true });
+    const status = library.getByRole('combobox', { name: 'Status for Keyboard Beta', exact: true });
     await status.press('Escape');
     await expect(betaStatus).toBeFocused();
     await expect(betaStatus).toContainText('Backlog');
 
     await betaStatus.press('Enter');
-    await library.getByLabel('Status for Keyboard Beta', { exact: true }).selectOption('queued');
+    await page
+      .getByRole('listbox', { name: 'Status for Keyboard Beta', exact: true })
+      .getByRole('option', { name: 'Queued' })
+      .click();
     await expect(betaStatus).toContainText('Queued');
     const revertStatus = library.getByRole('button', { name: 'Revert Status for Keyboard Beta' });
     await expect(revertStatus).toBeVisible();
@@ -336,8 +339,10 @@ test.describe('Inline table editing', () => {
 
     const priorityButton = library.getByRole('button', { name: 'Edit Priority for Inline fields' });
     await priorityButton.click();
-    const priority = library.getByLabel('Priority for Inline fields', { exact: true });
-    await priority.selectOption('high');
+    await page
+      .getByRole('listbox', { name: 'Priority for Inline fields', exact: true })
+      .getByRole('option', { name: 'High' })
+      .click();
     await expect(priorityButton).toContainText('High');
     await expect(
       library.getByRole('button', { name: 'Revert Priority for Inline fields' })
@@ -382,8 +387,10 @@ test.describe('Inline table editing', () => {
 
     const statusButton = library.getByRole('button', { name: 'Edit Status for Inline runtime' });
     await statusButton.click();
-    const status = library.getByLabel('Status for Inline runtime', { exact: true });
-    await status.selectOption('completed');
+    await page
+      .getByRole('listbox', { name: 'Status for Inline runtime', exact: true })
+      .getByRole('option', { name: 'Watched' })
+      .click();
     await expect(statusButton).toContainText('Watched');
     await expect(progressButton).toContainText('90');
     await page.reload();
@@ -412,8 +419,10 @@ test.describe('Inline table editing', () => {
       return route.continue();
     });
     await backlog.getByRole('button', { name: 'Edit Status for Inline queue' }).click();
-    const status = backlog.getByLabel('Status for Inline queue', { exact: true });
-    await status.selectOption('queued');
+    await page
+      .getByRole('listbox', { name: 'Status for Inline queue', exact: true })
+      .getByRole('option', { name: 'Queued' })
+      .click();
     await received.promise;
     await expect(backlog.locator('tbody tr', { hasText: 'Inline queue' })).toBeVisible();
     await expect(queued.getByText('Inline queue')).toHaveCount(0);
@@ -484,8 +493,10 @@ test.describe('Inline table editing', () => {
     );
     const statusButton = library.getByRole('button', { name: `Edit Status for ${chapterTitle}` });
     await statusButton.click();
-    const status = library.getByLabel(`Status for ${chapterTitle}`, { exact: true });
-    await status.selectOption('queued');
+    await page
+      .getByRole('listbox', { name: `Status for ${chapterTitle}`, exact: true })
+      .getByRole('option', { name: 'Queued' })
+      .click();
     await expect(statusButton).toHaveCount(0);
     await library.getByLabel('Filter by tracked').selectOption('true');
     await expect(library.getByText(chapterTitle)).toBeVisible();

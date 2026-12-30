@@ -1,12 +1,15 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { Check, LoaderCircle, X } from '@lucide/svelte';
+  import { Check, LoaderCircle, Minus, Plus, X } from '@lucide/svelte';
   import { Button } from './components/ui/button/index.js';
   import { Input } from './components/ui/input/index.js';
-  import { NativeSelect } from './components/ui/native-select/index.js';
+  import { Textarea } from './components/ui/textarea/index.js';
+  import ChipSelect, { type ChipSelectOption } from './ChipSelect.svelte';
   import TagInput from './TagInput.svelte';
   import ViewingHistoryEditor from './ViewingHistoryEditor.svelte';
   import { collectTags } from './tag-colors';
+  import type { PillStyle, RatingStyle, TableColumnAlign } from './explorer';
+  import { semanticPillColor } from './explorer-formatting';
   import {
     changeStatus,
     normalizeTrackingDraft,
@@ -26,8 +29,9 @@
     type TrackingStatus
   } from './tracking';
   import type { Library } from './library.svelte';
+  import { displayStatus as tvDisplayStatus, hasActiveChildren } from './tv';
 
-  type Field = 'status' | 'progress' | 'priority' | 'tags' | 'history';
+  type Field = 'status' | 'progress' | 'priority' | 'tags' | 'history' | 'review' | 'rating';
 
   let {
     item,
@@ -35,6 +39,9 @@
     label,
     library,
     openPicker = false,
+    ratingStyle = 'numeric-10',
+    pillStyle = 'badge',
+    align = 'left',
     close,
     onSaved
   }: {
@@ -43,6 +50,9 @@
     label: string;
     library: Library;
     openPicker?: boolean;
+    ratingStyle?: RatingStyle;
+    pillStyle?: PillStyle;
+    align?: TableColumnAlign;
     close: (direction?: number, restoreFocus?: boolean) => void;
     onSaved?: (previous: Tracking) => void;
   } = $props();
@@ -52,7 +62,29 @@
     structuredClone(library.draftFor(item.entry, initialRecord?.tracking.deleted ?? false).tracking)
   );
   const initiallyTracked = untrack(() => Boolean(initialRecord && !initialRecord.tracking.deleted));
-  const initialStatus = untrack(() => item.tracking.status);
+  const blockedPreWatchStatuses = $derived(
+    field === 'status' &&
+      hasActiveChildren(
+        item.entry,
+        library.catalog,
+        (id) => (library.recordFor?.(id) ?? library.itemFor?.(id))?.tracking.status
+      )
+  );
+  const initialStatus = untrack(() => {
+    const raw = item.tracking.status;
+    if (
+      field === 'status' &&
+      (raw === 'backlog' || raw === 'queued') &&
+      hasActiveChildren(
+        item.entry,
+        library.catalog,
+        (id) => (library.recordFor?.(id) ?? library.itemFor?.(id))?.tracking.status
+      )
+    ) {
+      return 'in-progress' as TrackingStatus;
+    }
+    return raw;
+  });
   const initialPriority = untrack(() => item.tracking.priority);
 
   let statusValue = $state<TrackingStatus>(initialStatus);
@@ -65,39 +97,52 @@
   let historyItems = $state<HistoryEntry[]>(
     untrack(() => structuredClone($state.snapshot(item.tracking.history)))
   );
+  let reviewText = $state<string>(untrack(() => item.tracking.review));
+  const ratingIsFive = $derived(ratingStyle === 'numeric-5');
+  let ratingDraft = $state<string>(
+    untrack(() => {
+      const r = item.tracking.rating;
+      if (r === null) return '';
+      return ratingStyle === 'numeric-5' ? String(r / 2) : String(r);
+    })
+  );
 
   let error = $state('');
   let saving = $state(false);
-  let selectRef = $state<HTMLSelectElement | null>(null);
   let inputRef = $state<HTMLInputElement | null>(null);
+  let textareaRef = $state<HTMLTextAreaElement | null>(null);
   let buttonRef = $state<HTMLElement | null>(null);
-  const focusTarget = $derived<HTMLElement | null>(selectRef ?? inputRef ?? buttonRef);
+  const focusTarget = $derived<HTMLElement | null>(inputRef ?? textareaRef ?? buttonRef);
   let focusedOnce = false;
   let active = true;
 
   const instant = $derived(field === 'status' || field === 'priority');
-  const multiline = $derived(field === 'history' || field === 'tags');
+  const multiline = $derived(field === 'history' || field === 'tags' || field === 'review');
   const maxProgress = $derived(progressBound(item.entry));
-  const selectOptions = $derived(
-    field === 'status'
-      ? Object.entries(statusLabels(item.entry.format))
-      : field === 'priority'
-        ? Object.entries(priorities)
-        : []
-  );
+  const chipOptions = $derived.by<ChipSelectOption[]>(() => {
+    if (field === 'status') {
+      return (Object.keys(statusLabels(item.entry.format)) as TrackingStatus[]).map((key) => ({
+        value: key,
+        label: tvDisplayStatus(item.entry, key),
+        color: semanticPillColor('status', key),
+        disabled: blockedPreWatchStatuses && (key === 'backlog' || key === 'queued')
+      }));
+    }
+    if (field === 'priority') {
+      return Object.entries(priorities).map(([key, name]) => ({
+        value: key,
+        label: name,
+        color: semanticPillColor('priority', key)
+      }));
+    }
+    return [];
+  });
 
   $effect(() => {
     const target = focusTarget;
     if (!target || focusedOnce) return;
     focusedOnce = true;
     target.focus();
-    if (openPicker && target instanceof HTMLSelectElement) {
-      try {
-        target.showPicker?.();
-      } catch {
-        // Ignore when browser or test environment blocks programmatic picker opening.
-      }
-    }
   });
 
   onMount(() => {
@@ -114,7 +159,9 @@
   }
 
   function updateProgress(raw: number) {
-    const value = Number.isNaN(raw) ? 0 : Math.max(0, Math.floor(raw));
+    const bound = maxProgress;
+    const clamped = Number.isNaN(raw) ? 0 : Math.max(0, Math.floor(raw));
+    const value = bound !== null ? Math.min(bound, clamped) : clamped;
     progressState =
       'minutes' in progressState
         ? { ...progressState, minutes: value }
@@ -123,19 +170,63 @@
           : { ...progressState, percentage: value };
   }
 
+  function stepProgress(delta: number) {
+    updateProgress(progressValue(progressState) + delta);
+  }
+
+  function parseRatingDraft(): { ok: true; value: number | null } | { ok: false; message: string } {
+    const trimmed = ratingDraft.trim();
+    if (trimmed === '') return { ok: true, value: null };
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      return { ok: false, message: 'Enter a valid number.' };
+    }
+    const scaled = ratingIsFive ? parsed * 2 : parsed;
+    const snapped = Math.round(scaled * 2) / 2;
+    if (snapped < 1 || snapped > 10 || Math.abs(scaled - snapped) > 0.001) {
+      return {
+        ok: false,
+        message: ratingIsFive
+          ? 'Enter a rating from 0.5 to 5 in 0.25 steps.'
+          : 'Enter a rating from 1 to 10 in 0.5 steps.'
+      };
+    }
+    return { ok: true, value: snapped };
+  }
+
   async function submit(direction = 0) {
     if (saving) return false;
-    const nextValue =
-      field === 'status'
-        ? statusValue
-        : field === 'priority'
-          ? priorityValue
-          : field === 'progress'
-            ? $state.snapshot(progressState)
-            : field === 'tags'
-              ? collectTags(tagsList, tagDraft)
-              : $state.snapshot(historyItems);
+    let nextValue: unknown;
+    if (field === 'rating') {
+      const parsedRating = parseRatingDraft();
+      if (!parsedRating.ok) {
+        error = parsedRating.message;
+        return false;
+      }
+      nextValue = parsedRating.value;
+    } else if (field === 'review') {
+      nextValue = reviewText;
+    } else {
+      nextValue =
+        field === 'status'
+          ? statusValue
+          : field === 'priority'
+            ? priorityValue
+            : field === 'progress'
+              ? $state.snapshot(progressState)
+              : field === 'tags'
+                ? collectTags(tagsList, tagDraft)
+                : $state.snapshot(historyItems);
+    }
 
+    if (
+      field === 'status' &&
+      blockedPreWatchStatuses &&
+      (statusValue === 'backlog' || statusValue === 'queued')
+    ) {
+      error = 'Unmark watched or in-progress parts to return to Backlog or Queued.';
+      return false;
+    }
     const validation =
       field === 'progress'
         ? validateProgress(nextValue, item.entry)
@@ -230,49 +321,105 @@
   aria-label="Edit {label} for {item.entry.title}"
 >
   {#if instant}
-    <div class="flex min-w-0 items-center gap-1.5">
-      <NativeSelect
-        size="sm"
-        class="min-w-0 flex-1 bg-background data-[size=sm]:h-7 max-[600px]:data-[size=sm]:text-base"
-        bind:ref={selectRef}
-        aria-label="{label} for {item.entry.title}"
-        disabled={saving}
-        bind:value={
-          () => (field === 'status' ? statusValue : priorityValue),
-          (value) => {
-            if (field === 'status') statusValue = value as TrackingStatus;
-            else priorityValue = value as Priority;
-          }
-        }
-        onchange={() => void submit()}
-        onblur={() => {
-          if (!saving && !error) close(0, false);
-        }}
+    <ChipSelect
+      options={chipOptions}
+      value={field === 'status' ? statusValue : priorityValue}
+      ariaLabel="{label} for {item.entry.title}"
+      variant={pillStyle}
+      disabled={saving}
+      {saving}
+      openOnMount={openPicker || true}
+      disabledHint={field === 'status' && blockedPreWatchStatuses
+        ? 'Unmark watched or in-progress parts to return to Backlog or Queued.'
+        : ''}
+      {align}
+      onSelect={(next) => {
+        if (field === 'status') statusValue = next as TrackingStatus;
+        else priorityValue = next as Priority;
+        if (isInstantUnchanged()) close();
+        else void submit();
+      }}
+      onCancel={(restoreFocus = true) => {
+        if (!saving) close(0, restoreFocus);
+      }}
+      onTab={(direction) => {
+        if (!saving) close(direction);
+      }}
+    />
+  {:else if field === 'progress'}
+    <div class="flex min-w-0 items-center gap-1">
+      <Button
+        type="button"
+        variant="secondary"
+        size="icon-xs"
+        class="size-6.5 shrink-0"
+        aria-label="Decrease {label}"
+        disabled={saving || progressValue(progressState) <= 0}
+        onclick={() => stepProgress(-1)}
       >
-        {#each selectOptions as [key, name] (key)}<option value={key}>
-            {name}
-          </option>{/each}
-      </NativeSelect>
-      {#if saving}
-        <LoaderCircle
-          size={13}
-          class="shrink-0 text-muted-foreground motion-safe:animate-spin"
-          aria-hidden="true"
-        />
+        <Minus class="size-3" aria-hidden="true" />
+      </Button>
+      <Input
+        class="h-7 w-full min-w-[52px] flex-1 bg-background px-2 py-0.5 text-xs tabular-nums md:text-xs max-[600px]:text-base"
+        bind:ref={inputRef}
+        aria-label="{label} for {item.entry.title}"
+        type="number"
+        min={0}
+        max={maxProgress ?? undefined}
+        step={1}
+        disabled={saving}
+        value={progressValue(progressState)}
+        oninput={(event) => updateProgress(event.currentTarget.valueAsNumber)}
+      />
+      <Button
+        type="button"
+        variant="secondary"
+        size="icon-xs"
+        class="size-6.5 shrink-0"
+        aria-label="Increase {label}"
+        disabled={saving || (maxProgress !== null && progressValue(progressState) >= maxProgress)}
+        onclick={() => stepProgress(1)}
+      >
+        <Plus class="size-3" aria-hidden="true" />
+      </Button>
+    </div>
+  {:else if field === 'rating'}
+    <div class="flex min-w-0 items-center gap-1">
+      <Input
+        class="h-7 w-full min-w-[60px] flex-1 bg-background px-2 py-0.5 text-xs tabular-nums md:text-xs max-[600px]:text-base"
+        bind:ref={inputRef}
+        aria-label="{label} for {item.entry.title}"
+        type="number"
+        min={ratingIsFive ? 0.5 : 1}
+        max={ratingIsFive ? 5 : 10}
+        step={ratingIsFive ? 0.25 : 0.5}
+        placeholder={ratingIsFive ? '0.5–5' : '1–10'}
+        disabled={saving}
+        bind:value={ratingDraft}
+      />
+      {#if ratingDraft !== ''}
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          class="size-6.5 shrink-0 text-muted-foreground hover:text-foreground"
+          aria-label="Clear rating"
+          title="Clear"
+          disabled={saving}
+          onclick={() => (ratingDraft = '')}
+        >
+          <X class="size-3" aria-hidden="true" />
+        </Button>
       {/if}
     </div>
-  {:else if field === 'progress'}
-    <Input
-      class="h-7 w-full min-w-0 bg-background px-2 py-0.5 text-xs md:text-xs max-[600px]:text-base"
-      bind:ref={inputRef}
+  {:else if field === 'review'}
+    <Textarea
+      bind:ref={textareaRef}
+      class="min-h-16 bg-background px-2 py-1.5 text-xs md:text-xs max-[600px]:text-base"
       aria-label="{label} for {item.entry.title}"
-      type="number"
-      min={0}
-      max={maxProgress ?? undefined}
-      step={1}
       disabled={saving}
-      value={progressValue(progressState)}
-      oninput={(event) => updateProgress(event.currentTarget.valueAsNumber)}
+      placeholder="Write a review…"
+      bind:value={reviewText}
     />
   {:else if field === 'tags'}
     <TagInput

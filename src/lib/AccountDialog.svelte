@@ -3,6 +3,7 @@
   import { authClient, loginProvider, type Session } from './auth-client';
   import type { Library } from './library.svelte';
   import Administrators from './Administrators.svelte';
+  import DisplayPreferencesForm from './DisplayPreferencesForm.svelte';
   import * as Alert from './components/ui/alert/index.js';
   import { Button } from './components/ui/button/index.js';
   import * as Dialog from './components/ui/dialog/index.js';
@@ -74,7 +75,7 @@
 >
   <Dialog.Content
     showCloseButton={false}
-    class="max-h-[92dvh] gap-4 overflow-y-auto sm:max-w-[520px]"
+    class="max-h-[92dvh] gap-4 overflow-y-auto sm:max-w-[600px]"
   >
     <Dialog.Header class="flex flex-row items-start justify-between gap-3 space-y-0">
       <div class="grid min-w-0 gap-1">
@@ -130,6 +131,15 @@
         {/each}
       </div>
     {/if}
+    <Separator />
+    <DisplayPreferencesForm
+      formatting={library.displayFormatting}
+      pending={library.preferencesPending}
+      error={library.preferencesError}
+      retryable={library.preferencesRetryable}
+      onChange={(next) => void library.updateDisplayFormatting(next)}
+      onRetry={() => void library.retryDisplayFormatting()}
+    />
     <Separator />
     <div class="between">
       <Button variant="secondary" disabled={library.loading} onclick={download}>

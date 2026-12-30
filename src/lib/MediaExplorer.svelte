@@ -17,6 +17,7 @@
   import * as Alert from './components/ui/alert/index.js';
   import { Badge } from './components/ui/badge/index.js';
   import { Button } from './components/ui/button/index.js';
+  import { Checkbox } from './components/ui/checkbox/index.js';
   import { flushSync, onDestroy, tick, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import type { Attachment } from 'svelte/attachments';
@@ -29,6 +30,7 @@
   import ExplorerColumnMenu from './ExplorerColumnMenu.svelte';
   import ExplorerCustomFieldCell, { type CustomDraft } from './ExplorerCustomFieldCell.svelte';
   import ExplorerDisplayPanel from './ExplorerDisplayPanel.svelte';
+  import ExplorerFieldValue from './ExplorerFieldValue.svelte';
   import ExplorerFilterPanel from './ExplorerFilterPanel.svelte';
   import ExplorerSearchInput from './ExplorerSearchInput.svelte';
   import ExplorerStatusBar from './ExplorerStatusBar.svelte';
@@ -43,7 +45,6 @@
     snapshotResultPositions,
     snapshotTableColumns
   } from './motion';
-  import TagChip from './TagChip.svelte';
   import {
     flipSortDirection,
     removeFilterChip,
@@ -81,9 +82,20 @@
     type CustomFieldDefinition,
     type CustomFieldValue
   } from './custom-fields';
-  import { formatCurrencyValue } from './iso-currency';
   import type { PresetDialogMode } from './ExplorerPresets.svelte';
   import type { ExplorerPresets } from './explorer-presets.svelte';
+  import {
+    effectiveEditTrigger,
+    formatCustomFieldText,
+    formatRatingNumber,
+    formatScalarFieldText,
+    formatSummaryForItem,
+    hasFieldFormattingOverride,
+    mergeExplorerFormatting,
+    patchFieldFormatting,
+    resetFieldFormatting,
+    resolveFieldFormatting
+  } from './explorer-formatting';
   import {
     queryExplorer,
     resolveCardFields,
@@ -92,12 +104,14 @@
     validateExplorerFilter,
     type ExplorerContext,
     type ExplorerField,
+    type ExplorerFieldContext,
     type ExplorerFilterGroup,
     type ExplorerFilterPredicate,
     type ExplorerGroupRule,
     type ExplorerPresetKind,
     type ExplorerQueryConfig,
     type ExplorerSortRule,
+    type FieldFormattingOverride,
     type TableColumnAlign,
     type TableSettings
   } from './explorer';
@@ -117,6 +131,7 @@
     fieldPreferences,
     openPresets,
     openFieldAvailability,
+    openAccountSettings,
     pending = false,
     seriesWithNonTvParts,
     displayStatus,
@@ -141,6 +156,7 @@
       fallback?: HTMLElement
     ) => void;
     openFieldAvailability?: () => void;
+    openAccountSettings?: () => void;
     pending?: boolean;
     seriesWithNonTvParts: Set<string>;
     displayStatus: (item: LibraryEntry) => string;
@@ -154,11 +170,24 @@
   } = $props();
 
   type InlineField =
-    'status' | 'rating' | 'favourite' | 'progress' | 'priority' | 'tags' | 'history';
-  type EditorField = Exclude<InlineField, 'favourite' | 'rating'>;
+    | 'status'
+    | 'rating'
+    | 'favourite'
+    | 'progress'
+    | 'priority'
+    | 'tags'
+    | 'history'
+    | 'review';
+  type EditorField = Exclude<InlineField, 'favourite'>;
   type RevertEntry = {
     entry: CatalogEntry;
     previous: Tracking;
+    timer: ReturnType<typeof setTimeout>;
+  };
+  type CustomRevertEntry = {
+    entry: CatalogEntry;
+    definition: CustomFieldDefinition;
+    previous: CustomFieldValue;
     timer: ReturnType<typeof setTimeout>;
   };
   type ResultRow = ExplorerResultRow;
@@ -166,7 +195,13 @@
   const starSlots = [1, 2, 3, 4, 5].map((star) => ({
     star,
     halfScore: star * 2 - 1,
-    fullScore: star * 2
+    fullScore: star * 2,
+    quarterScores: [
+      Math.max(1, star * 2 - 1.5),
+      star * 2 - 1,
+      star * 2 - 0.5,
+      star * 2
+    ] as const
   }));
 
   let editingCell = $state.raw<{
@@ -178,6 +213,9 @@
   let reverts = $state.raw<Record<string, RevertEntry>>({});
   let cellBusy = $state.raw<Record<string, boolean>>({});
   let cellErrors = $state.raw<Record<string, string>>({});
+  let customDirectBusy = $state.raw<Record<string, boolean>>({});
+  let customDirectErrors = $state.raw<Record<string, string>>({});
+  let customDirectReverts = $state.raw<Record<string, CustomRevertEntry>>({});
   let hoverRating = $state.raw<{ key: string; score: number }>();
   class Draft implements CustomDraft {
     value = $state<CustomFieldValue>(null);
@@ -288,18 +326,100 @@
     definition: CustomFieldDefinition,
     value: CustomFieldValue | undefined
   ) {
-    if (value == null) return 'Unset';
-    if (typeof value === 'boolean') return value ? 'Yes' : 'No';
-    if (definition.type === 'single-choice' || definition.type === 'multiple-choice') {
-      const labels =
-        customOptionLabelsByDefId.get(definition.id) ?? customOptionLabels(definition.options);
-      const label = (optionId: string) => labels.get(optionId) ?? `Unknown option: ${optionId}`;
-      return Array.isArray(value) ? value.map(label).join(', ') : label(String(value));
+    const opts = resolveFieldFormatting(formatting, `custom.${definition.id}`);
+    const labels =
+      definition.type === 'single-choice' || definition.type === 'multiple-choice'
+        ? (customOptionLabelsByDefId.get(definition.id) ?? customOptionLabels(definition.options))
+        : undefined;
+    return formatCustomFieldText(definition, value, opts, labels);
+  }
+  function clearCustomDirectRevert(key: string) {
+    const existing = customDirectReverts[key];
+    if (!existing) return;
+    clearTimeout(existing.timer);
+    const next = { ...customDirectReverts };
+    delete next[key];
+    customDirectReverts = next;
+  }
+  async function saveDirectCustomField(
+    entry: CatalogEntry,
+    definition: CustomFieldDefinition,
+    nextValue: CustomFieldValue,
+    recordRevert = true
+  ) {
+    const key = customKey(entry.id, definition.id);
+    if (customDirectBusy[key]) return;
+    const record = customRecord(entry.id, definition.id);
+    const previousValue = structuredClone(record?.value ?? null);
+    if (JSON.stringify(previousValue) === JSON.stringify(nextValue)) return;
+    const parsed = customFieldValueSchema(definition).safeParse(nextValue);
+    if (!parsed.success) {
+      customDirectErrors = {
+        ...customDirectErrors,
+        [key]: parsed.error.issues[0]?.message ?? 'Invalid value.'
+      };
+      return;
     }
-    if (definition.type === 'currency') {
-      return formatCurrencyValue(String(value), definition.currency);
+    customDirectBusy = { ...customDirectBusy, [key]: true };
+    if (customDirectErrors[key]) {
+      const nextErr = { ...customDirectErrors };
+      delete nextErr[key];
+      customDirectErrors = nextErr;
     }
-    return String(value);
+    try {
+      const response = await library.request('custom-fields', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          operationId: crypto.randomUUID(),
+          kind: 'set-value',
+          entryId: entry.id,
+          fieldId: definition.id,
+          definitionVersion: definition.version,
+          expectedVersion: record?.version ?? null,
+          value: parsed.data
+        })
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        customDirectErrors = {
+          ...customDirectErrors,
+          [key]: data?.message || 'Could not save custom field.'
+        };
+        if (response.status === 409) await library.refresh(false);
+        return;
+      }
+      if (isCustomFieldValueRecord(data?.value) && library.applyCustomFieldValue) {
+        library.applyCustomFieldValue(data.value);
+      } else {
+        await library.refresh(false);
+      }
+      if (recordRevert) {
+        clearCustomDirectRevert(key);
+        const timer = setTimeout(() => clearCustomDirectRevert(key), 6000);
+        customDirectReverts = {
+          ...customDirectReverts,
+          [key]: { entry, definition, previous: previousValue, timer }
+        };
+      } else {
+        clearCustomDirectRevert(key);
+      }
+    } catch (error) {
+      customDirectErrors = {
+        ...customDirectErrors,
+        [key]: error instanceof Error ? error.message : 'Could not save custom field.'
+      };
+    } finally {
+      const nextBusy = { ...customDirectBusy };
+      delete nextBusy[key];
+      customDirectBusy = nextBusy;
+    }
+  }
+  async function revertDirectCustomField(entry: CatalogEntry, definition: CustomFieldDefinition) {
+    const key = customKey(entry.id, definition.id);
+    const rev = customDirectReverts[key];
+    if (!rev) return;
+    await saveDirectCustomField(entry, definition, rev.previous, false);
   }
   async function saveCustom(
     entry: CatalogEntry,
@@ -396,6 +516,7 @@
     cleanupHeaderGesture?.();
     cleanupHeaderGesture = null;
     for (const entry of Object.values(reverts)) clearTimeout(entry.timer);
+    for (const entry of Object.values(customDirectReverts)) clearTimeout(entry.timer);
     for (const timer of pulseTimers.values()) clearTimeout(timer);
     pulseTimers.clear();
   });
@@ -403,6 +524,7 @@
   function inlineField(id: string): InlineField | undefined {
     if (id === 'status' || id === 'rating' || id === 'favourite' || id === 'priority') return id;
     if (id === 'tag') return 'tags';
+    if (id === 'tracking.review') return 'review';
     if (id.startsWith('tracking.history.')) return 'history';
     if (id.startsWith('tracking.progress.') && id !== 'tracking.progress.format') return 'progress';
     return undefined;
@@ -572,19 +694,27 @@
     const stars = score / 2;
     return `${stars} ${stars === 1 ? 'star' : 'stars'}`;
   }
-  function ratingCellKeyboard(event: KeyboardEvent, entry: CatalogEntry, rating: number | null) {
+  function ratingCellKeyboard(
+    event: KeyboardEvent,
+    entry: CatalogEntry,
+    rating: number | null,
+    quarter = false
+  ) {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const group = event.currentTarget as HTMLElement;
+    const step = quarter ? 0.5 : 1;
     const current =
-      typeof rating === 'number' ? Math.max(1, Math.min(10, Math.round(rating))) : null;
+      typeof rating === 'number'
+        ? Math.max(1, Math.min(10, quarter ? Math.round(rating * 2) / 2 : Math.round(rating)))
+        : null;
     let next: number | null | undefined;
     let handled = false;
     if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
       handled = true;
-      next = current === null ? 1 : Math.max(1, current - 1);
+      next = current === null ? 1 : Math.max(1, current - step);
     } else if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
       handled = true;
-      next = current === null ? 1 : Math.min(10, current + 1);
+      next = current === null ? 1 : Math.min(10, current + step);
     } else if (event.key === 'Home') {
       handled = true;
       next = 1;
@@ -677,6 +807,10 @@
   const isEnabled = (field: ExplorerField) => fieldPreferences?.isEnabled(field) ?? true;
   const defaultTableInclude = (field: ExplorerField) =>
     fieldPreferences ? isEnabled(field) : Boolean(field.present);
+  const formatting = $derived(
+    mergeExplorerFormatting(library.displayFormatting, controller.working.display.formatting)
+  );
+  const editTrigger = $derived(effectiveEditTrigger(formatting));
   const tableSettings = $derived(controller.working.display.tableSettings);
   const tableDensity = $derived(effectiveTableDensity(tableSettings));
   const showTableThumbnails = $derived(Boolean(tableSettings.thumbnails));
@@ -795,6 +929,10 @@
         groupInfo: groupInfoByField.get(field.id),
         grouped: groupInfoByField.has(field.id),
         filtered: activeFilterFields.has(field.id),
+        hasFormatOverride: hasFieldFormattingOverride(
+          controller.working.display.formatting,
+          field.id
+        ),
         baseMin: columnTrack(field).min,
         currentWidth: activeColumnWidths?.[field.id]
       };
@@ -853,10 +991,27 @@
     );
   }
 
+  function updateColumnFormat(fieldId: string, patch: Partial<FieldFormattingOverride>) {
+    const next = patchFieldFormatting(controller.working.display.formatting, fieldId, patch);
+    if (next === undefined) {
+      const display = { ...controller.working.display };
+      delete display.formatting;
+      controller.updateDisplay(display, { immediate: true });
+    } else {
+      controller.updateDisplay({ formatting: next }, { immediate: true });
+    }
+  }
+
   function resetColumnSettings(fieldId: string) {
-    commitTableSettings(
-      resetColumnCustomization(controller.working.display.tableSettings, fieldId)
-    );
+    const nextTable = resetColumnCustomization(controller.working.display.tableSettings, fieldId);
+    const nextFormatting = resetFieldFormatting(controller.working.display.formatting, fieldId);
+    const display = {
+      ...controller.working.display,
+      tableSettings: normalizeTableSettings(nextTable)
+    };
+    if (nextFormatting === undefined) delete display.formatting;
+    else display.formatting = nextFormatting;
+    controller.updateDisplay(display, { immediate: true });
   }
 
   function focusColumnMenuTrigger(fieldId: string, preferred?: HTMLElement | null) {
@@ -1647,15 +1802,12 @@
       row.items.some((item) => item.entry.id !== row.root.id && trackedIds.has(item.entry.id))
     );
   }
-  function fieldValue(field: ExplorerField, row: ResultRow, item: LibraryEntry | undefined) {
-    const entry = item?.entry ?? row.root;
-    if (field.id.startsWith('custom.')) {
-      const definition = customDefinitionForField(field.id);
-      if (!definition || !customFieldApplies(definition, entry.format)) return 'Inapplicable';
-      return customValueLabel(definition, customRecord(entry.id, definition.id)?.value);
-    }
+  function fieldContextFor(
+    entry: CatalogEntry,
+    item: LibraryEntry | undefined
+  ): ExplorerFieldContext {
     const tracking = item && trackedIds.has(entry.id) ? item.tracking : null;
-    const value = field.getValue({
+    return {
       entry,
       tracking,
       rollups: context.rollups,
@@ -1664,16 +1816,25 @@
       ownedEditionIds: context.ownedEditionIds,
       catalogIndex: context.catalogIndex,
       currentDay: context.currentDay
-    });
-    if (value === null || value === '') return '—';
-    if (typeof value === 'boolean') return value ? 'Yes' : 'No';
-    if (Array.isArray(value)) return value.length ? value.join(', ') : '—';
-    return (
-      field.options?.find((option) => option.value === value)?.label ??
-      (field.currency
-        ? formatCurrencyValue(String(value), field.currency)
-        : `${value}${field.unit ?? ''}`)
-    );
+    };
+  }
+  function fieldValue(field: ExplorerField, row: ResultRow, item: LibraryEntry | undefined) {
+    const entry = item?.entry ?? row.root;
+    const fieldCtx = fieldContextFor(entry, item);
+    if (field.id.startsWith('custom.')) {
+      const definition = customDefinitionForField(field.id);
+      if (!definition) return '—';
+      const labels =
+        definition.type === 'single-choice' || definition.type === 'multiple-choice'
+          ? (customOptionLabelsByDefId.get(definition.id) ?? customOptionLabels(definition.options))
+          : undefined;
+      return formatScalarFieldText(field, fieldCtx, formatting, {
+        customDef: definition,
+        customOptionLabels: labels,
+        customValue: customRecord(entry.id, definition.id)?.value ?? null
+      });
+    }
+    return formatScalarFieldText(field, fieldCtx, formatting);
   }
   function inlineCellState(
     kind: InlineField,
@@ -1733,10 +1894,7 @@
     return trackedIds.has(item.entry.id) || rollup.watched > 0 ? rollup : undefined;
   }
   function progress(item: LibraryEntry) {
-    const value = item.tracking.progress;
-    if ('minutes' in value) return `${value.minutes} min`;
-    if ('pages' in value) return `${value.pages} pages`;
-    return `${value.percentage}%`;
+    return formatSummaryForItem(item, formatting);
   }
   function setQuery(value: string) {
     controller.updateQuery({ search: value });
@@ -1829,7 +1987,8 @@
   entry: CatalogEntry,
   rowId: string,
   rowIndex?: number,
-  align: TableColumnAlign = 'left'
+  align: TableColumnAlign = 'left',
+  item?: LibraryEntry
 )}
   {#if customDefinitionForField(field.id)}
     {@render renderCustomFieldCell(
@@ -1838,7 +1997,8 @@
       entry,
       rowId,
       rowIndex,
-      align
+      align,
+      item
     )}
   {/if}
 {/snippet}
@@ -1849,23 +2009,33 @@
   entry: CatalogEntry,
   rowId: string,
   rowIndex?: number,
-  align: TableColumnAlign = 'left'
+  align: TableColumnAlign = 'left',
+  item?: LibraryEntry
 )}
+  {const key = $derived(customKey(entry.id, definition.id))}
   <ExplorerCustomFieldCell
     {field}
     {definition}
     {entry}
+    fieldContext={fieldContextFor(entry, item)}
+    value={customRecord(entry.id, definition.id)?.value}
+    {formatting}
+    {editTrigger}
     {align}
-    draft={customDrafts.get(customKey(entry.id, definition.id))}
+    draft={customDrafts.get(key)}
     editing={editingCell?.rowId === rowId && editingCell.fieldId === field.id}
-    displayValue={customValueLabel(definition, customRecord(entry.id, definition.id)?.value)}
+    directBusy={Boolean(customDirectBusy[key])}
+    directError={customDirectErrors[key] ?? ''}
+    directRevertable={Boolean(customDirectReverts[key])}
     onEdit={() => editCustom(entry, definition, rowId, rowIndex)}
     onChange={changeCustom}
     onSave={(savedEntry, savedDef) => void saveCustom(savedEntry, savedDef)}
     onCancel={() => {
-      customDrafts.delete(customKey(entry.id, definition.id));
+      customDrafts.delete(key);
       closeCell();
     }}
+    onDirectSave={(nextValue) => void saveDirectCustomField(entry, definition, nextValue)}
+    onDirectRevert={() => void revertDirectCustomField(entry, definition)}
   />
 {/snippet}
 
@@ -1896,32 +2066,82 @@
   state: ReturnType<typeof inlineCellState>,
   value: string,
   rowIndex?: number,
-  align: TableColumnAlign = 'left'
+  align: TableColumnAlign = 'left',
+  item?: LibraryEntry
 )}
-  {#if kind === 'favourite'}
+  {const fieldCtx = $derived(fieldContextFor(target.entry, item))}
+  {const fieldFmt = $derived(resolveFieldFormatting(formatting, field.id))}
+  {const statusOverride = $derived(field.id === 'status' ? value : undefined)}
+  {const rawStatus = $derived(
+    field.id === 'status'
+      ? state.tracked
+        ? (rollups.get(target.entry.id)?.status ?? state.tracked.status)
+        : 'untracked'
+      : undefined
+  )}
+  {#if editTrigger === 'readonly'}
+    <ExplorerFieldValue
+      {field}
+      context={fieldCtx}
+      {formatting}
+      statusLabelOverride={statusOverride}
+      rawStatusValue={rawStatus}
+      {align}
+    />
+  {:else if kind === 'favourite'}
     <div
       class={[
         'table-inline-row flex w-full min-w-0 items-center gap-0.5',
         align === 'center' ? 'justify-center' : align === 'right' ? 'justify-end' : 'justify-start'
       ]}
     >
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        class={[
-          'heart-toggle size-7.5 shrink-0 rounded-md border border-transparent hover:border-input hover:bg-secondary',
-          state.loved && 'hover:border-destructive/35 hover:bg-destructive/10'
-        ]}
-        aria-label="Edit {field.label} for {target.entry.title}"
-        aria-pressed={state.loved}
-        aria-busy={state.busy}
-        disabled={state.busy}
-        title={state.loved ? 'Favourite' : 'Not favourite'}
-        onclick={() => void saveDirectField(target.entry, 'favourite', !state.loved)}
-      >
-        <FavouriteIcon active={state.loved} size={18} />
+      {#if fieldFmt.booleanStyle === 'checkbox'}
+        <Checkbox
+          aria-label="Edit {field.label} for {target.entry.title}"
+          checked={state.loved}
+          disabled={state.busy}
+          title={state.loved ? 'Favourite' : 'Not favourite'}
+          onCheckedChange={() => void saveDirectField(target.entry, 'favourite', !state.loved)}
+        />
         <span class="sr-only">{state.loved ? 'Yes' : 'No'}</span>
-      </Button>
+      {:else if fieldFmt.booleanStyle === 'text'}
+        <Button
+          variant="ghost"
+          class={[
+            'inline-cell h-auto min-h-7.5 w-full min-w-0 flex-1 rounded-md border border-transparent px-1.5 py-1 text-[length:var(--table-font-size,13.5px)] font-normal hover:border-input hover:bg-secondary',
+            align === 'center'
+              ? 'justify-center text-center'
+              : align === 'right'
+                ? 'justify-end text-right'
+                : 'justify-start text-left'
+          ]}
+          aria-label="Edit {field.label} for {target.entry.title}"
+          aria-pressed={state.loved}
+          aria-busy={state.busy}
+          disabled={state.busy}
+          onclick={() => void saveDirectField(target.entry, 'favourite', !state.loved)}
+        >
+          <span class="cell-value">{state.loved ? 'Yes' : 'No'}</span>
+        </Button>
+      {:else}
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          class={[
+            'heart-toggle size-7.5 shrink-0 rounded-md border border-transparent hover:border-input hover:bg-secondary',
+            state.loved && 'hover:border-destructive/35 hover:bg-destructive/10'
+          ]}
+          aria-label="Edit {field.label} for {target.entry.title}"
+          aria-pressed={state.loved}
+          aria-busy={state.busy}
+          disabled={state.busy}
+          title={state.loved ? 'Favourite' : 'Not favourite'}
+          onclick={() => void saveDirectField(target.entry, 'favourite', !state.loved)}
+        >
+          <FavouriteIcon active={state.loved} size={18} />
+          <span class="sr-only">{state.loved ? 'Yes' : 'No'}</span>
+        </Button>
+      {/if}
       {#if state.revertable}
         {@render revertButton(kind, field, target, state.busy)}
       {/if}
@@ -1929,7 +2149,8 @@
     {#if state.cellError}<span class="mt-0.5 text-xs leading-snug text-destructive" role="alert">
         {state.cellError}
       </span>{/if}
-  {:else if kind === 'rating'}
+  {:else if kind === 'rating' && (fieldFmt.ratingStyle === 'stars' || fieldFmt.ratingStyle === 'stars-numeric')}
+    {const isQuarter = $derived(fieldFmt.ratingStarStep === 'quarter')}
     <div
       class={[
         'table-inline-row flex w-full min-w-0 items-center gap-1',
@@ -1944,53 +2165,87 @@
         onmouseleave={() => {
           if (hoverRating?.key === state.key) hoverRating = undefined;
         }}
-        onkeydown={(event) => ratingCellKeyboard(event, target.entry, state.rating)}
+        onkeydown={(event) => ratingCellKeyboard(event, target.entry, state.rating, isQuarter)}
       >
-        {#each starSlots as { star, halfScore, fullScore } (star)}
+        {#each starSlots as { star, halfScore, fullScore, quarterScores } (star)}
           <span class="table-star">
             <RatingStar {star} rating={state.preview} />
-            <button
-              type="button"
-              role="radio"
-              class="table-star-half left"
-              data-star-score={halfScore}
-              tabindex={state.activeScore === halfScore ? 0 : -1}
-              aria-label={starLabel(halfScore)}
-              title={starLabel(halfScore)}
-              aria-checked={state.rating === halfScore}
-              disabled={state.busy}
-              onmouseenter={() => (hoverRating = { key: state.key, score: halfScore })}
-              onclick={() =>
-                void saveDirectField(
-                  target.entry,
-                  'rating',
-                  state.rating === halfScore ? null : halfScore
-                )}
-            ></button>
-            <button
-              type="button"
-              role="radio"
-              class="table-star-half right"
-              data-star-score={fullScore}
-              tabindex={state.activeScore === fullScore ? 0 : -1}
-              aria-label={starLabel(fullScore)}
-              title={starLabel(fullScore)}
-              aria-checked={state.rating === fullScore}
-              disabled={state.busy}
-              onmouseenter={() => (hoverRating = { key: state.key, score: fullScore })}
-              onclick={() =>
-                void saveDirectField(
-                  target.entry,
-                  'rating',
-                  state.rating === fullScore ? null : fullScore
-                )}
-            ></button>
+            {#if isQuarter}
+              {#each quarterScores as qScore, qi (`${star}-${qi}`)}
+                {#if star > 1 || qi > 0}
+                  <button
+                    type="button"
+                    role="radio"
+                    class="table-star-quarter"
+                    style:left="{qi * 25}%"
+                    data-star-score={qScore}
+                    tabindex={state.rating === qScore || (state.rating === null && qScore === 1) ? 0 : -1}
+                    aria-label={starLabel(qScore)}
+                    title={`${qScore}/10 (${starLabel(qScore)})`}
+                    aria-checked={state.rating === qScore}
+                    disabled={state.busy}
+                    onmouseenter={() => (hoverRating = { key: state.key, score: qScore })}
+                    onclick={() =>
+                      void saveDirectField(
+                        target.entry,
+                        'rating',
+                        state.rating === qScore ? null : qScore
+                      )}
+                  ></button>
+                {/if}
+              {/each}
+            {:else}
+              <button
+                type="button"
+                role="radio"
+                class="table-star-half left"
+                data-star-score={halfScore}
+                tabindex={state.activeScore === halfScore ? 0 : -1}
+                aria-label={starLabel(halfScore)}
+                title={starLabel(halfScore)}
+                aria-checked={state.rating === halfScore}
+                disabled={state.busy}
+                onmouseenter={() => (hoverRating = { key: state.key, score: halfScore })}
+                onclick={() =>
+                  void saveDirectField(
+                    target.entry,
+                    'rating',
+                    state.rating === halfScore ? null : halfScore
+                  )}
+              ></button>
+              <button
+                type="button"
+                role="radio"
+                class="table-star-half right"
+                data-star-score={fullScore}
+                tabindex={state.activeScore === fullScore ? 0 : -1}
+                aria-label={starLabel(fullScore)}
+                title={starLabel(fullScore)}
+                aria-checked={state.rating === fullScore}
+                disabled={state.busy}
+                onmouseenter={() => (hoverRating = { key: state.key, score: fullScore })}
+                onclick={() =>
+                  void saveDirectField(
+                    target.entry,
+                    'rating',
+                    state.rating === fullScore ? null : fullScore
+                  )}
+              ></button>
+            {/if}
           </span>
         {/each}
         <span class="sr-only">
           {state.rating !== null ? `${state.rating / 2} / 5` : 'Unrated'}
         </span>
       </div>
+      {#if fieldFmt.ratingStyle === 'stars-numeric' && state.rating !== null}
+        <span class={['shrink-0 text-xs text-muted-foreground', fieldFmt.tabularNumbers && 'tabular-nums']}>
+          {formatRatingNumber(state.rating, 'numeric-10', {
+            locale: fieldFmt.locale,
+            precision: fieldFmt.decimalPrecision
+          })}
+        </span>
+      {/if}
       {#if state.revertable}
         {@render revertButton(kind, field, target, state.busy)}
       {/if}
@@ -2005,10 +2260,15 @@
       label={field.label}
       {library}
       openPicker={editingCell.openPicker}
+      ratingStyle={fieldFmt.ratingStyle}
+      pillStyle={fieldFmt.pillStyle}
+      {align}
       close={(direction = 0, restoreFocus = true) => closeCell(direction, restoreFocus)}
       onSaved={(previous) => {
         pulseCell(state.key, 'saved');
-        if (kind === 'status' || kind === 'priority') scheduleRevert(target.entry, kind, previous);
+        if (kind === 'status' || kind === 'priority' || kind === 'rating') {
+          scheduleRevert(target.entry, kind, previous);
+        }
       }}
     />
   {:else}
@@ -2026,6 +2286,15 @@
         ]}
         aria-label="Edit {field.label} for {target.entry.title}"
         onclick={(event) => {
+          if (editTrigger === 'dblclick' && event.detail !== 0) return;
+          clearRevert(state.key);
+          const openPicker = (kind === 'status' || kind === 'priority') && event.detail !== 0;
+          flushSync(() => {
+            editingCell = { rowId, fieldId: field.id, rowIndex, openPicker };
+          });
+        }}
+        ondblclick={(event) => {
+          if (editTrigger !== 'dblclick') return;
           clearRevert(state.key);
           const openPicker = (kind === 'status' || kind === 'priority') && event.detail !== 0;
           flushSync(() => {
@@ -2033,24 +2302,15 @@
           });
         }}
       >
-        {#if kind === 'tags' && state.tracked?.tags.length}
-          <span
-            class={[
-              'table-tag-list flex min-w-0 items-center gap-1',
-              align === 'center'
-                ? 'justify-center'
-                : align === 'right'
-                  ? 'justify-end'
-                  : 'justify-start'
-            ]}
-          >
-            {#each state.tracked.tags as tag (tag)}
-              <TagChip {tag} size="sm" />
-            {/each}
-          </span>
-        {:else}
-          <span class="cell-value" title={value}>{value}</span>
-        {/if}
+        <ExplorerFieldValue
+          {field}
+          context={fieldCtx}
+          {formatting}
+          statusLabelOverride={statusOverride}
+          rawStatusValue={rawStatus}
+          {align}
+          interactiveLinks={false}
+        />
       </Button>
       {#if state.revertable}
         {@render revertButton(kind, field, target, state.busy)}
@@ -2062,10 +2322,18 @@
   {/if}
 {/snippet}
 
-{#snippet readonlyCell(value: string)}
-  <span class={['cell-value', value === '—' && 'text-muted-foreground']} title={value}>
-    {value}
-  </span>
+{#snippet readonlyCell(
+  field: ExplorerField,
+  row: ResultRow,
+  item: LibraryEntry | undefined,
+  align: TableColumnAlign = 'left'
+)}
+  <ExplorerFieldValue
+    {field}
+    context={fieldContextFor(item?.entry ?? row.root, item)}
+    {formatting}
+    {align}
+  />
 {/snippet}
 
 {#snippet tableTitle(
@@ -2138,7 +2406,14 @@
                 <span class="text-[11.5px] font-semibold text-muted-foreground">
                   {childField.label}
                 </span>
-                {@render customFieldCell(childField, child.entry, child.entry.id)}
+                {@render customFieldCell(
+                  childField,
+                  child.entry,
+                  child.entry.id,
+                  undefined,
+                  'left',
+                  child
+                )}
               </div>
             {:else if kind && inlineFieldForEntry(childField.id, child.entry, trackedIds.has(child.entry.id) ? child.tracking : null)}
               <div
@@ -2156,7 +2431,10 @@
                   child.entry.id,
                   child,
                   inlineCellState(kind, child, child),
-                  fieldValue(childField, row, child)
+                  fieldValue(childField, row, child),
+                  undefined,
+                  'left',
+                  child
                 )}
               </div>
             {/if}
@@ -2342,7 +2620,8 @@
         item?.entry ?? row.root,
         rowId,
         rowIndex,
-        col.presentation.align
+        col.presentation.align,
+        item
       )}
     {:else if mode.cellKind}
       {@render inlineFieldControl(
@@ -2353,10 +2632,11 @@
         inlineCellState(mode.cellKind, item ?? draftFor(row.root), item),
         inlineCellValue(col.field, mode.cellKind, row, item),
         rowIndex,
-        col.presentation.align
+        col.presentation.align,
+        item
       )}
     {:else}
-      {@render readonlyCell(fieldValue(col.field, row, item))}
+      {@render readonlyCell(col.field, row, item, col.presentation.align)}
     {/if}
   </td>
 {/snippet}
@@ -2488,7 +2768,8 @@
       class={[
         'th-menu',
         columnMenuPopover?.fieldId === col.field.id && 'open',
-        (col.filtered || col.grouped || col.presentation.customized) && 'has-active'
+        (col.filtered || col.grouped || col.presentation.customized || col.hasFormatOverride) &&
+          'has-active'
       ]}
       aria-label="Column options for {col.presentation.label}"
       aria-haspopup="dialog"
@@ -2560,6 +2841,14 @@
     radius={cardSettings.radius}
     {cardFields}
     {formatCardField}
+    {formatting}
+    {fieldContextFor}
+    {customDefinitionForField}
+    customValueFor={(entryId, defId) => customRecord(entryId, defId)?.value}
+    customOptionLabelsFor={(def) =>
+      def.type === 'single-choice' || def.type === 'multiple-choice'
+        ? (customOptionLabelsByDefId.get(def.id) ?? customOptionLabels(def.options))
+        : undefined}
     {pending}
     openGroup={!!openGroups.get(row.root.id)}
     {trackedIds}
@@ -2807,12 +3096,14 @@
     {controller}
     context={effectiveContext}
     {displayPresets}
+    siteFormatting={library.displayFormatting}
     {isEnabled}
     defaultColumnInclude={defaultTableInclude}
     {displayModified}
     onReset={resetDisplay}
     onOpenPresets={(mode, trigger, fallback) => openPresets('display', mode, trigger, fallback)}
     onOpenFieldAvailability={openFieldAvailability}
+    onOpenAccountSettings={openAccountSettings}
   />
 {/if}
 {#if activePanel === 'filters'}
@@ -3021,6 +3312,8 @@
       hasAnyGroups={activeGroups.length > 0}
       canAddSubgroup={activeGroups.length < MAX_GROUP_RULES && !activeColumnMenu.col.grouped}
       hasCustomWidth={activeColumnMenu.col.currentWidth !== undefined}
+      formatting={controller.working.display.formatting}
+      customDef={customDefinitionForField(activeColumnMenu.col.field.id)}
       anchor={activeColumnMenu.anchor}
       onSort={(direction) => setColumnSort(activeColumnMenu.col.field, direction)}
       onGroupPrimary={() => updateGroups(setColumnGroup(activeColumnMenu.col.field))}
@@ -3040,6 +3333,7 @@
         updateFilter(clearColumnFilter(activeFilter, activeColumnMenu.col.field.id))}
       onOpenFilters={() => (activePanel = 'filters')}
       onChangeOption={(patch) => updateColumnOption(activeColumnMenu.col.field.id, patch)}
+      onChangeFormat={(patch) => updateColumnFormat(activeColumnMenu.col.field.id, patch)}
       onFitToContents={() => fitColumnToContents(activeColumnMenu.col.field)}
       onResetWidth={() => resetColumnWidth(activeColumnMenu.col.field.id)}
       onResetColumn={() => resetColumnSettings(activeColumnMenu.col.field.id)}
@@ -3216,6 +3510,19 @@
   .table-star-half.right {
     right: 0;
     border-radius: 0 3px 3px 0;
+  }
+  .table-star-quarter {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 25%;
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+  .table-star-quarter:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 0;
   }
   @media (prefers-reduced-motion: no-preference) {
     :global(.filter-panel) {

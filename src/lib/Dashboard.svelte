@@ -38,8 +38,10 @@
     prepareExplorer,
     prepareExplorerMedia,
     scopeExplorerMedia,
+    type ExplorerFormatting,
     type ExplorerPresetKind
   } from './explorer';
+  import { formatEntryPreviewDate, mergeExplorerFormatting } from './explorer-formatting';
   import { applyExplorerFieldAliases } from './explorer-field-preferences.svelte';
   import type { ExplorerController } from './explorer-store.svelte';
   import {
@@ -74,6 +76,7 @@
     CatalogEntry,
     { format: 'movie' | 'series' | 'season' | 'episode' }
   > | null>(null);
+  let editingFormatting = $state.raw<ExplorerFormatting | undefined>();
   let accountOpen = $state(false);
   let catalogManagementOpen = $state(false);
   let editorTrigger: HTMLElement | null = null;
@@ -279,8 +282,9 @@
     editingUntracked = tracked ? null : root;
     editing = tracked ?? null;
   }
-  function openEditor(target: LibraryEntry | null) {
+  function openEditor(target: LibraryEntry | null, formatting?: ExplorerFormatting) {
     editorTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    editingFormatting = formatting;
     if (target && !library.itemFor(target.entry.id)) {
       if (target.entry.format === 'series') {
         openSeriesGroup(target.entry);
@@ -310,6 +314,7 @@
   function closeEditor() {
     editing = undefined;
     editingUntracked = null;
+    editingFormatting = undefined;
     const trigger = editorTrigger;
     editorTrigger = null;
     void tick().then(() => {
@@ -347,7 +352,13 @@
   <span>
     {view.finished ? (view.item.entry.format === 'movie' ? 'Watched' : 'Finished') : 'Started'}
   </span>
-  <span>{view.day ?? 'Undated'}</span>
+  <span>
+    {view.day
+      ? library.displayFormatting?.dateStyle
+        ? formatEntryPreviewDate(view.day, library.displayFormatting)
+        : view.day
+      : 'Undated'}
+  </span>
 {/snippet}
 
 <svelte:window
@@ -622,6 +633,7 @@
           presetDialog = { controller, presetKind, mode, trigger, fallback };
         }}
         openFieldAvailability={() => (fieldAvailabilityOpen = true)}
+        openAccountSettings={() => (accountOpen = true)}
         pending={library.pending}
         {seriesWithNonTvParts}
         {displayStatus}
@@ -629,7 +641,7 @@
         {partContext}
         {isEditableEntry}
         {identifiableNext}
-        {openEditor}
+        openEditor={(target) => openEditor(target, controller.working.display.formatting)}
         draftFor={(entry) => library.draftFor(entry)}
         {completeSeries}
       />
@@ -888,6 +900,7 @@
       administrator={user.admin === true}
       initial={editing ?? null}
       untracked={editingUntracked}
+      formatting={mergeExplorerFormatting(library.displayFormatting, editingFormatting)}
       close={closeEditor}
       openCustomFields={() => (customSettingsOpen = true)}
       customFieldsOpen={customSettingsOpen}

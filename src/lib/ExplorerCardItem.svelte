@@ -14,8 +14,11 @@
   import { Heart, Star } from '@lucide/svelte';
   import { Badge } from './components/ui/badge/index.js';
   import { Button } from './components/ui/button/index.js';
+  import ExplorerFieldValue from './ExplorerFieldValue.svelte';
   import MediaPoster from './MediaPoster.svelte';
-  import type { ExplorerField } from './explorer';
+  import type { CustomFieldDefinition, CustomFieldValue } from './custom-fields';
+  import type { ExplorerField, ExplorerFieldContext, ExplorerFormatting } from './explorer';
+  import { formatRatingNumber, resolveFieldFormatting } from './explorer-formatting';
   import type { EpisodeEntry, SeriesEntry, SeriesRollup } from './tv';
 
   let {
@@ -26,6 +29,11 @@
     radius,
     cardFields,
     formatCardField,
+    formatting,
+    fieldContextFor,
+    customDefinitionForField,
+    customValueFor,
+    customOptionLabelsFor,
     pending = false,
     openGroup = false,
     trackedIds,
@@ -48,6 +56,11 @@
     radius: number;
     cardFields?: readonly ExplorerField[];
     formatCardField?: (field: ExplorerField, item: LibraryEntry, grouped: boolean) => string;
+    formatting?: ExplorerFormatting;
+    fieldContextFor?: (entry: CatalogEntry, item: LibraryEntry | undefined) => ExplorerFieldContext;
+    customDefinitionForField?: (fieldId: string) => CustomFieldDefinition | undefined;
+    customValueFor?: (entryId: string, definitionId: string) => CustomFieldValue | undefined;
+    customOptionLabelsFor?: (definition: CustomFieldDefinition) => ReadonlyMap<string, string> | undefined;
     pending?: boolean;
     openGroup?: boolean;
     trackedIds: Pick<ReadonlySet<string>, 'has'>;
@@ -63,6 +76,8 @@
     completeSeries: (series: SeriesEntry) => void;
     onToggleGroup: (rootId: string, open: boolean) => void;
   } = $props();
+
+  const ratingFormat = $derived(resolveFieldFormatting(formatting, 'rating'));
 
   const root = $derived(row.root);
   const items = $derived(row.items);
@@ -111,9 +126,35 @@
       {#if cardFields.length}
         <dl class="card-fields">
           {#each cardFields as field (field.id)}
+            {const customDef = $derived(customDefinitionForField?.(field.id))}
             <div class="card-field-row">
               <dt>{field.label}</dt>
-              <dd>{formatCardField?.(field, item, grouped) ?? '—'}</dd>
+              <dd>
+                {#if fieldContextFor}
+                  <ExplorerFieldValue
+                    {field}
+                    context={fieldContextFor(item.entry, item)}
+                    {formatting}
+                    {customDef}
+                    customValue={customDef ? customValueFor?.(item.entry.id, customDef.id) : undefined}
+                    customOptionLabels={customDef ? customOptionLabelsFor?.(customDef) : undefined}
+                    statusLabelOverride={field.id === 'status'
+                      ? grouped
+                        ? displayStatus(item)
+                        : itemStatus(item)
+                      : undefined}
+                    rawStatusValue={field.id === 'status'
+                      ? trackedIds.has(item.entry.id)
+                        ? (rollups.get(item.entry.id)?.status ?? item.tracking.status)
+                        : 'untracked'
+                      : undefined}
+                    compact
+                    interactiveLinks={false}
+                  />
+                {:else}
+                  {formatCardField?.(field, item, grouped) ?? '—'}
+                {/if}
+              </dd>
             </div>
           {/each}
         </dl>
@@ -155,7 +196,17 @@
           color="var(--rating)"
           fill="var(--rating)"
           aria-hidden="true"
-        />{item.tracking.rating}{/if}
+        />{ratingFormat.ratingStyle === 'numeric-5'
+          ? formatRatingNumber(item.tracking.rating, 'numeric-5', {
+              locale: ratingFormat.locale,
+              precision: ratingFormat.decimalPrecision
+            })
+          : ratingFormat.ratingStyle === 'numeric-10'
+            ? formatRatingNumber(item.tracking.rating, 'numeric-10', {
+                locale: ratingFormat.locale,
+                precision: ratingFormat.decimalPrecision
+              })
+            : item.tracking.rating}{/if}
     </Badge>
   {/if}
 {/snippet}
