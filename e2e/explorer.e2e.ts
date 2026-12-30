@@ -392,9 +392,12 @@ test.describe('Inline table editing', () => {
       .getByRole('option', { name: 'Watched' })
       .click();
     await expect(statusButton).toContainText('Watched');
-    await expect(progressButton).toContainText('90');
+    const progressCell = library
+      .getByRole('row', { name: /Open Inline runtime/ })
+      .getByRole('cell', { name: '90 min', exact: true });
+    await expect(progressCell).toBeVisible();
     await page.reload();
-    await expect(progressButton).toContainText('90');
+    await expect(progressCell).toBeVisible();
   });
 
   test('propagates confirmed status changes to another Explorer and Queue', async ({ page }) => {
@@ -528,9 +531,9 @@ test.describe('Inline table editing', () => {
     await expect(editor.getByRole('alert')).toContainText('finish must not precede start');
     await editor.getByLabel('Finish date').fill('2025-02-03');
     await editor.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(button).toContainText('2025-02-02');
+    await expect(button).toContainText('Feb 2, 2025');
     await page.reload();
-    await expect(button).toContainText('2025-02-02');
+    await expect(button).toContainText('Feb 2, 2025');
   });
 });
 

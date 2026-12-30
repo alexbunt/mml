@@ -268,7 +268,7 @@ describe('Dashboard.svelte', () => {
     renderDashboard(items, loadTracking);
     try {
       await vi.waitFor(() => expect(loadTracking).toHaveBeenCalledTimes(1));
-      expect(screen.getByRole('status').textContent).toContain('Loading library…');
+      expect(screen.getByText('Loading library…').closest('[role="status"]')).toBeTruthy();
       expect(screen.queryByRole('heading', { name: 'Start your library' })).toBeNull();
       expect(syncButton().disabled).toBe(true);
       expect(syncButton().getAttribute('aria-busy')).toBe('true');

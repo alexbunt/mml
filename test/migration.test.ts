@@ -234,6 +234,12 @@ test.skipIf(!integration)(
         await execMigrationFile(sql, 'drizzle/0024_tiny_otto_octavius.sql');
         await execMigrationFile(sql, 'drizzle/0025_red_newton_destine.sql');
         await execMigrationFile(sql, 'drizzle/0026_amazing_darkhawk.sql');
+        const journal = JSON.parse(await readFile('drizzle/meta/_journal.json', 'utf8')) as {
+          entries: { idx: number; tag: string }[];
+        };
+        for (const { tag } of journal.entries.filter((entry) => entry.idx > 26)) {
+          await execMigrationFile(sql, `drizzle/${tag}.sql`);
+        }
         const legacyReceipts = await sql`
           SELECT "payload" FROM "tracking_mutations" WHERE "user_id" = ${aliceId} AND "id" = ${keyA}
         `;

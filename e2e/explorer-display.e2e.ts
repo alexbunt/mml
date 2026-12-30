@@ -195,7 +195,7 @@ test('uses favourite, tracked and runtime across rules, sorts and table columns'
     table
       .getByRole('row')
       .filter({ hasText: gamma })
-      .getByRole('cell', { name: '100', exact: true })
+      .getByRole('cell', { name: '100 min', exact: true })
   ).toBeVisible();
 });
 
@@ -791,7 +791,7 @@ test('customizes table pinning while scrolling, aliases, fit-to-contents, densit
   await table.getByRole('button', { name: 'Column options for Status', exact: true }).click();
   let menu = page.getByRole('dialog', { name: 'Column options for Status', exact: true });
   await expect(menu).toBeVisible();
-  await menu.getByLabel('Value').selectOption('completed');
+  await menu.getByLabel('Value', { exact: true }).selectOption('completed');
   await menu.getByRole('button', { name: 'Apply filter', exact: true }).click();
   await expect(menu).toBeHidden();
   await expect(table.locator('tbody tr')).toHaveCount(1);
@@ -878,10 +878,14 @@ test('customizes table pinning while scrolling, aliases, fit-to-contents, densit
   expect(pinnedStatusAfter.x).toBeGreaterThanOrEqual(
     pinnedTitleAfter.x + pinnedTitleAfter.width - 2
   );
+  const actionsAfter = (await table.getByRole('columnheader', { name: 'Actions' }).boundingBox())!;
+  expect(Math.abs(pinnedScoreAfter.x + pinnedScoreAfter.width - actionsAfter.x)).toBeLessThan(2);
   expect(
-    Math.abs(pinnedScoreAfter.x + pinnedScoreAfter.width - (resultsBox.x + resultsBox.width))
+    Math.abs(actionsAfter.x + actionsAfter.width - (resultsBox.x + resultsBox.width))
   ).toBeLessThan(18);
-  expect(Math.abs(pinnedScoreAfter.x - pinnedScoreBefore.x)).toBeLessThan(2);
+  expect(
+    Math.abs(pinnedScoreBefore.x + pinnedScoreBefore.width - (resultsBox.x + resultsBox.width))
+  ).toBeLessThan(18);
   expect(priorityBefore.x - priorityAfter.x).toBeGreaterThan(40);
 
   // Global alias applies across Filters and Table/Cards too.

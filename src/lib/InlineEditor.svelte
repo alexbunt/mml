@@ -159,9 +159,7 @@
   }
 
   function updateProgress(raw: number) {
-    const bound = maxProgress;
-    const clamped = Number.isNaN(raw) ? 0 : Math.max(0, Math.floor(raw));
-    const value = bound !== null ? Math.min(bound, clamped) : clamped;
+    const value = Number.isNaN(raw) ? 0 : raw;
     progressState =
       'minutes' in progressState
         ? { ...progressState, minutes: value }
@@ -171,7 +169,8 @@
   }
 
   function stepProgress(delta: number) {
-    updateProgress(progressValue(progressState) + delta);
+    const value = Math.max(0, progressValue(progressState) + delta);
+    updateProgress(maxProgress === null ? value : Math.min(maxProgress, value));
   }
 
   function parseRatingDraft(): { ok: true; value: number | null } | { ok: false; message: string } {

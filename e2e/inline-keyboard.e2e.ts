@@ -37,7 +37,7 @@ test('inline controls stay inside their table cells', async ({ page }) => {
       expect(box!.x).toBeGreaterThanOrEqual(bounds!.x);
       expect(box!.x + box!.width).toBeLessThanOrEqual(bounds!.x + bounds!.width);
     }
-    await editor.locator('input, select, textarea').first().press('Escape');
+    await editor.locator('input, select, textarea, [role="combobox"]').first().press('Escape');
   }
 
   for (const locator of [
