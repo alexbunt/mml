@@ -6,7 +6,6 @@
     BookmarkMinus,
     BookmarkPlus,
     LoaderCircle,
-    RefreshCw,
     RotateCcw,
     X
   } from '@lucide/svelte';
@@ -17,6 +16,7 @@
   import { Textarea } from './components/ui/textarea/index.js';
   import { Toggle } from './components/ui/toggle/index.js';
   import FavouriteIcon from './FavouriteIcon.svelte';
+  import RefreshIcon from './RefreshIcon.svelte';
   import RatingInput from './RatingInput.svelte';
   import ViewingHistoryEditor from './ViewingHistoryEditor.svelte';
   import CatalogSearchAdd from './CatalogSearchAdd.svelte';
@@ -261,6 +261,7 @@
 
   let editorTab = $state<'details' | 'tracking' | 'reviews' | 'seasons'>('details');
   let refreshingCatalog = $state(false);
+  let refreshResult = $state<'success' | 'error'>();
   let refreshError = $state('');
   let adminError = $state('');
   let sharedMetadata = $state<SharedMetadata>();
@@ -1478,13 +1479,16 @@
             aria-busy={refreshingCatalog}
             onclick={async () => {
               refreshingCatalog = true;
+              refreshResult = undefined;
               refreshError = '';
               try {
                 if (refreshTarget) {
                   await library.refreshMedia(refreshTarget, true);
+                  refreshResult = 'success';
                   void sharedMetadata?.reload();
                 }
               } catch (error) {
+                refreshResult = 'error';
                 refreshError =
                   error instanceof Error ? error.message : 'Could not refresh metadata.';
               } finally {
@@ -1492,8 +1496,11 @@
               }
             }}
           >
-            <RefreshCw class={['size-4', { 'motion-safe:animate-spin': refreshingCatalog }]} />
+            <RefreshIcon loading={refreshingCatalog} result={refreshResult} size={16} />
           </Button>
+          <span class="sr-only" role="status" aria-live="polite">
+            {refreshResult === 'success' ? 'Metadata refreshed' : refreshResult === 'error' ? 'Metadata refresh failed' : ''}
+          </span>
         {/if}
       </div>
 

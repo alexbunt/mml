@@ -210,12 +210,12 @@ button[aria-pressed='true']:is(:hover, :focus-visible) .ghost-shell {
       opacity: 0;
     }
 
-    button:enabled:has(> .lucide-pencil):not([aria-disabled='true']):hover::after {
+    button:enabled:has(> .lucide-pencil):not([aria-disabled='true']):is(:hover, [aria-pressed='true'])::after {
       opacity: 1;
       animation: pencil-scribble 1050ms ease-in-out infinite;
     }
 
-    button:enabled:not([aria-disabled='true']):hover > .lucide-pencil {
+    button:enabled:not([aria-disabled='true']):is(:hover, [aria-pressed='true']) > .lucide-pencil {
       animation:
         pencil-write 350ms ease-in-out infinite alternate,
         pencil-travel 1050ms ease-in-out infinite;

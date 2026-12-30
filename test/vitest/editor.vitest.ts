@@ -189,9 +189,11 @@ describe('Editor.svelte', () => {
     library.refreshMedia.mockRejectedValueOnce(new Error('TMDB unavailable'));
     await fireEvent.click(screen.getByRole('button', { name: 'Refresh from TMDB' }));
     expect((await screen.findByRole('alert')).textContent).toContain('TMDB unavailable');
+    expect(screen.getByText('Metadata refresh failed')).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'Refresh from TMDB' }));
     expect(library.refreshMedia).toHaveBeenLastCalledWith(movie.entry, true);
     expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('Metadata refreshed')).toBeTruthy();
   });
 
   it('does not offer TMDB refresh for a manual movie', () => {

@@ -7,7 +7,6 @@
     Plus,
     ChevronUp,
     ChevronDown,
-    RefreshCw,
     LoaderCircle,
     Play,
     Check,
@@ -33,6 +32,7 @@
   import CatalogManagement from './CatalogManagement.svelte';
   import MediaExplorer from './MediaExplorer.svelte';
   import MediaPoster from './MediaPoster.svelte';
+  import RefreshIcon from './RefreshIcon.svelte';
   import ExplorerPresets, { type PresetDialogMode } from './ExplorerPresets.svelte';
   import {
     prepareExplorer,
@@ -118,6 +118,7 @@
     fallback?: HTMLElement;
   }>();
   let message = $state('');
+  let refreshResult = $state<'success' | 'error'>();
   let moving = $state.raw<{ id: string; step: -1 | 1 }>();
   let renaming = $state<string>();
   let explorerName = $state('');
@@ -403,10 +404,17 @@
         aria-label="Refresh library"
         aria-busy={library.syncing}
         disabled={library.syncing || library.pending}
-        onclick={() => void act(library.refresh())}
+        onclick={async () => {
+          refreshResult = undefined;
+          await library.refresh();
+          refreshResult = library.stale ? 'error' : 'success';
+        }}
       >
-        <RefreshCw class={library.syncing ? 'motion-safe:animate-spin' : ''} size={17} />
+        <RefreshIcon loading={library.syncing} result={refreshResult} size={17} />
       </Button>
+      <span class="sr-only" role="status" aria-live="polite">
+        {refreshResult === 'success' ? 'Library refreshed' : refreshResult === 'error' ? 'Library refresh failed' : ''}
+      </span>
       <DropdownMenu.Root bind:open={userMenuOpen}>
         <DropdownMenu.Trigger aria-label="Account menu">
           {#snippet child({ props })}

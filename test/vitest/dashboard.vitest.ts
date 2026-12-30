@@ -146,6 +146,20 @@ describe('Dashboard.svelte', () => {
     return { ...rendered, userId, session };
   }
 
+  it('reports manual refresh failure and recovery', async () => {
+    const item = makeLibraryEntry({ title: 'Arrival' });
+    let failed = false;
+    renderDashboard([item], () => failed ? new Response(null, { status: 503 }) : Response.json([item]));
+    await screen.findAllByText('Arrival');
+    const refresh = screen.getByRole('button', { name: 'Refresh library' });
+    failed = true;
+    await fireEvent.click(refresh);
+    await screen.findByText('Library refresh failed');
+    failed = false;
+    await fireEvent.click(refresh);
+    await screen.findByText('Library refreshed');
+  });
+
   it('hides and unhides a tracked row, and excludes it after refresh', async () => {
     const item = makeLibraryEntry({ title: 'Arrival' });
     let tracking = structuredClone(item.tracking);
