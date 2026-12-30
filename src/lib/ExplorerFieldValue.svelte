@@ -115,14 +115,21 @@
   let fittedChipCount = $state<number | undefined>();
   const chipCap = $derived(
     opts.chipOverflow === 'cap' &&
-      !(chipRows !== undefined && field.id === 'catalog.people' &&
+      !(
+        chipRows !== undefined &&
+        field.id === 'catalog.people' &&
         formatting?.fields?.[field.id]?.chipOverflow === undefined &&
-        formatting?.chipOverflow === undefined)
+        formatting?.chipOverflow === undefined
+      )
       ? opts.chipLimit
       : chipItems.length
   );
   const visibleChipCount = $derived(
-    Math.min(chipItems.length, chipCap, chipRows === undefined ? chipItems.length : (fittedChipCount ?? 0))
+    Math.min(
+      chipItems.length,
+      chipCap,
+      chipRows === undefined ? chipItems.length : (fittedChipCount ?? 0)
+    )
   );
   const visibleChips = $derived(chipItems.slice(0, visibleChipCount));
   const overflowChipCount = $derived(chipItems.length - visibleChipCount);
@@ -158,7 +165,8 @@
         counter.textContent = `+${count - visible}`;
         const counterWidth = Math.min(width, counter.getBoundingClientRect().width);
         const position = positions[visible];
-        if (position.row < rows || !position.used || position.used + 4 + counterWidth <= width) break;
+        if (position.row < rows || !position.used || position.used + 4 + counterWidth <= width)
+          break;
         visible--;
       }
       fittedChipCount = visible;
@@ -352,18 +360,31 @@
     <span
       class={[
         'relative inline-flex min-w-0 items-center gap-1',
-        chipRows !== undefined ? 'w-full flex-wrap' : opts.chipOverflow === 'scroll' ? 'flex-nowrap overflow-hidden' : 'flex-wrap',
+        chipRows !== undefined
+          ? 'w-full flex-wrap'
+          : opts.chipOverflow === 'scroll'
+            ? 'flex-nowrap overflow-hidden'
+            : 'flex-wrap',
         alignClass
       ]}
       title={chipItems.join(', ')}
       {@attach measureChips}
     >
       {#if chipRows !== undefined}
-        <span class="pointer-events-none invisible absolute inset-x-0 top-0 -z-10 flex h-0 flex-col items-start overflow-hidden" aria-hidden="true">
+        <span
+          class="pointer-events-none invisible absolute inset-x-0 top-0 -z-10 flex h-0 flex-col items-start overflow-hidden"
+          aria-hidden="true"
+        >
           <span data-measure-chip class="inline-flex max-w-full">
-            <span data-measure-label class="inline-flex h-5 max-w-full shrink-0 items-center overflow-hidden whitespace-nowrap rounded-full border px-1.5 text-[11.5px] font-medium"></span>
+            <span
+              data-measure-label
+              class="inline-flex h-5 max-w-full shrink-0 items-center overflow-hidden whitespace-nowrap rounded-full border px-1.5 text-[11.5px] font-medium"
+            ></span>
           </span>
-          <span data-measure-counter class="inline-flex h-5 shrink-0 items-center rounded-full border border-border/70 bg-secondary px-1.5 text-[11px] font-medium text-muted-foreground"></span>
+          <span
+            data-measure-counter
+            class="inline-flex h-5 shrink-0 items-center rounded-full border border-border/70 bg-secondary px-1.5 text-[11px] font-medium text-muted-foreground"
+          ></span>
         </span>
       {/if}
       {#each visibleChips as chip, i (`${chip}:${i}`)}
@@ -446,6 +467,7 @@
     <span class={['inline-flex flex-wrap items-center gap-1.5', alignClass]}>
       {#each referenceItems as ref (ref.id)}
         {#if ref.href && interactiveLinks}
+          <!-- eslint-disable svelte/no-navigation-without-resolve -->
           <a
             href={ref.href}
             target="_blank"
@@ -457,6 +479,7 @@
           >
             <ProviderLogo provider={ref.provider} height={compact ? 12 : 14} />
           </a>
+          <!-- eslint-enable svelte/no-navigation-without-resolve -->
         {:else}
           <span
             class="inline-flex h-6 items-center rounded-md px-1 text-muted-foreground"

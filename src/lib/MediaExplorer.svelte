@@ -215,19 +215,26 @@
     const id = library.canonicalIdOf(entry.id);
     const target = library.catalog.find((candidate) => candidate.id === id) ?? { ...entry, id };
     const record = library.recordFor(id);
-    const base = structuredClone(library.draftFor(target, record?.tracking.deleted ?? false).tracking);
+    const base = structuredClone(
+      library.draftFor(target, record?.tracking.deleted ?? false).tracking
+    );
     actionBusy = true;
     actionMessage = '';
     try {
-      await library.saveEntryTracking(target, { ...base, deleted }, {
-        base,
-        tracked: Boolean(record && !record.tracking.deleted)
-      });
+      await library.saveEntryTracking(
+        target,
+        { ...base, deleted },
+        {
+          base,
+          tracked: Boolean(record && !record.tracking.deleted)
+        }
+      );
       clearTimeout(highlightTimer);
       highlightedRow = { id: rowId, action: deleted ? 'removed' : 'added' };
       highlightTimer = setTimeout(() => (highlightedRow = null), 1200);
     } catch (error) {
-      actionMessage = error instanceof Error ? error.message : 'Could not change library membership.';
+      actionMessage =
+        error instanceof Error ? error.message : 'Could not change library membership.';
     } finally {
       actionBusy = false;
     }
@@ -237,15 +244,21 @@
     const id = library.canonicalIdOf(entry.id);
     const target = library.catalog.find((candidate) => candidate.id === id) ?? { ...entry, id };
     const record = library.recordFor(id);
-    const base = structuredClone(library.draftFor(target, record?.tracking.deleted ?? true).tracking);
+    const base = structuredClone(
+      library.draftFor(target, record?.tracking.deleted ?? true).tracking
+    );
     actionBusy = true;
     actionMessage = '';
     if (hidden) temporarilyVisibleHiddenIds.add(id);
     try {
-      await library.saveEntryTracking(target, { ...base, hidden }, {
-        base,
-        tracked: Boolean(record && !record.tracking.deleted)
-      });
+      await library.saveEntryTracking(
+        target,
+        { ...base, hidden },
+        {
+          base,
+          tracked: Boolean(record && !record.tracking.deleted)
+        }
+      );
       if (!hidden) temporarilyVisibleHiddenIds.delete(id);
     } catch (error) {
       if (hidden) temporarilyVisibleHiddenIds.delete(id);
@@ -256,7 +269,7 @@
   }
 
   function rowHidden(row: ResultRow) {
-    const entry = row.expanded ? row.items[0]?.entry ?? row.root : row.root;
+    const entry = row.expanded ? (row.items[0]?.entry ?? row.root) : row.root;
     return library.recordFor(library.canonicalIdOf(entry.id))?.tracking.hidden ?? false;
   }
 
@@ -940,8 +953,8 @@
     )
   );
   const stickyOffsets = $derived(
-    computeStickyOffsets(
-      [...tableFields.map((field, index) => {
+    computeStickyOffsets([
+      ...tableFields.map((field, index) => {
         const baseMin = columnTrack(field).min;
         const custom = activeColumnWidths?.[field.id];
         const liveWidth =
@@ -954,8 +967,11 @@
           effectivePin: tablePresentations[index].effectivePin,
           width: liveWidth
         };
-      }), ...(actionsPinned ? [{ id: 'quick-actions', effectivePin: 'right' as const, width: 152 }] : [])]
-    )
+      }),
+      ...(actionsPinned
+        ? [{ id: 'quick-actions', effectivePin: 'right' as const, width: 152 }]
+        : [])
+    ])
   );
   const tableColumnsMeta = $derived(
     tableFields.map((field, colIndex) => {
@@ -965,15 +981,16 @@
         field.id === 'title' &&
         (tableSettings.columnOptions?.title?.wrap !== undefined ||
           tableSettings.columnOptions?.title?.truncate !== undefined);
-      const textFlowClass = !presentation.supportsTextFlow || (field.id === 'title' && !titleFlowOverride)
-        ? undefined
-        : presentation.wrap
-          ? presentation.truncate
-            ? 'cell-flow-clamp'
-            : 'cell-flow-wrap'
-          : presentation.truncate
-            ? 'cell-flow-truncate'
-            : 'cell-flow-clip';
+      const textFlowClass =
+        !presentation.supportsTextFlow || (field.id === 'title' && !titleFlowOverride)
+          ? undefined
+          : presentation.wrap
+            ? presentation.truncate
+              ? 'cell-flow-clamp'
+              : 'cell-flow-wrap'
+            : presentation.truncate
+              ? 'cell-flow-truncate'
+              : 'cell-flow-clip';
       return {
         field,
         colIndex,
@@ -2733,32 +2750,90 @@
   {/each}
   {const target = $derived(item?.entry ?? row.root)}
   {const tracked = $derived(trackedIds.has(target.id))}
-  {const hidden = $derived(library.recordFor(library.canonicalIdOf(target.id))?.tracking.hidden ?? false)}
-  <td role="cell" aria-colindex={tableFields.length + 1} class={{ 'col-pinned-right': actionsPinned }} style:right={actionsPinned ? '0px' : undefined}>
+  {const hidden = $derived(
+    library.recordFor(library.canonicalIdOf(target.id))?.tracking.hidden ?? false
+  )}
+  <td
+    role="cell"
+    aria-colindex={tableFields.length + 1}
+    class={{ 'col-pinned-right': actionsPinned }}
+    style:right={actionsPinned ? '0px' : undefined}
+  >
     <div class="flex items-center justify-end gap-1">
-      <Button type="button" variant="ghost" size="icon" class="overflow-hidden hover:bg-primary/15 hover:text-primary focus-visible:bg-primary/15 focus-visible:text-primary" aria-label="{hidden ? 'Unhide' : 'Hide'} {target.title}" title={hidden ? 'Unhide' : 'Hide'} aria-pressed={hidden} disabled={actionBusy} onclick={() => void setHidden(target, !hidden)}>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        class="overflow-hidden hover:bg-primary/15 hover:text-primary focus-visible:bg-primary/15 focus-visible:text-primary"
+        aria-label="{hidden ? 'Unhide' : 'Hide'} {target.title}"
+        title={hidden ? 'Unhide' : 'Hide'}
+        aria-pressed={hidden}
+        disabled={actionBusy}
+        onclick={() => void setHidden(target, !hidden)}
+      >
         <span class="ghost-shell">
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-ghost size-5" aria-hidden="true">
-          <path d="M15 10v1" />
-          <path d="M17.586 21.586a1.4 1.4 0 0 0 2.414-1V10a8 8 0 0 0-16 0v10.586a1.4 1.4 0 0 0 2.414 1" />
-          <svg x="6.414" y="18" width="11.172" height="6" viewBox="6.414 18 11.172 6">
-            <path class="ghost-hem" d="M-12.473 20.472a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056" />
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            class="lucide lucide-ghost size-5"
+            aria-hidden="true"
+          >
+            <path d="M15 10v1" />
+            <path
+              d="M17.586 21.586a1.4 1.4 0 0 0 2.414-1V10a8 8 0 0 0-16 0v10.586a1.4 1.4 0 0 0 2.414 1"
+            />
+            <svg x="6.414" y="18" width="11.172" height="6" viewBox="6.414 18 11.172 6">
+              <path
+                class="ghost-hem"
+                d="M-12.473 20.472a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056"
+              />
+            </svg>
+            <path d="M9 10v1" />
           </svg>
-          <path d="M9 10v1" />
-        </svg>
         </span>
       </Button>
       {#if tracked && isEditableEntry(target)}
-        <Button type="button" variant="ghost" size="icon" class="hover:bg-primary/15 hover:text-primary focus-visible:bg-primary/15 focus-visible:text-primary" aria-label="Edit {target.title}" title="Edit" onclick={() => openEditor(item ?? draftFor(target))}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          class="hover:bg-primary/15 hover:text-primary focus-visible:bg-primary/15 focus-visible:text-primary"
+          aria-label="Edit {target.title}"
+          title="Edit"
+          onclick={() => openEditor(item ?? draftFor(target))}
+        >
           <Pencil class="size-5" aria-hidden="true" />
         </Button>
       {/if}
       {#if tracked}
-        <Button type="button" variant="ghost" size="icon" class="hover:bg-destructive/15 hover:text-destructive focus-visible:bg-destructive/15 focus-visible:text-destructive" aria-label="Remove {target.title} from library" title="Remove from library" disabled={actionBusy} onclick={() => void setMembership(target, true, rowId)}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          class="hover:bg-destructive/15 hover:text-destructive focus-visible:bg-destructive/15 focus-visible:text-destructive"
+          aria-label="Remove {target.title} from library"
+          title="Remove from library"
+          disabled={actionBusy}
+          onclick={() => void setMembership(target, true, rowId)}
+        >
           <BookmarkMinus class="size-5" aria-hidden="true" />
         </Button>
       {:else if target.format === 'movie' || target.format === 'series'}
-        <Button type="button" variant="ghost" size="icon" class="hover:bg-[var(--success)]/15 hover:text-[var(--success)] focus-visible:bg-[var(--success)]/15 focus-visible:text-[var(--success)]" aria-label="Add {target.title} to library" title="Add to library" disabled={actionBusy} onclick={() => void setMembership(target, false, rowId)}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          class="hover:bg-[var(--success)]/15 hover:text-[var(--success)] focus-visible:bg-[var(--success)]/15 focus-visible:text-[var(--success)]"
+          aria-label="Add {target.title} to library"
+          title="Add to library"
+          disabled={actionBusy}
+          onclick={() => void setMembership(target, false, rowId)}
+        >
           <BookmarkPlus class="size-5" aria-hidden="true" />
         </Button>
       {/if}
@@ -2768,7 +2843,13 @@
 
 {#snippet groupedTableRow(row: ResultRow, rowId: string)}
   <!-- svelte-ignore a11y_no_redundant_roles -->
-  <tr class={['group-table-row', { 'hidden-row': rowHidden(row) }]} data-membership-highlight={highlightedRow?.id === rowId ? highlightedRow.action : undefined} role="row" data-result-id={rowId} {@attach restoreMountedResult}>
+  <tr
+    class={['group-table-row', { 'hidden-row': rowHidden(row) }]}
+    data-membership-highlight={highlightedRow?.id === rowId ? highlightedRow.action : undefined}
+    role="row"
+    data-result-id={rowId}
+    {@attach restoreMountedResult}
+  >
     {@render tableCells(
       row,
       rowId,
@@ -2911,9 +2992,24 @@
 {/snippet}
 
 {#snippet actionsHeader()}
-  <th role="columnheader" scope="col" aria-label="Actions" aria-colindex={tableFields.length + 1} class={{ 'col-pinned-right': actionsPinned }} style:right={actionsPinned ? '0px' : undefined}>
+  <th
+    role="columnheader"
+    scope="col"
+    aria-label="Actions"
+    aria-colindex={tableFields.length + 1}
+    class={{ 'col-pinned-right': actionsPinned }}
+    style:right={actionsPinned ? '0px' : undefined}
+  >
     <span>Actions</span>
-    <button type="button" class="th-menu" aria-label={actionsPinned ? 'Unpin actions column' : 'Pin actions column'} aria-pressed={actionsPinned} title={actionsPinned ? 'Unpin actions column' : 'Pin actions column'} onclick={() => updateColumnOption('quick-actions', { pin: actionsPinned ? undefined : 'right' })}>
+    <button
+      type="button"
+      class="th-menu"
+      aria-label={actionsPinned ? 'Unpin actions column' : 'Pin actions column'}
+      aria-pressed={actionsPinned}
+      title={actionsPinned ? 'Unpin actions column' : 'Pin actions column'}
+      onclick={() =>
+        updateColumnOption('quick-actions', { pin: actionsPinned ? undefined : 'right' })}
+    >
       <Pin class="size-3.5" aria-hidden="true" />
     </button>
   </th>
@@ -3181,7 +3277,9 @@
     aria-expanded={activePanel === 'filters'}
     onclick={() => (activePanel = activePanel === 'filters' ? null : 'filters')}
   >
-    <span class="filters-icon"><SlidersHorizontal size={16} aria-hidden="true" /></span>Filters{#if filtersModified}<span
+    <span class="filters-icon">
+      <SlidersHorizontal size={16} aria-hidden="true" />
+    </span>Filters{#if filtersModified}<span
         class="filter-dot size-1.5 rounded-full bg-primary"
         aria-hidden="true"
       ></span>{/if}
@@ -3197,7 +3295,9 @@
     aria-expanded={activePanel === 'display'}
     onclick={() => (activePanel = activePanel === 'display' ? null : 'display')}
   >
-    <span class="palette-icon"><Palette size={16} aria-hidden="true" /></span>Display{#if displayModified}<span
+    <span class="palette-icon">
+      <Palette size={16} aria-hidden="true" />
+    </span>Display{#if displayModified}<span
         class="filter-dot size-1.5 rounded-full bg-primary"
         aria-hidden="true"
       ></span>{/if}
@@ -3394,7 +3494,9 @@
             <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
             <tr
               class={['virtual-row', 'table-row', { 'hidden-row': rowHidden(row.original) }]}
-              data-membership-highlight={highlightedRow?.id === row.id ? highlightedRow.action : undefined}
+              data-membership-highlight={highlightedRow?.id === row.id
+                ? highlightedRow.action
+                : undefined}
               role="row"
               aria-rowindex={virtualRow.index + 2}
               data-result-id={row.id}
@@ -3684,11 +3786,15 @@
     .filters-icon :global(path:nth-child(8)) {
       --slide: -2px;
     }
-    :global(button[aria-expanded='true']) .filters-icon :global(path:is(:nth-child(3), :nth-child(4), :nth-child(8))) {
+    :global(button[aria-expanded='true'])
+      .filters-icon
+      :global(path:is(:nth-child(3), :nth-child(4), :nth-child(8))) {
       animation: filter-slide 1.2s ease-in-out infinite alternate;
     }
     @media (hover: hover) {
-      :global(button:hover) .filters-icon :global(path:is(:nth-child(3), :nth-child(4), :nth-child(8))) {
+      :global(button:hover)
+        .filters-icon
+        :global(path:is(:nth-child(3), :nth-child(4), :nth-child(8))) {
         animation: filter-slide 1.2s ease-in-out infinite alternate;
       }
       :global(button:hover) .palette-icon :global(circle) {
@@ -4034,7 +4140,8 @@
     opacity: 0.55;
   }
   @media (prefers-reduced-motion: no-preference) {
-    .table-row, .group-table-row {
+    .table-row,
+    .group-table-row {
       transition: opacity 180ms ease;
     }
   }
@@ -4071,8 +4178,13 @@
     }
   }
   @keyframes membership-highlight {
-    0%, 45% { opacity: 0.7; }
-    100% { opacity: 0; }
+    0%,
+    45% {
+      opacity: 0.7;
+    }
+    100% {
+      opacity: 0;
+    }
   }
   .table-row:hover td,
   .group-table-row:hover td {

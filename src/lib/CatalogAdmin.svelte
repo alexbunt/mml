@@ -316,15 +316,15 @@
           bind:value={pages}
           disabled={pending}
         />{/if}
-      {#if entry.format === 'movie'}<label for="{uid}-release-date">
-          Release date
-        </label><Input
+      {#if entry.format === 'movie'}<label for="{uid}-release-date"> Release date </label><Input
           id="{uid}-release-date"
           type="date"
           bind:value={releaseDate}
           disabled={pending}
         />{/if}
-      {#if entry.format === 'series' || entry.format === 'season' || entry.format === 'episode'}<label for="{uid}-airdate">
+      {#if entry.format === 'series' || entry.format === 'season' || entry.format === 'episode'}<label
+          for="{uid}-airdate"
+        >
           Air date
         </label><Input
           id="{uid}-airdate"

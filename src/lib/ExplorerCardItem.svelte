@@ -60,7 +60,9 @@
     fieldContextFor?: (entry: CatalogEntry, item: LibraryEntry | undefined) => ExplorerFieldContext;
     customDefinitionForField?: (fieldId: string) => CustomFieldDefinition | undefined;
     customValueFor?: (entryId: string, definitionId: string) => CustomFieldValue | undefined;
-    customOptionLabelsFor?: (definition: CustomFieldDefinition) => ReadonlyMap<string, string> | undefined;
+    customOptionLabelsFor?: (
+      definition: CustomFieldDefinition
+    ) => ReadonlyMap<string, string> | undefined;
     pending?: boolean;
     openGroup?: boolean;
     trackedIds: Pick<ReadonlySet<string>, 'has'>;
@@ -136,7 +138,9 @@
                     context={fieldContextFor(item.entry, item)}
                     {formatting}
                     {customDef}
-                    customValue={customDef ? customValueFor?.(item.entry.id, customDef.id) : undefined}
+                    customValue={customDef
+                      ? customValueFor?.(item.entry.id, customDef.id)
+                      : undefined}
                     customOptionLabels={customDef ? customOptionLabelsFor?.(customDef) : undefined}
                     statusLabelOverride={field.id === 'status'
                       ? grouped

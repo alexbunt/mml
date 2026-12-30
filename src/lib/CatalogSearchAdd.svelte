@@ -579,18 +579,30 @@
       {#if entry.format === 'movie'}
         <Label class="grid gap-1.5 text-sm font-medium text-foreground">
           Release date
-          <Input type="date" readonly={busy} bind:value={
-            () => entry?.format === 'movie' ? (entry.metadata.releaseDate ?? '') : '',
-            (value) => { if (entry?.format === 'movie') entry.metadata.releaseDate = value || null; }
-          } />
+          <Input
+            type="date"
+            readonly={busy}
+            bind:value={
+              () => (entry?.format === 'movie' ? (entry.metadata.releaseDate ?? '') : ''),
+              (value) => {
+                if (entry?.format === 'movie') entry.metadata.releaseDate = value || null;
+              }
+            }
+          />
         </Label>
       {:else}
         <Label class="grid gap-1.5 text-sm font-medium text-foreground">
           Air date
-          <Input type="date" readonly={busy} bind:value={
-            () => entry?.format === 'series' ? (entry.metadata.airDate ?? '') : '',
-            (value) => { if (entry?.format === 'series') entry.metadata.airDate = value || null; }
-          } />
+          <Input
+            type="date"
+            readonly={busy}
+            bind:value={
+              () => (entry?.format === 'series' ? (entry.metadata.airDate ?? '') : ''),
+              (value) => {
+                if (entry?.format === 'series') entry.metadata.airDate = value || null;
+              }
+            }
+          />
         </Label>
       {/if}
       {#if manualMatch}
@@ -610,8 +622,16 @@
             <p class="text-sm text-muted-foreground">
               {[
                 entry.metadata.runtime !== null && `${entry.metadata.runtime} min`,
-                entry.metadata.releaseDate && formatEntryPreviewDate(entry.metadata.releaseDate, undefined, undefined, 'catalog.metadata.releaseDate')
-              ].filter(Boolean).join(' · ')}
+                entry.metadata.releaseDate &&
+                  formatEntryPreviewDate(
+                    entry.metadata.releaseDate,
+                    undefined,
+                    undefined,
+                    'catalog.metadata.releaseDate'
+                  )
+              ]
+                .filter(Boolean)
+                .join(' · ')}
             </p>
           {:else if entry.format === 'series'}
             <p class="text-sm text-muted-foreground">

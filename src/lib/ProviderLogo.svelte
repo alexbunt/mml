@@ -14,13 +14,7 @@
 </script>
 
 {#if normalized === 'tmdb'}
-  <svg
-    viewBox="0 0 112 24"
-    height={height}
-    class="block w-auto shrink-0"
-    role="img"
-    aria-hidden="true"
-  >
+  <svg viewBox="0 0 112 24" {height} class="block w-auto shrink-0" role="img" aria-hidden="true">
     <defs>
       <linearGradient id="{uid}-tmdb" x1="0%" y1="0%" x2="100%" y2="0%">
         <stop offset="0%" stop-color="#90cea1" />

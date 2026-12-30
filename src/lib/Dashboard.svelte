@@ -413,7 +413,11 @@
         <RefreshIcon loading={library.syncing} result={refreshResult} size={17} />
       </Button>
       <span class="sr-only" role="status" aria-live="polite">
-        {refreshResult === 'success' ? 'Library refreshed' : refreshResult === 'error' ? 'Library refresh failed' : ''}
+        {refreshResult === 'success'
+          ? 'Library refreshed'
+          : refreshResult === 'error'
+            ? 'Library refresh failed'
+            : ''}
       </span>
       <DropdownMenu.Root bind:open={userMenuOpen}>
         <DropdownMenu.Trigger aria-label="Account menu">

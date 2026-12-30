@@ -41,11 +41,7 @@ import {
   fetchJobs,
   tracking
 } from './movie-schema';
-import {
-  metadataIdentities,
-  metadataRelationships,
-  metadataSources
-} from './metadata-schema';
+import { metadataIdentities, metadataRelationships, metadataSources } from './metadata-schema';
 import { enqueueFetchJobs, PRIORITY_IMPORT } from './fetch-queue';
 import type { TmdbEpisodeDetail, TmdbSeasonDetail, TmdbSeriesDetail } from './tmdb';
 
@@ -86,7 +82,9 @@ const aggregatedEditions = sql<Edition[]>`coalesce(
    '[]'::jsonb
  )`;
 
-const aggregatedClassifications = sql<string[]>`case when ${catalog.corrections} ? 'classifications' then
+const aggregatedClassifications = sql<
+  string[]
+>`case when ${catalog.corrections} ? 'classifications' then
   array(select jsonb_array_elements_text(${catalog.corrections}->'classifications'))
 else
   coalesce(
@@ -643,7 +641,9 @@ export async function refreshTmdbMovieInDb(
     metadata: {
       ...match.entry.metadata,
       runtime: candidate.metadata.runtime,
-      ...(candidate.metadata.releaseDate != null ? { releaseDate: candidate.metadata.releaseDate } : {}),
+      ...(candidate.metadata.releaseDate != null
+        ? { releaseDate: candidate.metadata.releaseDate }
+        : {}),
       refreshedAt
     }
   });

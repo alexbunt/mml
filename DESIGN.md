@@ -2,51 +2,51 @@
 name: mml
 description: A customizable workspace for tracking media.
 colors:
-  background: "#181825"
-  foreground: "#cdd6f4"
-  card: "#1e1e2e"
-  primary: "#b4befe"
-  primary-foreground: "#11111b"
-  secondary: "#313244"
-  muted: "#262738"
-  muted-foreground: "#a6adc8"
-  destructive: "#f38ba8"
-  border: "#36364c"
-  input: "#45475a"
-  rating: "#f9e2af"
-  success: "#a6e3a1"
-  accent-purple: "#cba6f7"
+  background: '#181825'
+  foreground: '#cdd6f4'
+  card: '#1e1e2e'
+  primary: '#b4befe'
+  primary-foreground: '#11111b'
+  secondary: '#313244'
+  muted: '#262738'
+  muted-foreground: '#a6adc8'
+  destructive: '#f38ba8'
+  border: '#36364c'
+  input: '#45475a'
+  rating: '#f9e2af'
+  success: '#a6e3a1'
+  accent-purple: '#cba6f7'
 typography:
   body:
-    fontFamily: "Inter Variable, sans-serif"
-    fontSize: "14px"
+    fontFamily: 'Inter Variable, sans-serif'
+    fontSize: '14px'
     lineHeight: 1.5
   heading:
-    fontFamily: "Manrope Variable, sans-serif"
+    fontFamily: 'Manrope Variable, sans-serif'
     fontWeight: 800
     lineHeight: 1.2
-    letterSpacing: "-0.035em"
+    letterSpacing: '-0.035em'
 rounded:
-  sm: "calc(0.5625rem - 4px)"
-  md: "calc(0.5625rem - 2px)"
-  lg: "0.5625rem"
-  xl: "calc(0.5625rem + 4px)"
+  sm: 'calc(0.5625rem - 4px)'
+  md: 'calc(0.5625rem - 2px)'
+  lg: '0.5625rem'
+  xl: 'calc(0.5625rem + 4px)'
 components:
   button-primary:
-    backgroundColor: "{colors.primary}"
-    textColor: "{colors.primary-foreground}"
-    rounded: "{rounded.md}"
-    height: "2.25rem"
-    padding: "0 0.625rem"
+    backgroundColor: '{colors.primary}'
+    textColor: '{colors.primary-foreground}'
+    rounded: '{rounded.md}'
+    height: '2.25rem'
+    padding: '0 0.625rem'
   button-secondary:
-    backgroundColor: "{colors.secondary}"
-    textColor: "{colors.foreground}"
-    rounded: "{rounded.md}"
-    height: "2.25rem"
+    backgroundColor: '{colors.secondary}'
+    textColor: '{colors.foreground}'
+    rounded: '{rounded.md}'
+    height: '2.25rem'
   card:
-    backgroundColor: "{colors.card}"
-    textColor: "{colors.foreground}"
-    rounded: "{rounded.xl}"
+    backgroundColor: '{colors.card}'
+    textColor: '{colors.foreground}'
+    rounded: '{rounded.xl}'
 ---
 
 # Design System: mml
@@ -58,6 +58,7 @@ components:
 A practical, customizable media workspace combines a curated library's artwork with a quiet control room's clarity. Support both information-dense tables and visual card or poster views; users choose how they work.
 
 **Key Characteristics:**
+
 - Dark, restrained surfaces with lavender emphasis.
 - Compact controls and clear hierarchy for frequent tasks.
 - Media artwork alongside configurable views.
@@ -94,10 +95,12 @@ The shared base radius is 0.5625rem, with derived small through extra-large radi
 ## Do's and Don'ts
 
 ### Do:
+
 - **Do** retain customization and support both dense table and visual card/poster presentations.
 - **Do** use semantic color tokens and visible keyboard focus states.
 - **Do** honor reduced-motion preferences for optional animation.
 
 ### Don't:
+
 - **Don't** make a single display density or view format mandatory.
 - **Don't** communicate destructive actions or important states by color alone.

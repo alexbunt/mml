@@ -239,7 +239,10 @@ const fieldFormattingShape = {
 
 export const fieldFormattingOverrideSchema = z
   .strictObject(fieldFormattingShape)
-  .refine((override) => Object.keys(override).length > 0, 'Empty field formatting overrides are not allowed.');
+  .refine(
+    (override) => Object.keys(override).length > 0,
+    'Empty field formatting overrides are not allowed.'
+  );
 export type FieldFormattingOverride = z.infer<typeof fieldFormattingOverrideSchema>;
 
 const fieldFormattingOverridesSchema = z

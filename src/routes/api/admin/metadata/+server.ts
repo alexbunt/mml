@@ -31,12 +31,7 @@ async function linkedClassificationEntries(tx: DbTransaction, identityIds: strin
     .select({ entryId: relationships.entryId })
     .from(relationships)
     .innerJoin(sources, eq(relationships.sourceId, sources.id))
-    .where(
-      and(
-        eq(relationships.type, 'classification'),
-        inArray(sources.identityId, identityIds)
-      )
-    );
+    .where(and(eq(relationships.type, 'classification'), inArray(sources.identityId, identityIds)));
   return [...new Set(rows.map((row) => row.entryId))];
 }
 

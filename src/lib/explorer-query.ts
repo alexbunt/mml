@@ -367,7 +367,8 @@ function titleAware(
 }
 
 function makeFieldContext(context: ExplorerContext, library: boolean): ExplorerFieldContext {
-  const { rollups, childRollupStatus, ownedEditionIds, catalogIndex, currentDay, consumption } = context;
+  const { rollups, childRollupStatus, ownedEditionIds, catalogIndex, currentDay, consumption } =
+    context;
   return {
     entry: undefined!,
     tracking: null,
@@ -502,8 +503,7 @@ export function queryExplorer(
     node.kind === 'predicate'
       ? node.fieldId === 'tracking.hidden'
       : node.children.some(hasHiddenFilter);
-  const explicitlyFiltersHidden =
-    hasHiddenFilter(filter) || quickPredicates.some(hasHiddenFilter);
+  const explicitlyFiltersHidden = hasHiddenFilter(filter) || quickPredicates.some(hasHiddenFilter);
   const sorts = filters.sorts ?? (filters.sort ? [legacySort(filters.sort)] : []);
   const testFilter = boundedFilterSchema.safeParse(filter).success
     ? compileFilter(filter, fieldMap, moveLeadingThe)
@@ -530,7 +530,9 @@ export function queryExplorer(
     ctx.entry = entry;
     return metadataFields.some((field) => {
       const values = field.getValue(ctx);
-      return Array.isArray(values) && values.some((value) => String(value).toLowerCase().includes(term));
+      return (
+        Array.isArray(values) && values.some((value) => String(value).toLowerCase().includes(term))
+      );
     });
   };
   function consider(entry: CatalogEntry, item?: LibraryEntry) {

@@ -11,12 +11,7 @@
     star,
     half: star * 2 - 1,
     full: star * 2,
-    quarters: [
-      Math.max(1, star * 2 - 1.5),
-      star * 2 - 1,
-      star * 2 - 0.5,
-      star * 2
-    ] as const
+    quarters: [Math.max(1, star * 2 - 1.5), star * 2 - 1, star * 2 - 0.5, star * 2] as const
   }));
 
   function starLabel(score: number): string {
@@ -166,8 +161,14 @@
         oninput={(event) => handleNumericInput(event.currentTarget.value)}
       />
       {#if style === 'badge' && value !== null}
-        <Badge variant="secondary" class="h-6 gap-1 rounded-full px-2 text-xs font-semibold tabular-nums">
-          <Star class="size-3 fill-[var(--rating,#f9e2af)] text-[var(--rating,#f9e2af)]" aria-hidden="true" />
+        <Badge
+          variant="secondary"
+          class="h-6 gap-1 rounded-full px-2 text-xs font-semibold tabular-nums"
+        >
+          <Star
+            class="size-3 fill-[var(--rating,#f9e2af)] text-[var(--rating,#f9e2af)]"
+            aria-hidden="true"
+          />
           {readoutText}
         </Badge>
       {:else}

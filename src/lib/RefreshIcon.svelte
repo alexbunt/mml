@@ -1,7 +1,11 @@
 <script lang="ts">
   import { RefreshCw } from '@lucide/svelte';
 
-  let { loading, result, size }: {
+  let {
+    loading,
+    result,
+    size
+  }: {
     loading: boolean;
     result: 'success' | 'error' | undefined;
     size: number;
@@ -23,11 +27,14 @@
     color: var(--destructive);
   }
   @media (prefers-reduced-motion: no-preference) {
-    .success, .error {
+    .success,
+    .error {
       animation: feedback 240ms ease-out;
     }
   }
   @keyframes feedback {
-    50% { transform: scale(1.3); }
+    50% {
+      transform: scale(1.3);
+    }
   }
 </style>

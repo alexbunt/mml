@@ -202,7 +202,9 @@ async function makeExplorerHarness(options?: {
 describe('Explorer customizable display & inline editing', () => {
   it('caps people and opens the entry from the overflow button', async () => {
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: 50 } as DOMRect);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      width: 50
+    } as DOMRect);
     const { movie, openEditor } = await makeExplorerHarness({
       columns: ['title', 'catalog.people'],
       people: ['Alice', 'Bob', 'Cleo', 'Dana', 'Eli'],
@@ -212,7 +214,9 @@ describe('Explorer customizable display & inline editing', () => {
       .getByRole('table')
       .querySelector<HTMLElement>('td[data-field-id="catalog.people"]')!;
     await waitFor(() =>
-      expect(within(cell).getByRole('button', { name: 'Open Dune to see 2 more People' })).toBeTruthy()
+      expect(
+        within(cell).getByRole('button', { name: 'Open Dune to see 2 more People' })
+      ).toBeTruthy()
     );
     await fireEvent.click(
       within(cell).getByRole('button', { name: 'Open Dune to see 2 more People' })
@@ -222,7 +226,9 @@ describe('Explorer customizable display & inline editing', () => {
 
   it('renders genres as Catppuccin Mocha chips, booleans as checkboxes, progress bars, and numeric ratings', async () => {
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: 50 } as DOMRect);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      width: 50
+    } as DOMRect);
     const { request } = await makeExplorerHarness({
       columns: [
         'title',
@@ -254,8 +260,9 @@ describe('Explorer customizable display & inline editing', () => {
     // Genres rendered as Catppuccin Mocha colored chips with +2 cap overflow.
     const genreCell = table.querySelector('td[data-field-id="catalog.classifications"]')!;
     await waitFor(() => expect(genreCell.textContent).toContain('+2'));
-    const genreChips = [...genreCell.querySelectorAll<HTMLElement>('[data-tag-chip]')]
-      .filter((chip) => !chip.closest('[aria-hidden="true"]'));
+    const genreChips = [...genreCell.querySelectorAll<HTMLElement>('[data-tag-chip]')].filter(
+      (chip) => !chip.closest('[aria-hidden="true"]')
+    );
     expect(genreChips).toHaveLength(2);
     expect(genreChips[0].textContent?.trim()).toBe('Sci-Fi');
     expect(genreChips[0].style.getPropertyValue('--tag-color')).toBe(tagColor('Sci-Fi'));

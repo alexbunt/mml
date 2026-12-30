@@ -215,9 +215,16 @@ test('parses TMDB TV search results into valid series catalog candidates', () =>
 
 test('TMDB missing or invalid dates remain unknown', () => {
   for (const date of [undefined, null, '', '2024-02-30', 'not-a-date']) {
-    expect(film.parse({ id: 1, title: 'Movie', release_date: date }).metadata.releaseDate).toBeNull();
-    expect(tvSearch.parse({ id: 1, name: 'Series', first_air_date: date }).metadata.airDate).toBeNull();
-    expect(tvSeriesDetail.parse({ id: 1, name: 'Series', first_air_date: date, seasons: [] }).series.metadata.airDate).toBeNull();
+    expect(
+      film.parse({ id: 1, title: 'Movie', release_date: date }).metadata.releaseDate
+    ).toBeNull();
+    expect(
+      tvSearch.parse({ id: 1, name: 'Series', first_air_date: date }).metadata.airDate
+    ).toBeNull();
+    expect(
+      tvSeriesDetail.parse({ id: 1, name: 'Series', first_air_date: date, seasons: [] }).series
+        .metadata.airDate
+    ).toBeNull();
   }
 });
 
@@ -395,11 +402,20 @@ test('reconcileTmdbSeries converges on exact (tmdb, tv, id), updates status/refr
   expect(converged.kind).toBe('update');
   if (converged.kind !== 'update') throw new Error('expected update');
   expect(converged.entry.id).toBe(seriesId);
-  expect(converged.entry.metadata).toEqual({ seriesStatus: 'ended', airDate: '2022-02-18', refreshedAt });
-  const missingDate = reconcileTmdbSeries(seriesId, {
-    ...detail.series,
-    metadata: { ...detail.series.metadata, airDate: null }
-  }, undefined, [converged.entry]);
+  expect(converged.entry.metadata).toEqual({
+    seriesStatus: 'ended',
+    airDate: '2022-02-18',
+    refreshedAt
+  });
+  const missingDate = reconcileTmdbSeries(
+    seriesId,
+    {
+      ...detail.series,
+      metadata: { ...detail.series.metadata, airDate: null }
+    },
+    undefined,
+    [converged.entry]
+  );
   expect(missingDate.kind === 'update' && missingDate.entry.metadata.airDate).toBe('2022-02-18');
   const partial = reconcileTmdbSeries(seriesId, detail.series, undefined, [existing]);
   expect(partial.kind === 'update' && partial.entry.metadata.refreshedAt).toBe(

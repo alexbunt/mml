@@ -1075,7 +1075,10 @@
             {/if}
             {#if data.format === 'movie'}
               <div class="grid gap-1">
-                <Label for="{uid}-edit-release-date" class="text-xs font-medium text-muted-foreground">
+                <Label
+                  for="{uid}-edit-release-date"
+                  class="text-xs font-medium text-muted-foreground"
+                >
                   Release date
                 </Label>
                 <Input
@@ -1219,9 +1222,18 @@
         {#if data.format === 'movie' && (data.metadata.runtime !== null || data.metadata.releaseDate)}
           <p class="mt-0.5 text-xs font-medium text-muted-foreground">
             {[
-              data.metadata.runtime !== null && formatEntryPreviewRuntime(data.metadata.runtime, formatting),
-              data.metadata.releaseDate && formatEntryPreviewDate(data.metadata.releaseDate, formatting, undefined, 'catalog.metadata.releaseDate')
-            ].filter(Boolean).join(' · ')}
+              data.metadata.runtime !== null &&
+                formatEntryPreviewRuntime(data.metadata.runtime, formatting),
+              data.metadata.releaseDate &&
+                formatEntryPreviewDate(
+                  data.metadata.releaseDate,
+                  formatting,
+                  undefined,
+                  'catalog.metadata.releaseDate'
+                )
+            ]
+              .filter(Boolean)
+              .join(' · ')}
           </p>
         {:else if data.format === 'series'}
           <p class="mt-0.5 text-xs font-medium text-muted-foreground">
@@ -1280,7 +1292,8 @@
               () => displayedStatusValue,
               (value) => {
                 const parsed = trackingStatusSchema.parse(value);
-                if (blockedPreWatchStatuses && (parsed === 'backlog' || parsed === 'queued')) return;
+                if (blockedPreWatchStatuses && (parsed === 'backlog' || parsed === 'queued'))
+                  return;
                 setStatus(parsed);
               }
             }
@@ -1326,7 +1339,9 @@
                 Math.round((item.tracking.progress.minutes / item.entry.metadata.runtime) * 100)
               )
             )}
-            <span class="flex items-center gap-2 text-xs font-normal text-muted-foreground tabular-nums">
+            <span
+              class="flex items-center gap-2 text-xs font-normal text-muted-foreground tabular-nums"
+            >
               <span class="h-1.5 flex-1 overflow-hidden rounded-full bg-secondary">
                 <span
                   class="block h-full rounded-full bg-primary transition-[width] duration-150"
@@ -1499,7 +1514,11 @@
             <RefreshIcon loading={refreshingCatalog} result={refreshResult} size={16} />
           </Button>
           <span class="sr-only" role="status" aria-live="polite">
-            {refreshResult === 'success' ? 'Metadata refreshed' : refreshResult === 'error' ? 'Metadata refresh failed' : ''}
+            {refreshResult === 'success'
+              ? 'Metadata refreshed'
+              : refreshResult === 'error'
+                ? 'Metadata refresh failed'
+                : ''}
           </span>
         {/if}
       </div>

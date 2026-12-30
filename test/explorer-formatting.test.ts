@@ -129,12 +129,15 @@ describe('explorer formatting schema & normalization', () => {
     };
     const now = new Date('2024-01-16T12:00:00Z');
     expect(formatEntryPreviewDate('2024-01-15', formatting, now)).toBe('2024-01-15');
-    expect(formatEntryPreviewDate('2024-01-15', formatting, now, 'catalog.metadata.releaseDate'))
-      .toBe(formatDateValue('2024-01-15', 'relative', '', now));
+    expect(
+      formatEntryPreviewDate('2024-01-15', formatting, now, 'catalog.metadata.releaseDate')
+    ).toBe(formatDateValue('2024-01-15', 'relative', '', now));
   });
 
   test('normalizes defaults away and patches per-field overrides cleanly', () => {
-    expect(normalizeExplorerFormatting({ ratingStyle: DEFAULT_EXPLORER_FORMATTING.ratingStyle })).toBeUndefined();
+    expect(
+      normalizeExplorerFormatting({ ratingStyle: DEFAULT_EXPLORER_FORMATTING.ratingStyle })
+    ).toBeUndefined();
 
     const patched = patchExplorerFormatting(undefined, {
       ratingStyle: 'numeric-10',
@@ -175,8 +178,12 @@ describe('explorer formatting schema & normalization', () => {
         .booleanStyle
     ).toBe('checkbox');
 
-    expect(resolveFieldFormatting({ numberGrouping: true }, 'catalog.year').numberGrouping).toBe(false);
-    expect(resolveFieldFormatting({ numberGrouping: true }, 'episodeCount').numberGrouping).toBe(true);
+    expect(resolveFieldFormatting({ numberGrouping: true }, 'catalog.year').numberGrouping).toBe(
+      false
+    );
+    expect(resolveFieldFormatting({ numberGrouping: true }, 'episodeCount').numberGrouping).toBe(
+      true
+    );
     expect(
       resolveFieldFormatting(
         { numberGrouping: true, fields: { 'catalog.year': { numberGrouping: true } } },
@@ -229,18 +236,18 @@ describe('explorer formatters', () => {
     expect(formatDateValue('2026-12-27', 'relative', 'en-US', now)).toContain('3');
 
     const dates = ['2026-12-02', '2026-12-27'];
-    expect(formatDateArray(dates, { dateStyle: 'short', arrayStyle: 'all', locale: 'en-US', now })).toBe(
-      'Dec 2, Dec 27'
-    );
-    expect(formatDateArray(dates, { dateStyle: 'short', arrayStyle: 'latest', locale: 'en-US', now })).toBe(
-      'Dec 27 (+1)'
-    );
-    expect(formatDateArray(dates, { dateStyle: 'short', arrayStyle: 'range', locale: 'en-US', now })).toBe(
-      'Dec 2 – Dec 27'
-    );
-    expect(formatDateArray(dates, { dateStyle: 'short', arrayStyle: 'count', locale: 'en-US', now })).toBe(
-      '2 dates'
-    );
+    expect(
+      formatDateArray(dates, { dateStyle: 'short', arrayStyle: 'all', locale: 'en-US', now })
+    ).toBe('Dec 2, Dec 27');
+    expect(
+      formatDateArray(dates, { dateStyle: 'short', arrayStyle: 'latest', locale: 'en-US', now })
+    ).toBe('Dec 27 (+1)');
+    expect(
+      formatDateArray(dates, { dateStyle: 'short', arrayStyle: 'range', locale: 'en-US', now })
+    ).toBe('Dec 2 – Dec 27');
+    expect(
+      formatDateArray(dates, { dateStyle: 'short', arrayStyle: 'count', locale: 'en-US', now })
+    ).toBe('2 dates');
   });
 
   test('formats durations and progress with optional total bounds', () => {
@@ -254,7 +261,10 @@ describe('explorer formatters', () => {
     const textProg = resolveProgressPresentation(
       'tracking.progress.minutes',
       ctx,
-      resolveFieldFormatting({ locale: 'en-US', progressStyle: 'text' }, 'tracking.progress.minutes')
+      resolveFieldFormatting(
+        { locale: 'en-US', progressStyle: 'text' },
+        'tracking.progress.minutes'
+      )
     );
     expect(textProg.text).toBe('58 min');
     expect(textProg.percent).toBe(50);
@@ -263,7 +273,12 @@ describe('explorer formatters', () => {
       'tracking.progress.minutes',
       ctx,
       resolveFieldFormatting(
-        { locale: 'en-US', progressStyle: 'text', progressShowBound: true, durationStyle: 'hours-minutes' },
+        {
+          locale: 'en-US',
+          progressStyle: 'text',
+          progressShowBound: true,
+          durationStyle: 'hours-minutes'
+        },
         'tracking.progress.minutes'
       )
     );
@@ -272,7 +287,10 @@ describe('explorer formatters', () => {
     const pctProg = resolveProgressPresentation(
       'tracking.progress.minutes',
       ctx,
-      resolveFieldFormatting({ locale: 'en-US', progressStyle: 'percentage' }, 'tracking.progress.minutes')
+      resolveFieldFormatting(
+        { locale: 'en-US', progressStyle: 'percentage' },
+        'tracking.progress.minutes'
+      )
     );
     expect(pctProg.text).toBe('50%');
   });
@@ -293,17 +311,31 @@ describe('explorer formatters', () => {
       version: 1
     };
     expect(
-      formatCustomFieldText(customNum, null, resolveFieldFormatting({ emptyStyle: 'dash' }, 'custom.x'))
+      formatCustomFieldText(
+        customNum,
+        null,
+        resolveFieldFormatting({ emptyStyle: 'dash' }, 'custom.x')
+      )
     ).toBe('—');
     expect(
-      formatCustomFieldText(customNum, null, resolveFieldFormatting({ emptyStyle: 'blank' }, 'custom.x'))
+      formatCustomFieldText(
+        customNum,
+        null,
+        resolveFieldFormatting({ emptyStyle: 'blank' }, 'custom.x')
+      )
     ).toBe('');
     expect(
-      formatCustomFieldText(customNum, null, resolveFieldFormatting({ emptyStyle: 'label' }, 'custom.x'))
+      formatCustomFieldText(
+        customNum,
+        null,
+        resolveFieldFormatting({ emptyStyle: 'label' }, 'custom.x')
+      )
     ).toBe('Unset');
 
     const seasonCountField = explorerFields.find((f) => f.id === 'seasonCount')!;
-    expect(formatScalarFieldText(seasonCountField, makeContext(), { emptyStyle: 'dash' })).toBe('—');
+    expect(formatScalarFieldText(seasonCountField, makeContext(), { emptyStyle: 'dash' })).toBe(
+      '—'
+    );
     expect(formatScalarFieldText(seasonCountField, makeContext(), { emptyStyle: 'label' })).toBe(
       'Inapplicable'
     );

@@ -1,4 +1,5 @@
 .agents/skills/
+.impeccable/
 .devenv/
 .direnv/
 .svelte-kit/

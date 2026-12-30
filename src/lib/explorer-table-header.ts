@@ -387,7 +387,12 @@ export function measureColumnFitWidth(
 
       if (
         fieldId === 'tag' ||
-        ['catalog.classifications', 'catalog.companies', 'catalog.people', 'catalog.franchises'].includes(fieldId) ||
+        [
+          'catalog.classifications',
+          'catalog.companies',
+          'catalog.people',
+          'catalog.franchises'
+        ].includes(fieldId) ||
         fieldId.startsWith('custom.')
       ) {
         const chips = td.querySelectorAll<HTMLElement>('[data-tag-chip], .tag-chip');

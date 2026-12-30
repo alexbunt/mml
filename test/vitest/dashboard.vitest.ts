@@ -149,7 +149,9 @@ describe('Dashboard.svelte', () => {
   it('reports manual refresh failure and recovery', async () => {
     const item = makeLibraryEntry({ title: 'Arrival' });
     let failed = false;
-    renderDashboard([item], () => failed ? new Response(null, { status: 503 }) : Response.json([item]));
+    renderDashboard([item], () =>
+      failed ? new Response(null, { status: 503 }) : Response.json([item])
+    );
     await screen.findAllByText('Arrival');
     const refresh = screen.getByRole('button', { name: 'Refresh library' });
     failed = true;
@@ -185,10 +187,14 @@ describe('Dashboard.svelte', () => {
     const hide = await screen.findByRole<HTMLButtonElement>('button', { name: 'Hide Arrival' });
     await vi.waitFor(() => expect(hide.disabled).toBe(false));
     await fireEvent.click(hide);
-    const unhideAgain = await screen.findByRole<HTMLButtonElement>('button', { name: 'Unhide Arrival' });
+    const unhideAgain = await screen.findByRole<HTMLButtonElement>('button', {
+      name: 'Unhide Arrival'
+    });
     await vi.waitFor(() => expect(unhideAgain.disabled).toBe(false));
     await fireEvent.click(screen.getByRole('button', { name: 'Refresh library' }));
-    await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Unhide Arrival' })).toBeNull());
+    await vi.waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Unhide Arrival' })).toBeNull()
+    );
     expect(tracking.deleted).toBe(false);
     expect(tracking.hidden).toBe(true);
   });
@@ -231,8 +237,14 @@ describe('Dashboard.svelte', () => {
     const table = screen.getByRole('table');
     const pin = within(table).getByRole('button', { name: 'Pin actions column' });
     await fireEvent.click(pin);
-    expect(within(table).getByRole('button', { name: 'Unpin actions column' }).getAttribute('aria-pressed')).toBe('true');
-    await fireEvent.click(within(table).getByRole('button', { name: 'Remove Arrival from library' }));
+    expect(
+      within(table)
+        .getByRole('button', { name: 'Unpin actions column' })
+        .getAttribute('aria-pressed')
+    ).toBe('true');
+    await fireEvent.click(
+      within(table).getByRole('button', { name: 'Remove Arrival from library' })
+    );
     await screen.findByText('Start your library');
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
   });

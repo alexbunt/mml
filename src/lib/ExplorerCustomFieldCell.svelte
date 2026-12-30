@@ -414,7 +414,11 @@
         }}
       />
       <span class="sr-only">
-        {checkedVal === null ? formatEmptyValue('empty', opts.emptyStyle) || 'Unset' : checkedVal ? 'Yes' : 'No'}
+        {checkedVal === null
+          ? formatEmptyValue('empty', opts.emptyStyle) || 'Unset'
+          : checkedVal
+            ? 'Yes'
+            : 'No'}
       </span>
     {:else}
       <Button

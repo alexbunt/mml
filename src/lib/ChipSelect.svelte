@@ -225,7 +225,11 @@
     {#if opt.value === ''}
       <span class="text-xs text-muted-foreground">{opt.label}</span>
     {:else}
-      <TagChip tag={opt.label} size="sm" variant={variant === 'chip-neutral' ? 'neutral' : 'color'} />
+      <TagChip
+        tag={opt.label}
+        size="sm"
+        variant={variant === 'chip-neutral' ? 'neutral' : 'color'}
+      />
     {/if}
   {:else if variant === 'badge' && opt.color}
     <span
@@ -341,7 +345,9 @@
         </button>
       {/each}
       {#if disabledHint}
-        <p class="m-0 border-t border-border/60 px-2 pt-1.5 pb-1 text-[11px] leading-snug text-muted-foreground">
+        <p
+          class="m-0 border-t border-border/60 px-2 pt-1.5 pb-1 text-[11px] leading-snug text-muted-foreground"
+        >
           {disabledHint}
         </p>
       {/if}

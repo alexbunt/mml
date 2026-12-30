@@ -481,7 +481,7 @@ test('TMDB film schema sanitizes malformed metadata into a valid catalog candida
     title: 'Fight Club',
     year: null,
     overview: 'Rule one',
-    metadata: { runtime: null },
+    metadata: { runtime: null, releaseDate: '1700-01-01' },
     classifications: [],
     references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '550' }],
     poster: null

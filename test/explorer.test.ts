@@ -131,16 +131,22 @@ test('shared metadata supports search, filtering, sorting and missing values', (
   expect(ids({ term: 'jane' })).toEqual([show.id]);
   expect(ids({ term: 'saga' })).toEqual([show.id]);
   expect(ids({ term: '--companies=Acme' })).toEqual([show.id, movie.id]);
-  expect(ids({
-    filter: {
-      kind: 'group',
-      op: 'all',
-      children: [{ kind: 'predicate', fieldId: 'catalog.people', operator: 'contains', value: 'John Doe' }]
-    }
-  })).toEqual([movie.id]);
-  expect(ids({
-    sorts: [{ fieldId: 'catalog.companies', direction: 'asc', missing: 'last' }]
-  })).toEqual([movie.id, show.id, season.id]);
+  expect(
+    ids({
+      filter: {
+        kind: 'group',
+        op: 'all',
+        children: [
+          { kind: 'predicate', fieldId: 'catalog.people', operator: 'contains', value: 'John Doe' }
+        ]
+      }
+    })
+  ).toEqual([movie.id]);
+  expect(
+    ids({
+      sorts: [{ fieldId: 'catalog.companies', direction: 'asc', missing: 'last' }]
+    })
+  ).toEqual([movie.id, show.id, season.id]);
   expect(context.fieldMap.get('catalog.companies')?.suggestions).toEqual([
     { value: 'Acme', label: 'Acme' },
     { value: 'Zebra', label: 'Zebra' }
@@ -1436,27 +1442,44 @@ test('hidden filtering and sorting include retained untracked records without ch
       }
     }).matches;
   const predicate = (value: boolean): ExplorerFilterNode => ({
-    kind: 'predicate', fieldId: 'tracking.hidden', operator: 'eq', value
+    kind: 'predicate',
+    fieldId: 'tracking.hidden',
+    operator: 'eq',
+    value
   });
-  expect(queryExplorer({ context, filters: { selectedIds: ids } }).matches.map(({ entry }) => entry.id))
-    .toEqual([show.id, season.id]);
+  expect(
+    queryExplorer({ context, filters: { selectedIds: ids } }).matches.map(({ entry }) => entry.id)
+  ).toEqual([show.id, season.id]);
   expect(query(predicate(true))).toEqual([{ entry: movie, tracking: null }]);
   expect(query(predicate(false)).map(({ entry }) => entry.id)).toEqual([show.id, season.id]);
   const either: ExplorerFilterNode = {
-    kind: 'group', op: 'any', children: [predicate(true), predicate(false)]
+    kind: 'group',
+    op: 'any',
+    children: [predicate(true), predicate(false)]
   };
   expect(query(either).map(({ entry }) => entry.id)).toEqual([show.id, season.id, movie.id]);
-  expect(query(either, 'desc').map(({ entry }) => entry.id)).toEqual([movie.id, show.id, season.id]);
-  expect(queryExplorer({
-    context,
-    temporarilyVisibleHiddenIds: new Set([movie.id]),
-    filters: { selectedIds: ids }
-  }).matches.map(({ entry }) => entry.id)).toEqual([show.id, movie.id, season.id]);
-  expect(queryExplorer({
-    context,
-    temporarilyVisibleHiddenIds: new Set([movie.id]),
-    filters: { selectedIds: ids, filter: { kind: 'group', op: 'all', children: [predicate(false)] } }
-  }).matches.map(({ entry }) => entry.id)).toEqual([show.id, season.id]);
+  expect(query(either, 'desc').map(({ entry }) => entry.id)).toEqual([
+    movie.id,
+    show.id,
+    season.id
+  ]);
+  expect(
+    queryExplorer({
+      context,
+      temporarilyVisibleHiddenIds: new Set([movie.id]),
+      filters: { selectedIds: ids }
+    }).matches.map(({ entry }) => entry.id)
+  ).toEqual([show.id, movie.id, season.id]);
+  expect(
+    queryExplorer({
+      context,
+      temporarilyVisibleHiddenIds: new Set([movie.id]),
+      filters: {
+        selectedIds: ids,
+        filter: { kind: 'group', op: 'all', children: [predicate(false)] }
+      }
+    }).matches.map(({ entry }) => entry.id)
+  ).toEqual([show.id, season.id]);
 });
 
 test('quick hidden filters discover tracked and untracked hidden entries', () => {
@@ -1467,12 +1490,16 @@ test('quick hidden filters discover tracked and untracked hidden entries', () =>
   untracked.tracking.hidden = true;
   const context = prepareExplorer({ catalog: [show, movie], items: [tracked, untracked] });
   expect(queryExplorer({ context }).matches).toEqual([]);
-  expect(queryExplorer({ context, filters: { term: '--hidden' } }).matches)
-    .toEqual([tracked, { entry: movie, tracking: null }]);
-  expect(queryExplorer({ context, filters: { term: '--hidden --tracked' } }).matches)
-    .toEqual([tracked]);
-  expect(queryExplorer({ context, filters: { term: '--hidden --no-tracked' } }).matches)
-    .toEqual([{ entry: movie, tracking: null }]);
+  expect(queryExplorer({ context, filters: { term: '--hidden' } }).matches).toEqual([
+    tracked,
+    { entry: movie, tracking: null }
+  ]);
+  expect(queryExplorer({ context, filters: { term: '--hidden --tracked' } }).matches).toEqual([
+    tracked
+  ]);
+  expect(queryExplorer({ context, filters: { term: '--hidden --no-tracked' } }).matches).toEqual([
+    { entry: movie, tracking: null }
+  ]);
 });
 
 test('membership and selection intersect scope without fabricating tracking', () => {

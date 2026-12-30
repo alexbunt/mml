@@ -298,7 +298,7 @@ describe('server search handlers & TMDB error handling', () => {
         title: 'Blade Runner',
         year: 1982,
         overview: 'Neo-noir sci-fi.',
-        metadata: { runtime: null },
+        metadata: { runtime: null, releaseDate: '1982-06-25' },
         classifications: [],
         references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '78' }],
         poster: 'https://image.tmdb.org/t/p/w500/blade.jpg'
@@ -308,7 +308,7 @@ describe('server search handlers & TMDB error handling', () => {
         title: 'Breaking Bad',
         year: 2008,
         overview: 'Chemistry teacher.',
-        metadata: {},
+        metadata: { airDate: '2008-01-20' },
         classifications: [],
         references: [{ provider: 'tmdb', mediaType: 'tv', externalId: '1396' }],
         poster: 'https://image.tmdb.org/t/p/w500/bb.jpg'
@@ -373,7 +373,7 @@ describe('server search handlers & TMDB error handling', () => {
       title: 'Fight Club',
       year: 1999,
       overview: 'An insomniac office worker...',
-      metadata: { runtime: 139 },
+      metadata: { runtime: 139, releaseDate: '1999-10-15' },
       classifications: [],
       references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '550' }],
       poster: 'https://image.tmdb.org/t/p/w500/fc.jpg'

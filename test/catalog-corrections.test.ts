@@ -73,8 +73,16 @@ test.skipIf(process.env.MML_INTEGRATION !== 'true')(
       });
       expect(corrected.status).toBe(200);
       expect(await corrected.json()).toMatchObject({
-        entry: { title: 'Corrected', year: null, metadata: { runtime: 90, releaseDate: '2020-01-02' } },
-        overrides: { title: 'Corrected', year: null, metadata: { runtime: 90, releaseDate: '2020-01-02' } }
+        entry: {
+          title: 'Corrected',
+          year: null,
+          metadata: { runtime: 90, releaseDate: '2020-01-02' }
+        },
+        overrides: {
+          title: 'Corrected',
+          year: null,
+          metadata: { runtime: 90, releaseDate: '2020-01-02' }
+        }
       });
       await db.transaction((tx) =>
         refreshTmdbMovieInDb(
@@ -109,7 +117,11 @@ test.skipIf(process.env.MML_INTEGRATION !== 'true')(
       );
       const reverted = await call(DELETE, admin);
       expect(await reverted.json()).toMatchObject({
-        entry: { title: 'Updated provider', year: 2025, metadata: { runtime: 110, releaseDate: '2025-03-04' } },
+        entry: {
+          title: 'Updated provider',
+          year: 2025,
+          metadata: { runtime: 110, releaseDate: '2025-03-04' }
+        },
         overrides: {}
       });
 
@@ -130,7 +142,10 @@ test.skipIf(process.env.MML_INTEGRATION !== 'true')(
           new Date().toISOString()
         )
       );
-      const [afterMissingDate] = await db.select(catalogEntryColumns).from(catalog).where(eq(catalog.id, id));
+      const [afterMissingDate] = await db
+        .select(catalogEntryColumns)
+        .from(catalog)
+        .where(eq(catalog.id, id));
       expect(afterMissingDate.metadata).toMatchObject({ releaseDate: '2025-03-04' });
 
       const formats: Pick<typeof catalog.$inferInsert, 'id' | 'format' | 'metadata'>[] = [

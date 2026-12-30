@@ -165,7 +165,10 @@ test('focus follows the edited cell when a row moves and its nearest neighbour w
   await library.getByLabel('Direction').first().selectOption('asc');
   const alpha = library.getByRole('button', { name: 'Edit Status for Focus Alpha' });
   await alpha.click();
-  await page.getByRole('listbox', { name: 'Status for Focus Alpha', exact: true }).getByRole('option', { name: 'Queued' }).click();
+  await page
+    .getByRole('listbox', { name: 'Status for Focus Alpha', exact: true })
+    .getByRole('option', { name: 'Queued' })
+    .click();
   await expect(alpha).toContainText('Queued');
   await expect(alpha).toBeFocused();
 
@@ -173,7 +176,10 @@ test('focus follows the edited cell when a row moves and its nearest neighbour w
   const beta = library.getByRole('button', { name: 'Edit Status for Focus Beta' });
   const gamma = library.getByRole('button', { name: 'Edit Status for Focus Gamma' });
   await beta.click();
-  await page.getByRole('listbox', { name: 'Status for Focus Beta', exact: true }).getByRole('option', { name: 'Queued' }).click();
+  await page
+    .getByRole('listbox', { name: 'Status for Focus Beta', exact: true })
+    .getByRole('option', { name: 'Queued' })
+    .click();
   await expect(beta).toHaveCount(0);
   await expect(gamma).toBeFocused();
 });

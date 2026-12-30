@@ -125,7 +125,8 @@ export function formatCurrencyValue(
   } else {
     const { symbol, position, space } = currencyAffix(currency, locale || undefined);
     const sep = space ? ' ' : '';
-    body = position === 'suffix' ? `${formattedAbs}${sep}${symbol}` : `${symbol}${sep}${formattedAbs}`;
+    body =
+      position === 'suffix' ? `${formattedAbs}${sep}${symbol}` : `${symbol}${sep}${formattedAbs}`;
   }
   if (!negative) return body;
   return style === 'accounting' ? `(${body})` : `-${body}`;

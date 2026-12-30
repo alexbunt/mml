@@ -37,22 +37,24 @@ it.each([
   const dated = {
     ...entry,
     format,
-    metadata: format === 'movie'
-      ? { runtime: 100, releaseDate: '2020-01-01' }
-      : { airDate: '2020-01-01' }
+    metadata:
+      format === 'movie' ? { runtime: 100, releaseDate: '2020-01-01' } : { airDate: '2020-01-01' }
   } as CatalogEntry;
   const request = vi.fn(async () => Response.json({ overrides: {} }));
   const onupdated = vi.fn(async () => {});
   render(CatalogAdmin, { entry: dated, request, onupdated, onremoved: async () => {} });
   await fireEvent.click(screen.getByRole('button', { name: 'Correct shared details' }));
-  const input = await screen.findByLabelText(label) as HTMLInputElement;
+  const input = (await screen.findByLabelText(label)) as HTMLInputElement;
   expect(input.value).toBe('2020-01-01');
   await fireEvent.input(input, { target: { value: '' } });
   await fireEvent.click(screen.getByRole('button', { name: 'Save corrections' }));
   await vi.waitFor(() => expect(onupdated).toHaveBeenCalledOnce());
   expect(request).toHaveBeenCalledWith(
     `admin/catalog/${entry.id}/correction`,
-    expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ metadata: { [key]: null } }) })
+    expect.objectContaining({
+      method: 'PATCH',
+      body: JSON.stringify({ metadata: { [key]: null } })
+    })
   );
 });
 
