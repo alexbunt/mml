@@ -1206,3 +1206,100 @@ test.skipIf(!integration)(
   },
   20000
 );
+
+test.skipIf(!integration)(
+  '0031 promotes per-explorer column aliases to explorer_field_overrides and strips them from explorer configs',
+  async () => {
+    await withDisposableDb(async (dbName) => {
+      const sql = connectTo(dbName);
+      try {
+        const journal = JSON.parse(await readFile('drizzle/meta/_journal.json', 'utf8')) as {
+          entries: { tag: string }[];
+        };
+        for (const entry of journal.entries) {
+          if (entry.tag === '0031_explorer_field_aliases') break;
+          await execMigrationFile(sql, `drizzle/${entry.tag}.sql`);
+        }
+
+        const userId = 'user-0031';
+        const firstExplorerId = '11111111-1111-4111-8111-111111111111';
+        const secondExplorerId = '22222222-2222-4222-8222-222222222222';
+        const presetId = '33333333-3333-4333-8333-333333333333';
+
+        await sql`
+          INSERT INTO "user" ("id", "name", "email", "email_verified", "admin")
+          VALUES (${userId}, 'Alias User', 'alias@example.test', true, false)
+        `;
+        await sql`
+          INSERT INTO "explorer_field_overrides" ("user_id", "field_id", "enabled")
+          VALUES (${userId}, 'rating', false)
+        `;
+        const firstWorking = {
+          ...defaultExplorerDisplayConfig('table'),
+          tableSettings: {
+            columnOptions: {
+              rating: { alias: '  Score  ', align: 'right' },
+              status: { alias: 'State' }
+            }
+          }
+        };
+        const secondWorking = {
+          ...defaultExplorerDisplayConfig('table'),
+          tableSettings: {
+            columnOptions: {
+              rating: { alias: 'Stars' },
+              priority: { alias: 'Urgency', pin: 'left' }
+            }
+          }
+        };
+        await sql`
+          INSERT INTO "media_explorers" ("id", "user_id", "name", "position", "working", "version", "updated_at")
+          VALUES
+            (${firstExplorerId}, ${userId}, 'First', 1024, ${sql.json({ version: 5, query: defaultExplorerQueryConfig(), display: firstWorking })}, 1, '2026-12-20T00:00:00.000Z'),
+            (${secondExplorerId}, ${userId}, 'Second', 2048, ${sql.json({ version: 5, query: defaultExplorerQueryConfig(), display: secondWorking })}, 1, '2026-12-20T00:00:00.000Z')
+        `;
+        await sql`
+          INSERT INTO "explorer_presets" ("id", "user_id", "kind", "title", "title_key", "config")
+          VALUES (${presetId}, ${userId}, 'display', 'Custom table', 'custom table', ${sql.json(firstWorking)})
+        `;
+
+        await execMigrationFile(sql, 'drizzle/0031_explorer_field_aliases.sql');
+
+        const overrides = await sql`
+          SELECT "field_id", "enabled", "alias"
+          FROM "explorer_field_overrides"
+          WHERE "user_id" = ${userId}
+          ORDER BY "field_id"
+        `;
+        expect([...overrides]).toEqual([
+          { field_id: 'priority', enabled: null, alias: 'Urgency' },
+          { field_id: 'rating', enabled: false, alias: 'Score' },
+          { field_id: 'status', enabled: null, alias: 'State' }
+        ]);
+
+        const explorers = await sql`
+          SELECT "id", "working"
+          FROM "media_explorers"
+          WHERE "user_id" = ${userId}
+          ORDER BY "position"
+        `;
+        expect(explorerWorkingSchema.parse(explorers[0].working).display.tableSettings).toEqual({
+          columnOptions: { rating: { align: 'right' } }
+        });
+        expect(explorerWorkingSchema.parse(explorers[1].working).display.tableSettings).toEqual({
+          columnOptions: { priority: { pin: 'left' } }
+        });
+
+        const [preset] = await sql`
+          SELECT "config" FROM "explorer_presets" WHERE "id" = ${presetId}
+        `;
+        expect(explorerDisplayConfigSchema.parse(preset.config).tableSettings).toEqual({
+          columnOptions: { rating: { align: 'right' } }
+        });
+      } finally {
+        await sql.end();
+      }
+    });
+  },
+  20000
+);

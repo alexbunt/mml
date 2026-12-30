@@ -343,9 +343,9 @@ test.describe('Inline table editing', () => {
       library.getByRole('button', { name: 'Revert Priority for Inline fields' })
     ).toBeVisible();
 
-    const tagsButton = library.getByRole('button', { name: 'Edit Tag for Inline fields' });
+    const tagsButton = library.getByRole('button', { name: 'Edit Tags for Inline fields' });
     await tagsButton.click();
-    const tags = library.getByLabel('Tag for Inline fields', { exact: true });
+    const tags = library.getByLabel('Tags for Inline fields', { exact: true });
     await tags.fill('drama, mystery');
     await tags.press('Control+Enter');
     await expect(tagsButton).toContainText('drama');
@@ -366,13 +366,13 @@ test.describe('Inline table editing', () => {
     await page.getByRole('button', { name: 'Account menu', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Explorer fields', exact: true }).click();
     const fieldsDialog = page.getByRole('dialog', { name: 'Explorer fields' });
-    await fieldsDialog.getByRole('checkbox', { name: 'Progress minutes', exact: true }).check();
+    await fieldsDialog.getByRole('checkbox', { name: 'Progress (min)', exact: true }).check();
     await fieldsDialog.getByRole('button', { name: 'Close', exact: true }).click();
     const progressButton = library.getByRole('button', {
-      name: 'Edit Progress minutes for Inline runtime'
+      name: 'Edit Progress (min) for Inline runtime'
     });
     await progressButton.click();
-    const progress = library.getByLabel('Progress minutes for Inline runtime', { exact: true });
+    const progress = library.getByLabel('Progress (min) for Inline runtime', { exact: true });
     await progress.fill('91');
     await progress.press('Enter');
     await expect(library.getByText(/progress exceeds runtime/i)).toBeVisible();
@@ -505,11 +505,11 @@ test.describe('Inline table editing', () => {
     await page.getByRole('button', { name: 'Account menu', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Explorer fields', exact: true }).click();
     const fieldsDialog = page.getByRole('dialog', { name: 'Explorer fields' });
-    await fieldsDialog.getByRole('checkbox', { name: 'History started', exact: true }).check();
+    await fieldsDialog.getByRole('checkbox', { name: 'Started', exact: true }).check();
     await fieldsDialog.getByRole('button', { name: 'Close', exact: true }).click();
-    const button = library.getByRole('button', { name: 'Edit History started for Inline dates' });
+    const button = library.getByRole('button', { name: 'Edit Started for Inline dates' });
     await button.click();
-    const editor = library.getByRole('group', { name: 'Edit History started for Inline dates' });
+    const editor = library.getByRole('group', { name: 'Edit Started for Inline dates' });
     await editor.getByRole('button', { name: 'Add date' }).click();
     await editor.getByLabel('Start date').fill('2025-02-02');
     await editor.getByLabel('Finish date').fill('2025-02-01');
@@ -538,7 +538,7 @@ test.describe('Media Explorer persistence and presets', () => {
 
     const library = page.getByRole('region', { name: 'Library', exact: true });
     await library.getByRole('button', { name: 'Filters' }).click();
-    await library.getByLabel('Filter by tag').selectOption('sci-fi');
+    await library.getByLabel('Filter by tags').selectOption('sci-fi');
     await library.getByLabel('Sort field').selectOption('title');
     await setLayout(library, 'Table');
     await expect.poll(() => titles(page)).toEqual(['Arrival', 'Dune']);
@@ -550,7 +550,7 @@ test.describe('Media Explorer persistence and presets', () => {
     await expect(row.getByText('Selected', { exact: true })).toHaveCount(0);
     await presetAction(dialog, 'Science fiction', 'View settings');
     const settings = dialog.getByRole('region', { name: 'Settings for Science fiction' });
-    await expect(settings).toContainText('Tag');
+    await expect(settings).toContainText('Tags');
     await expect(settings).toContainText('sci-fi');
     await expect(settings).toContainText('Sort');
     await expect(settings).toContainText('Title');
@@ -611,7 +611,7 @@ test.describe('Media Explorer persistence and presets', () => {
       await expect(freshCopy.getByLabel('Search library')).toHaveValue('Arrival');
       await expect(freshCopy.locator('.filter-dot')).toBeVisible();
       await freshCopy.getByRole('button', { name: 'Filters' }).click();
-      await freshCopy.getByLabel('Filter by tag').selectOption('drama');
+      await freshCopy.getByLabel('Filter by tags').selectOption('drama');
       await freshCopy.getByRole('button', { name: 'Reset' }).click();
       await expect(freshCopy.getByLabel('Search library')).toHaveValue('');
       await expect(freshCopy.locator('.filter-dot')).toHaveCount(0);

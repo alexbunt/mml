@@ -35,6 +35,7 @@ export function defaultColumnTruncate(fieldId: string): boolean {
 
 export type ResolvedColumnPresentation = {
   label: string;
+  defaultLabel: string;
   hasAlias: boolean;
   align: TableColumnAlign;
   wrap: boolean;
@@ -51,7 +52,8 @@ export function resolveColumnPresentation(
   field: ExplorerField,
   option?: TableColumnOption
 ): ResolvedColumnPresentation {
-  const trimmedAlias = option?.alias?.trim() ?? '';
+  const defaultLabel = field.defaultLabel ?? field.label;
+  const hasAlias = Boolean(field.defaultLabel && field.defaultLabel !== field.label);
   const supportsTextFlow = !isGraphicalTableField(field.id);
   const align: TableColumnAlign = option?.align ?? 'left';
   const wrap = supportsTextFlow ? (option?.wrap ?? defaultColumnWrap(field.id)) : false;
@@ -59,8 +61,9 @@ export function resolveColumnPresentation(
   const pin = field.id === 'title' ? undefined : option?.pin;
   const effectivePin: TableColumnPin | null = field.id === 'title' ? 'left' : (pin ?? null);
   return {
-    label: trimmedAlias || field.label,
-    hasAlias: trimmedAlias.length > 0,
+    label: field.label,
+    defaultLabel,
+    hasAlias,
     align,
     wrap,
     truncate,
@@ -79,10 +82,6 @@ export function normalizeTableColumnOption(
 ): TableColumnOption | undefined {
   if (!raw) return undefined;
   const next: TableColumnOption = {};
-  if (typeof raw.alias === 'string') {
-    const trimmed = raw.alias.trim().slice(0, 60);
-    if (trimmed.length > 0) next.alias = trimmed;
-  }
   if (raw.align === 'center' || raw.align === 'right') {
     next.align = raw.align;
   }
@@ -126,7 +125,6 @@ export function normalizeTableSettings(settings: TableSettings): TableSettings {
 }
 
 export type ColumnOptionPatch = {
-  alias?: string | undefined;
   align?: TableColumnAlign | undefined;
   wrap?: boolean | undefined;
   truncate?: boolean | undefined;

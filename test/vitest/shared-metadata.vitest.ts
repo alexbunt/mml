@@ -183,8 +183,21 @@ it('requires an explicit surviving name for conflicting overrides', async () => 
   );
 });
 
-it('renames the selected identity', async () => {
-  const request = setup();
+it('renames the selected identity and notifies onupdated', async () => {
+  const onupdated = vi.fn();
+  const request = vi.fn(async (path: string, init?: RequestInit) => {
+    if (init) return Response.json({ id: 'first' });
+    return Response.json({
+      identities: path.includes('entryId=') ? [identity] : [identity, other]
+    });
+  });
+  render(SharedMetadata, {
+    entryId: 'entry',
+    request,
+    administrator: true,
+    classifications: [],
+    onupdated
+  });
   await selectIdentity();
   await fireEvent.input(screen.getByLabelText('Shared display name'), {
     target: { value: 'Renamed' }
@@ -198,6 +211,7 @@ it('renames the selected identity', async () => {
       })
     )
   );
+  await vi.waitFor(() => expect(onupdated).toHaveBeenCalledWith('franchise'));
 });
 
 it('reverts overrides and detaches only after confirmation', async () => {

@@ -1,6 +1,7 @@
-import { and, eq, inArray, or } from 'drizzle-orm';
+import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, lockAdvisory, type DbTransaction } from './db';
+import { catalog } from './movie-schema';
 import {
   metadataIdentities as identities,
   metadataSources as sources,
@@ -73,7 +74,8 @@ export async function importMetadata(
   guard?: (tx: DbTransaction) => Promise<boolean>
 ) {
   const records = z.array(metadataSourceSchema).parse(input);
-  return db.transaction(async (tx) => {
+  let touchedClassifications = records.some((record) => record.type === 'classification');
+  const imported = await db.transaction(async (tx) => {
     if (guard && !(await guard(tx))) return false;
     await lockMetadata(tx);
     const scopes = [
@@ -87,16 +89,21 @@ export async function importMetadata(
         .select({ id: sources.id })
         .from(sources)
         .where(and(eq(sources.provider, provider), eq(sources.scope, scope)));
-      if (old.length)
-        await tx.delete(relationships).where(
-          and(
-            eq(relationships.entryId, entryId),
-            inArray(
-              relationships.sourceId,
-              old.map((s) => s.id)
+      if (old.length) {
+        const deleted = await tx
+          .delete(relationships)
+          .where(
+            and(
+              eq(relationships.entryId, entryId),
+              inArray(
+                relationships.sourceId,
+                old.map((s) => s.id)
+              )
             )
           )
-        );
+          .returning({ type: relationships.type });
+        if (deleted.some((row) => row.type === 'classification')) touchedClassifications = true;
+      }
     }
     for (const record of records) {
       const [existing] = await tx
@@ -180,6 +187,14 @@ export async function importMetadata(
     }
     return true;
   });
+  if (imported && touchedClassifications) {
+    // Bump outside the shared-metadata transaction so lock ordering never inverts with catalog locks.
+    await db
+      .update(catalog)
+      .set({ revision: sql`${catalog.revision} + 1` })
+      .where(eq(catalog.id, entryId));
+  }
+  return imported;
 }
 
 export async function resolveMetadataId(tx: DbTransaction, id: string) {

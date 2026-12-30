@@ -69,7 +69,6 @@
       const field = fieldById.get(fieldId);
       const isTitle = mode === 'table' && fieldId === 'title';
       const option = mode === 'table' ? columnOptions?.[fieldId] : undefined;
-      const alias = option?.alias?.trim();
       const pin = isTitle ? 'left' : option?.pin;
       const disabledGlobally = Boolean(field && !isEnabled(field));
       return {
@@ -77,7 +76,7 @@
         index,
         field,
         label: field?.label ?? fieldId,
-        alias,
+        defaultLabel: field?.defaultLabel,
         pin,
         pinnedTitle: isTitle,
         disabledGlobally,
@@ -93,7 +92,10 @@
         field.id !== 'title' &&
         !activeSet.has(field.id) &&
         isEnabled(field) &&
-        (!term || `${field.label} ${field.id} ${field.cliFlag}`.toLowerCase().includes(term))
+        (!term ||
+          `${field.label} ${field.defaultLabel ?? ''} ${field.id} ${field.cliFlag}`
+            .toLowerCase()
+            .includes(term))
     );
     return categoryGroups
       .map(({ category, label }) => ({
@@ -289,7 +291,7 @@
                 (item.disabledGlobally || item.unavailable) && 'text-muted-foreground line-through'
               ]}
             >
-              {item.alias ? `${item.alias} (${item.label})` : item.label}
+              {item.defaultLabel ? `${item.label} (${item.defaultLabel})` : item.label}
             </span>
             {#if item.pin}
               <span class="shrink-0 text-[11px] text-muted-foreground">

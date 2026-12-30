@@ -218,6 +218,13 @@
       "when": 1798581492856,
       "tag": "0030_shocking_magma",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1798593522106,
+      "tag": "0031_explorer_field_aliases",
+      "breakpoints": true
     }
   ]
 }

@@ -24,7 +24,7 @@
   import type { CatalogEntry } from './catalog';
   import type { SeriesEntry, EpisodeEntry, SeriesRollup } from './tv';
   import type { LibraryEntry, Tracking } from './tracking';
-  import { groupLibrary } from './tracking';
+  import { groupLibrary, progressBound } from './tracking';
   import ExplorerCardItem, { type ExplorerResultRow } from './ExplorerCardItem.svelte';
   import ExplorerColumnMenu from './ExplorerColumnMenu.svelte';
   import ExplorerCustomFieldCell, { type CustomDraft } from './ExplorerCustomFieldCell.svelte';
@@ -103,7 +103,10 @@
   } from './explorer';
   import { mergeQuickFilterPredicates, parseQuickFilter } from './explorer-quick-filter';
   import type { ExplorerController } from './explorer-store.svelte';
-  import type { ExplorerFieldPreferences } from './explorer-field-preferences.svelte';
+  import {
+    applyExplorerFieldAliases,
+    type ExplorerFieldPreferences
+  } from './explorer-field-preferences.svelte';
 
   let {
     context,
@@ -207,7 +210,8 @@
   }
   const customDrafts = new SvelteMap<string, CustomDraft>();
 
-  const fieldById = $derived(new Map(context.fields.map((field) => [field.id, field])));
+  const effectiveContext = $derived(applyExplorerFieldAliases(context, fieldPreferences));
+  const fieldById = $derived(new Map(effectiveContext.fields.map((field) => [field.id, field])));
   const customDefById = $derived(
     new Map((library.customDefinitions ?? []).map((definition) => [definition.id, definition]))
   );
@@ -402,6 +406,47 @@
     if (id.startsWith('tracking.history.')) return 'history';
     if (id.startsWith('tracking.progress.') && id !== 'tracking.progress.format') return 'progress';
     return undefined;
+  }
+  function progressFieldMatchesFormat(fieldId: string, format: CatalogEntry['format']): boolean {
+    switch (fieldId) {
+      case 'tracking.progress.minutes':
+        return format === 'movie' || format === 'episode';
+      case 'tracking.progress.pages':
+        return format === 'volume' || format === 'chapter' || format === 'issue';
+      case 'tracking.progress.percentage':
+        return format === 'series' || format === 'season';
+      default:
+        return false;
+    }
+  }
+  function inlineFieldForEntry(
+    fieldId: string,
+    entry: CatalogEntry,
+    tracked: Tracking | null
+  ): InlineField | undefined {
+    const kind = inlineField(fieldId);
+    if (kind !== 'progress') return kind;
+    if (!progressFieldMatchesFormat(fieldId, entry.format)) return undefined;
+    if (
+      tracked?.status === 'completed' &&
+      entry.format !== 'series' &&
+      entry.format !== 'season' &&
+      progressBound(entry) !== null
+    ) {
+      return undefined;
+    }
+    return kind;
+  }
+  function rowCellMode(field: ExplorerField, entry: CatalogEntry, item: LibraryEntry | undefined) {
+    const tracked = item && trackedIds.has(item.entry.id) ? item.tracking : null;
+    const cellKind = inlineFieldForEntry(field.id, entry, tracked);
+    if (field.id === 'title') return { cellKind: undefined, cellReadOnly: false };
+    if (field.category === 'custom') {
+      const def = customDefinitionForField(field.id);
+      const applies = Boolean(def && customFieldApplies(def, entry.format));
+      return { cellKind: undefined, cellReadOnly: !applies };
+    }
+    return { cellKind, cellReadOnly: !cellKind };
   }
   function cellKey(entryId: string, field: InlineField) {
     return `${library.canonicalIdOf(entryId.toLowerCase())}:${field}`;
@@ -637,12 +682,21 @@
   const showTableThumbnails = $derived(Boolean(tableSettings.thumbnails));
   const tableFields = $derived(
     orderPinnedTableFields(
-      resolveTableFields(context.fields, tableSettings.columns, isEnabled, defaultTableInclude),
+      resolveTableFields(
+        effectiveContext.fields,
+        tableSettings.columns,
+        isEnabled,
+        defaultTableInclude
+      ),
       tableSettings.columnOptions
     )
   );
   const cardFields = $derived(
-    resolveCardFields(context.fields, controller.working.display.cardSettings.fields, isEnabled)
+    resolveCardFields(
+      effectiveContext.fields,
+      controller.working.display.cardSettings.fields,
+      isEnabled
+    )
   );
   const tableFieldIndexById = $derived(
     new Map(tableFields.map((field, index) => [field.id, index]))
@@ -737,7 +791,6 @@
         presentation,
         sticky: stickyOffsets.get(field.id),
         textFlowClass,
-        isReadOnly: field.id !== 'title' && !kind && field.category !== 'custom',
         sortInfo: sortInfoByField.get(field.id),
         groupInfo: groupInfoByField.get(field.id),
         grouped: groupInfoByField.has(field.id),
@@ -1085,7 +1138,7 @@
   function itemStatus(item: LibraryEntry) {
     return trackedIds.has(item.entry.id) ? displayStatus(item) : 'Untracked';
   }
-  const parsedSearch = $derived(parseQuickFilter(searchDraft, context.fields));
+  const parsedSearch = $derived(parseQuickFilter(searchDraft, effectiveContext.fields));
   const groupingFilters = $derived.by(() => {
     const base =
       activeFilter.op === 'all'
@@ -1110,7 +1163,7 @@
   );
   const result = $derived(
     queryExplorer({
-      context,
+      context: effectiveContext,
       moveLeadingThe,
       filters: {
         term: searchDraft,
@@ -1175,7 +1228,7 @@
       (!isGrid && activeSorts.some((sort) => sort.fieldId.startsWith('custom.'))) ||
       activeSorts.some((sort) => seriesDerivedFieldIds.has(sort.fieldId))
     ) {
-      sortExplorerRows(context, nextRows, activeSorts, rowEntry, moveLeadingThe);
+      sortExplorerRows(effectiveContext, nextRows, activeSorts, rowEntry, moveLeadingThe);
     }
     const limit = controller.working.query.limit;
     return limit == null || activeGroups.length ? nextRows : nextRows.slice(0, limit);
@@ -1689,7 +1742,7 @@
     controller.updateQuery({ search: value });
   }
   function handleSearchChange(nextRaw: string) {
-    const nextText = parseQuickFilter(nextRaw, context.fields).textTerm.slice(0, 200);
+    const nextText = parseQuickFilter(nextRaw, effectiveContext.fields).textTerm.slice(0, 200);
     searchOverride =
       nextRaw === nextText ? null : { controller, baseSearch: nextText, raw: nextRaw };
     setQuery(nextText);
@@ -1701,7 +1754,7 @@
     const nextFilter = mergeQuickFilterPredicates(activeFilter, predicates);
     const filterError = validateExplorerFilter(nextFilter);
     if (filterError) return filterError;
-    const nextText = parseQuickFilter(remainingRaw, context.fields).textTerm.slice(0, 200);
+    const nextText = parseQuickFilter(remainingRaw, effectiveContext.fields).textTerm.slice(0, 200);
     searchOverride =
       remainingRaw === nextText ? null : { controller, baseSearch: nextText, raw: remainingRaw };
     controller.updateQuery({ search: nextText, filter: nextFilter }, { immediate: true });
@@ -2087,7 +2140,7 @@
                 </span>
                 {@render customFieldCell(childField, child.entry, child.entry.id)}
               </div>
-            {:else if kind}
+            {:else if kind && inlineFieldForEntry(childField.id, child.entry, trackedIds.has(child.entry.id) ? child.tracking : null)}
               <div
                 class="grid gap-0.5"
                 data-inline-cell
@@ -2240,67 +2293,89 @@
   </div>
 {/snippet}
 
+{#snippet tableCell(
+  col: (typeof tableColumnsMeta)[number],
+  row: ResultRow,
+  rowId: string,
+  rowIndex: number,
+  item: LibraryEntry | undefined,
+  mode: ReturnType<typeof rowCellMode>
+)}
+  <td
+    role="cell"
+    aria-colindex={col.colIndex + 1}
+    data-align={col.presentation.align}
+    data-pin={col.sticky?.side}
+    class={[
+      col.textFlowClass,
+      {
+        editing:
+          Boolean(mode.cellKind || col.field.category === 'custom') &&
+          editingCell?.rowId === rowId &&
+          editingCell.fieldId === col.field.id,
+        'cell-readonly': mode.cellReadOnly,
+        'cell-col-dragging': draggingColumn === col.field.id,
+        'col-pinned-left': col.sticky?.side === 'left',
+        'col-pinned-right': col.sticky?.side === 'right',
+        'col-pinned-left-edge': col.sticky?.side === 'left' && col.sticky.edge,
+        'col-pinned-right-edge': col.sticky?.side === 'right' && col.sticky.edge,
+        'cell-pulse-saved':
+          cellPulseFor(mode.cellKind, (item ?? draftFor(row.root)).entry.id) === 'saved',
+        'cell-pulse-reverted':
+          cellPulseFor(mode.cellKind, (item ?? draftFor(row.root)).entry.id) === 'reverted'
+      }
+    ]}
+    style:left={col.sticky?.side === 'left' ? `${col.sticky.offset}px` : undefined}
+    style:right={col.sticky?.side === 'right' ? `${col.sticky.offset}px` : undefined}
+    style:translate={draggingColumn === col.field.id ? `${dragOffsetX}px 0px` : undefined}
+    tabindex="-1"
+    data-inline-cell
+    data-row-id={rowId}
+    data-field-id={col.field.id}
+    onkeydown={(event) => navigateCell(event, rowId, col.field.id)}
+  >
+    {#if col.field.id === 'title'}
+      {@render tableTitle(row, describeTableTitle(row), col.presentation.align)}
+    {:else if col.field.category === 'custom'}
+      {@render customFieldCell(
+        col.field,
+        item?.entry ?? row.root,
+        rowId,
+        rowIndex,
+        col.presentation.align
+      )}
+    {:else if mode.cellKind}
+      {@render inlineFieldControl(
+        mode.cellKind,
+        col.field,
+        rowId,
+        item ?? draftFor(row.root),
+        inlineCellState(mode.cellKind, item ?? draftFor(row.root), item),
+        inlineCellValue(col.field, mode.cellKind, row, item),
+        rowIndex,
+        col.presentation.align
+      )}
+    {:else}
+      {@render readonlyCell(fieldValue(col.field, row, item))}
+    {/if}
+  </td>
+{/snippet}
+
 {#snippet tableCells(
   row: ResultRow,
   rowId: string,
   rowIndex: number,
   item: LibraryEntry | undefined
 )}
-  {#each tableColumnsMeta as { field, colIndex, kind, isReadOnly, presentation, sticky, textFlowClass } (field.id)}
-    <td
-      role="cell"
-      aria-colindex={colIndex + 1}
-      data-align={presentation.align}
-      data-pin={sticky?.side}
-      class={[
-        textFlowClass,
-        {
-          editing: editingCell?.rowId === rowId && editingCell.fieldId === field.id,
-          'cell-readonly': isReadOnly,
-          'cell-col-dragging': draggingColumn === field.id,
-          'col-pinned-left': sticky?.side === 'left',
-          'col-pinned-right': sticky?.side === 'right',
-          'col-pinned-left-edge': sticky?.side === 'left' && sticky.edge,
-          'col-pinned-right-edge': sticky?.side === 'right' && sticky.edge,
-          'cell-pulse-saved': cellPulseFor(kind, (item ?? draftFor(row.root)).entry.id) === 'saved',
-          'cell-pulse-reverted':
-            cellPulseFor(kind, (item ?? draftFor(row.root)).entry.id) === 'reverted'
-        }
-      ]}
-      style:left={sticky?.side === 'left' ? `${sticky.offset}px` : undefined}
-      style:right={sticky?.side === 'right' ? `${sticky.offset}px` : undefined}
-      style:translate={draggingColumn === field.id ? `${dragOffsetX}px 0px` : undefined}
-      tabindex="-1"
-      data-inline-cell
-      data-row-id={rowId}
-      data-field-id={field.id}
-      onkeydown={(event) => navigateCell(event, rowId, field.id)}
-    >
-      {#if field.id === 'title'}
-        {@render tableTitle(row, describeTableTitle(row), presentation.align)}
-      {:else if field.category === 'custom'}
-        {@render customFieldCell(
-          field,
-          item?.entry ?? row.root,
-          rowId,
-          rowIndex,
-          presentation.align
-        )}
-      {:else if kind}
-        {@render inlineFieldControl(
-          kind,
-          field,
-          rowId,
-          item ?? draftFor(row.root),
-          inlineCellState(kind, item ?? draftFor(row.root), item),
-          inlineCellValue(field, kind, row, item),
-          rowIndex,
-          presentation.align
-        )}
-      {:else}
-        {@render readonlyCell(fieldValue(field, row, item))}
-      {/if}
-    </td>
+  {#each tableColumnsMeta as col (col.field.id)}
+    {@render tableCell(
+      col,
+      row,
+      rowId,
+      rowIndex,
+      item,
+      rowCellMode(col.field, item?.entry ?? row.root, item)
+    )}
   {/each}
 {/snippet}
 
@@ -2363,7 +2438,7 @@
         title={col.sortInfo
           ? `Sorted ${col.sortInfo.direction === 'asc' ? 'ascending' : 'descending'} · Click to change, Shift+click to multi-sort`
           : col.presentation.hasAlias
-            ? `${col.field.label} · Click to sort · Shift+click to multi-sort`
+            ? `${col.presentation.defaultLabel} · Click to sort · Shift+click to multi-sort`
             : 'Click to sort · Shift+click to multi-sort'}
         onclick={(event) => {
           if (suppressHeaderClick) {
@@ -2545,7 +2620,7 @@
   <ExplorerStatusBar
     {variant}
     {countText}
-    {context}
+    context={effectiveContext}
     query={controller.working.query}
     onOpenFilters={() => (activePanel = 'filters')}
     onClearSelection={() => controller.updateQuery({ selectedIds: null }, { immediate: true })}
@@ -2683,7 +2758,7 @@
   >
     <ExplorerSearchInput
       value={searchDraft}
-      fields={context.fields}
+      fields={effectiveContext.fields}
       {isEnabled}
       onchange={handleSearchChange}
       oncommit={handleSearchCommit}
@@ -2730,7 +2805,7 @@
 {#if activePanel === 'display'}
   <ExplorerDisplayPanel
     {controller}
-    {context}
+    context={effectiveContext}
     {displayPresets}
     {isEnabled}
     defaultColumnInclude={defaultTableInclude}
@@ -2743,7 +2818,7 @@
 {#if activePanel === 'filters'}
   <ExplorerFilterPanel
     {controller}
-    {context}
+    context={effectiveContext}
     {filterPresets}
     {filtersModified}
     {isEnabled}

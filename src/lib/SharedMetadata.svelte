@@ -36,13 +36,15 @@
     request,
     administrator,
     editing = true,
-    classifications
+    classifications,
+    onupdated
   }: {
     entryId: string;
     request: Library['request'];
     administrator: boolean;
     editing?: boolean;
     classifications: string[];
+    onupdated?: (type: string) => void;
   } = $props();
   let canManage = $derived(administrator && editing);
   const uid = $props.id();
@@ -221,6 +223,7 @@
 
   async function mutate(action: Record<string, unknown>) {
     if (pending) return;
+    const mutatedType = identity?.type;
     const current = ++generation;
     pending = true;
     error = '';
@@ -261,6 +264,7 @@
         open = false;
       }
       status = 'Shared metadata updated.';
+      if (mutatedType) onupdated?.(mutatedType);
     } catch (cause) {
       if (current === generation)
         error = cause instanceof Error ? cause.message : 'Could not update shared metadata.';

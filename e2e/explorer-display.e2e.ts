@@ -92,11 +92,11 @@ test('empty and small results remain usable across display changes and reset', a
     .toEqual(['Display Alpha', 'Display Beta']);
   await expect(page.getByRole('columnheader', { name: 'Title' })).toBeVisible();
   await expect(page.getByRole('columnheader', { name: 'Status' })).toBeVisible();
-  await expect(page.getByRole('columnheader', { name: 'Progress minutes' })).toBeHidden();
+  await expect(page.getByRole('columnheader', { name: 'Progress (min)' })).toBeHidden();
   const fieldsDialog = await openGlobalFields(page);
-  await fieldsDialog.getByRole('checkbox', { name: 'Progress minutes', exact: true }).check();
+  await fieldsDialog.getByRole('checkbox', { name: 'Progress (min)', exact: true }).check();
   await fieldsDialog.getByRole('button', { name: 'Close', exact: true }).click();
-  await expect(page.getByRole('columnheader', { name: 'Progress minutes' })).toBeVisible();
+  await expect(page.getByRole('columnheader', { name: 'Progress (min)' })).toBeVisible();
   await expect(page.getByRole('columnheader', { name: 'Rating' })).toBeVisible();
   await page.getByRole('button', { name: 'Open Display Alpha' }).click();
   const editor = page.getByRole('dialog', { name: 'Edit movie' });
@@ -166,7 +166,7 @@ test('uses favourite, tracked and runtime across rules, sorts and table columns'
   ]);
   await page.getByLabel('Search library').fill(prefix);
   const fieldsDialog = await openGlobalFields(page);
-  await fieldsDialog.getByRole('checkbox', { name: 'Metadata runtime', exact: true }).check();
+  await fieldsDialog.getByRole('checkbox', { name: 'Runtime', exact: true }).check();
   await fieldsDialog.getByRole('button', { name: 'Close', exact: true }).click();
   await ensureFiltersOpen(page);
   await expect(page.getByLabel('Filter by tracked')).toHaveValue('true');
@@ -188,7 +188,7 @@ test('uses favourite, tracked and runtime across rules, sorts and table columns'
   await expect(titles).toHaveText([beta, gamma]);
   await setLayout(page, 'Table');
   const table = page.getByRole('table');
-  for (const name of ['Tracked', 'Favourite', 'Metadata runtime']) {
+  for (const name of ['Tracked', 'Favourite', 'Runtime']) {
     await expect(table.getByRole('columnheader', { name, exact: true })).toBeVisible();
   }
   await expect(
@@ -760,7 +760,7 @@ test('customizes table pinning while scrolling, aliases, fit-to-contents, densit
   await expect(statusBar.getByRole('button', { name: 'Tracked: Yes', exact: true })).toBeVisible();
   await expect(
     statusBar.getByRole('button', {
-      name: 'Sort by Recent descending, flip direction',
+      name: 'Sort by Last updated descending, flip direction',
       exact: true
     })
   ).toBeVisible();
@@ -815,17 +815,21 @@ test('customizes table pinning while scrolling, aliases, fit-to-contents, densit
   await menu.getByRole('button', { name: 'Close column options', exact: true }).click();
   await expect(table.locator('td[data-field-id="status"]').first()).toHaveClass(/cell-flow-wrap/);
 
-  // Alias Rating -> Score, align right, pin right; verify incompatible wrap/truncate hidden.
-  const ratingHeader = table.getByRole('columnheader', { name: 'Rating', exact: true });
-  await ratingHeader.hover();
-  await table.getByRole('button', { name: 'Column options for Rating', exact: true }).click();
-  menu = page.getByRole('dialog', { name: 'Column options for Rating', exact: true });
+  // Set global alias Rating -> Score via Explorer fields modal, then align right and pin right.
+  const fieldsDialog = await openGlobalFields(page);
+  const ratingAliasInput = fieldsDialog.getByLabel('Alias for Rating', { exact: true });
+  await ratingAliasInput.fill('Score');
+  await ratingAliasInput.press('Enter');
+  await fieldsDialog.getByRole('button', { name: 'Close', exact: true }).click();
+
+  const scoreHeader = table.getByRole('columnheader', { name: 'Score', exact: true });
+  await expect(scoreHeader).toBeVisible();
+  await scoreHeader.hover();
+  await table.getByRole('button', { name: 'Column options for Score', exact: true }).click();
+  menu = page.getByRole('dialog', { name: 'Column options for Score', exact: true });
+  await expect(menu.getByLabel('Heading alias')).toHaveCount(0);
   await expect(menu.getByLabel('Wrap text')).toHaveCount(0);
   await expect(menu.getByLabel('Truncate')).toHaveCount(0);
-  const aliasInput = menu.getByLabel('Heading alias');
-  await aliasInput.fill('Score');
-  await aliasInput.press('Enter');
-  menu = page.getByRole('dialog', { name: 'Column options for Score', exact: true });
   await menu
     .getByRole('group', { name: 'Text alignment' })
     .getByRole('button', { name: 'Right', exact: true })
@@ -836,8 +840,6 @@ test('customizes table pinning while scrolling, aliases, fit-to-contents, densit
     .click();
   await menu.getByRole('button', { name: 'Close column options', exact: true }).click();
 
-  const scoreHeader = table.getByRole('columnheader', { name: 'Score', exact: true });
-  await expect(scoreHeader).toBeVisible();
   await expect(scoreHeader).toHaveAttribute('data-align', 'right');
   await expect(scoreHeader).toHaveAttribute('data-pin', 'right');
   await expect(columnsDetails.locator('summary')).toContainText('3 pinned');
@@ -882,12 +884,12 @@ test('customizes table pinning while scrolling, aliases, fit-to-contents, densit
   expect(Math.abs(pinnedScoreAfter.x - pinnedScoreBefore.x)).toBeLessThan(2);
   expect(priorityBefore.x - priorityAfter.x).toBeGreaterThan(40);
 
-  // Local alias does not mutate underlying field definitions in Filters or Cards.
+  // Global alias applies across Filters and Table/Cards too.
   await ensureFiltersOpen(page);
-  await expect(page.getByLabel('Sort field').locator('option', { hasText: 'Rating' })).toHaveCount(
+  await expect(page.getByLabel('Sort field').locator('option', { hasText: 'Score' })).toHaveCount(
     1
   );
-  await expect(page.getByLabel('Sort field').locator('option', { hasText: 'Score' })).toHaveCount(
+  await expect(page.getByLabel('Sort field').locator('option', { hasText: 'Rating' })).toHaveCount(
     0
   );
 
@@ -926,20 +928,30 @@ test('customizes table pinning while scrolling, aliases, fit-to-contents, densit
     )
   ).toBeLessThan(4);
 
-  // Reset table defaults clears pins, aliases, density, thumbnails, and fitted widths.
+  // Reset table defaults clears pins, density, thumbnails, and fitted widths while preserving global aliases.
   const reloadedPanel = await ensureDisplayOpen(page);
   await reloadedPanel.getByRole('button', { name: 'Reset table defaults', exact: true }).click();
   await expect(reloadedTable).toHaveAttribute('data-density', 'comfortable');
   await expect(reloadedTable.locator('.table-thumb')).toHaveCount(0);
+  await expect(
+    reloadedTable.getByRole('columnheader', { name: 'Score', exact: true })
+  ).toBeVisible();
+  await expect(
+    reloadedPanel.locator('details').filter({ hasText: 'Columns ·' }).locator('summary')
+  ).toContainText('1 pinned');
+
+  // Clearing the global alias in Explorer fields restores Rating.
+  const resetFieldsDialog = await openGlobalFields(page);
+  await resetFieldsDialog
+    .getByRole('button', { name: 'Clear alias for Rating', exact: true })
+    .click();
+  await resetFieldsDialog.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(
     reloadedTable.getByRole('columnheader', { name: 'Rating', exact: true })
   ).toBeVisible();
   await expect(reloadedTable.getByRole('columnheader', { name: 'Score', exact: true })).toHaveCount(
     0
   );
-  await expect(
-    reloadedPanel.locator('details').filter({ hasText: 'Columns ·' }).locator('summary')
-  ).toContainText('1 pinned');
 });
 
 test('heading menu supports sort, grouping, column sizing/reset/hide, keyboard focus, and reload persistence', async ({
@@ -1083,21 +1095,18 @@ test('heading menu supports sort, grouping, column sizing/reset/hide, keyboard f
     .poll(async () => Math.abs((await titleHeader.boundingBox())!.width - titleWidthBefore))
     .toBeLessThan(8);
 
-  // Alias + right-align Priority, reset column back to defaults, then hide Priority.
+  // Right-align Priority, reset column back to defaults, then hide Priority.
   await firstTable()
     .getByRole('button', { name: 'Column options for Priority', exact: true })
     .focus();
   await page.keyboard.press('Enter');
   menu = page.getByRole('dialog', { name: 'Column options for Priority', exact: true });
-  await menu.getByLabel('Heading alias').fill('Urgency');
-  await menu.getByLabel('Heading alias').press('Enter');
-  menu = page.getByRole('dialog', { name: 'Column options for Urgency', exact: true });
   await menu
     .getByRole('group', { name: 'Text alignment' })
     .getByRole('button', { name: 'Right', exact: true })
     .click();
   await expect(
-    firstTable().getByRole('columnheader', { name: 'Urgency', exact: true })
+    firstTable().getByRole('columnheader', { name: 'Priority', exact: true })
   ).toHaveAttribute('data-align', 'right');
   await menu.getByRole('button', { name: 'Reset column', exact: true }).click();
   await expect(

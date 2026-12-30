@@ -145,19 +145,8 @@
     }
   });
 
-  let aliasDraft = $state('');
-  let lastSyncedAlias = '';
-  $effect(() => {
-    const incoming = presentation.hasAlias ? presentation.label : '';
-    if (incoming !== lastSyncedAlias) {
-      lastSyncedAlias = incoming;
-      aliasDraft = incoming;
-    }
-  });
-
   let position = $state({ top: 0, left: 8 });
   let popoverEl = $state<HTMLDivElement | null>(null);
-  let closing = false;
 
   const textFlowSummary = $derived(
     presentation.wrap
@@ -202,8 +191,6 @@
     const onPointerDown = (event: PointerEvent) => {
       if (!(event.target instanceof Node)) return;
       if (!node.contains(event.target) && !anchor.contains(event.target)) {
-        commitAlias();
-        closing = true;
         onClose(false);
       }
     };
@@ -211,7 +198,6 @@
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        closing = true;
         onClose(true);
       }
     };
@@ -279,36 +265,14 @@
       filterError = err;
       return;
     }
-    closing = true;
     onClose(true);
   }
 
-  function commitAlias() {
-    if (closing) return;
-    const trimmed = aliasDraft.trim().slice(0, 60);
-    const current = presentation.hasAlias ? presentation.label : '';
-    aliasDraft = trimmed;
-    lastSyncedAlias = trimmed;
-    if (trimmed !== current) {
-      onChangeOption({ alias: trimmed || undefined });
-    }
-  }
-
-  function clearAlias() {
-    aliasDraft = '';
-    lastSyncedAlias = '';
-    if (presentation.hasAlias) onChangeOption({ alias: undefined });
-  }
-
   function closeWithFocus() {
-    commitAlias();
-    closing = true;
     onClose(true);
   }
 
   function runAndClose(action: () => void, restoreFocus = true) {
-    commitAlias();
-    closing = true;
     action();
     onClose(restoreFocus);
   }
@@ -342,7 +306,7 @@
       </strong>
       {#if presentation.hasAlias}
         <span class="block truncate text-[11.5px] text-muted-foreground">
-          Field: {field.label}
+          Field: {presentation.defaultLabel}
         </span>
       {/if}
     </div>
@@ -546,7 +510,6 @@
           size="xs"
           class="h-auto px-1 text-xs"
           onclick={() => {
-            closing = true;
             onClose(false);
             onOpenFilters();
           }}
@@ -674,36 +637,6 @@
   {/if}
 
   <Separator />
-
-  <form
-    class="grid gap-1"
-    onsubmit={(event) => {
-      event.preventDefault();
-      commitAlias();
-    }}
-  >
-    <div class="flex items-center justify-between gap-2">
-      <Label for="{id}-alias" class="text-xs text-muted-foreground">Heading alias</Label>
-      {#if presentation.hasAlias || aliasDraft.trim().length > 0}
-        <button
-          type="button"
-          class="text-[11.5px] font-medium text-muted-foreground hover:text-foreground"
-          onclick={clearAlias}
-        >
-          Clear
-        </button>
-      {/if}
-    </div>
-    <Input
-      id="{id}-alias"
-      type="text"
-      maxlength={60}
-      placeholder={field.label}
-      class="h-8 bg-card text-base sm:text-[13px]"
-      bind:value={aliasDraft}
-      onblur={commitAlias}
-    />
-  </form>
 
   <div class="grid gap-1">
     <span class="text-xs font-medium text-muted-foreground" aria-hidden="true">Alignment</span>

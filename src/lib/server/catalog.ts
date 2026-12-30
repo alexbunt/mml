@@ -41,6 +41,11 @@ import {
   fetchJobs,
   tracking
 } from './movie-schema';
+import {
+  metadataIdentities,
+  metadataRelationships,
+  metadataSources
+} from './metadata-schema';
 import { enqueueFetchJobs, PRIORITY_IMPORT } from './fetch-queue';
 import type { TmdbEpisodeDetail, TmdbSeasonDetail, TmdbSeriesDetail } from './tmdb';
 
@@ -81,6 +86,47 @@ const aggregatedEditions = sql<Edition[]>`coalesce(
    '[]'::jsonb
  )`;
 
+const aggregatedClassifications = sql<string[]>`case when ${catalog.corrections} ? 'classifications' then
+  array(select jsonb_array_elements_text(${catalog.corrections}->'classifications'))
+else
+  coalesce(
+    array(
+      select name
+      from (
+        select distinct on (lower(name)) name, ord, tie
+        from (
+          select
+            btrim(coalesce(
+              mi.override_name,
+              (
+                select primary_source.name
+                from metadata_sources primary_source
+                where primary_source.identity_id = mi.id
+                order by primary_source.linked_at asc, primary_source.id asc
+                limit 1
+              )
+            )) as name,
+            0 as ord,
+            to_char(min(ms.linked_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') || ':' || mi.id::text as tie
+          from metadata_relationships mr
+          join metadata_sources ms on ms.id = mr.source_id
+          join metadata_identities mi on mi.id = ms.identity_id
+          where mr.entry_id = ${outerCatalogId}
+            and mr.type = 'classification'
+          group by mi.id, mi.override_name
+          union all
+          select btrim(c.name) as name, 1 as ord, lpad(c.pos::text, 10, '0') as tie
+          from unnest(${catalog.classifications}) with ordinality as c(name, pos)
+        ) combined
+        where name is not null and name <> ''
+        order by lower(name), ord asc, tie asc
+      ) deduped
+      order by ord asc, tie asc
+    ),
+    '{}'::text[]
+  )
+end`;
+
 const rawCatalogBaseColumns = {
   id: catalog.id,
   format: catalog.format,
@@ -92,8 +138,9 @@ const rawCatalogBaseColumns = {
   metadata: catalog.metadata
 };
 
-export const catalogBaseColumns = {
-  ...rawCatalogBaseColumns,
+const catalogScalarColumns = {
+  id: catalog.id,
+  format: catalog.format,
   title: sql<string>`case when ${catalog.corrections} ? 'title' then ${catalog.corrections}->>'title' else ${catalog.title} end`,
   year: sql<
     number | null
@@ -102,12 +149,17 @@ export const catalogBaseColumns = {
     string | null
   >`case when ${catalog.corrections} ? 'poster' then ${catalog.corrections}->>'poster' else ${catalog.poster} end`,
   overview: sql<string>`case when ${catalog.corrections} ? 'overview' then ${catalog.corrections}->>'overview' else ${catalog.overview} end`,
-  classifications: sql<
-    string[]
-  >`case when ${catalog.corrections} ? 'classifications' then array(select jsonb_array_elements_text(${catalog.corrections}->'classifications')) else ${catalog.classifications} end`,
   metadata: sql<
     CatalogEntry['metadata']
   >`${catalog.metadata} || coalesce(${catalog.corrections}->'metadata', '{}'::jsonb)`
+};
+
+export const catalogBaseColumns = {
+  ...catalogScalarColumns,
+  classifications: sql<
+    string[]
+  >`case when ${catalog.corrections} ? 'classifications' then array(select jsonb_array_elements_text(${catalog.corrections}->'classifications')) else ${catalog.classifications} end`,
+  classificationsOverridden: sql<boolean>`(${catalog.corrections} ? 'classifications')`
 };
 
 export type CatalogBaseRow = {
@@ -118,24 +170,50 @@ export type CatalogBaseRow = {
   poster: string | null;
   overview: string;
   classifications: string[];
+  classificationsOverridden?: boolean;
   metadata: CatalogEntry['metadata'];
 };
 
 export const catalogEntryColumns = {
-  ...catalogBaseColumns,
+  ...catalogScalarColumns,
+  classifications: aggregatedClassifications,
   references: aggregatedReferences,
   editions: aggregatedEditions
 };
 
+function mergeClassifications(shared: readonly string[], stored: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const list of [shared, stored]) {
+    for (const raw of list) {
+      const value = raw.trim();
+      if (!value) continue;
+      const key = value.toLocaleLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(value);
+    }
+  }
+  return merged;
+}
+
 export async function hydrateCatalogEntries(
   tx: DbExecutor,
   rows: readonly CatalogBaseRow[],
-  options?: { fullTable?: boolean }
+  options?: { fullTable?: boolean; includeSharedClassifications?: boolean }
 ): Promise<CatalogEntry[]> {
   if (!rows.length) return [];
   const fullTable = options?.fullTable ?? false;
+  const includeSharedClassifications = options?.includeSharedClassifications ?? true;
   const ids = fullTable ? undefined : [...new Set(rows.map((row) => row.id))];
-  const [refRows, editionRows] = await Promise.all([
+  const classificationName = sql<string>`coalesce(${metadataIdentities.overrideName}, (
+    select primary_source.name
+    from metadata_sources primary_source
+    where primary_source.identity_id = ${metadataIdentities.id}
+    order by primary_source.linked_at asc, primary_source.id asc
+    limit 1
+  ))`;
+  const [refRows, editionRows, classificationRows] = await Promise.all([
     ids
       ? tx
           .select({
@@ -187,7 +265,35 @@ export async function hydrateCatalogEntries(
             identifiers: editions.identifiers
           })
           .from(editions)
-          .orderBy(asc(editions.id))
+          .orderBy(asc(editions.id)),
+    !includeSharedClassifications
+      ? Promise.resolve([])
+      : ids
+        ? tx
+            .select({
+              entryId: metadataRelationships.entryId,
+              name: classificationName
+            })
+            .from(metadataRelationships)
+            .innerJoin(metadataSources, eq(metadataRelationships.sourceId, metadataSources.id))
+            .innerJoin(metadataIdentities, eq(metadataSources.identityId, metadataIdentities.id))
+            .where(
+              and(
+                eq(metadataRelationships.type, 'classification'),
+                inArray(metadataRelationships.entryId, ids)
+              )
+            )
+            .orderBy(asc(metadataSources.linkedAt), asc(metadataIdentities.id))
+        : tx
+            .select({
+              entryId: metadataRelationships.entryId,
+              name: classificationName
+            })
+            .from(metadataRelationships)
+            .innerJoin(metadataSources, eq(metadataRelationships.sourceId, metadataSources.id))
+            .innerJoin(metadataIdentities, eq(metadataSources.identityId, metadataIdentities.id))
+            .where(eq(metadataRelationships.type, 'classification'))
+            .orderBy(asc(metadataSources.linkedAt), asc(metadataIdentities.id))
   ]);
 
   const refsByEntry = new Map<string, ProviderReference[]>();
@@ -220,14 +326,28 @@ export async function hydrateCatalogEntries(
     });
   }
 
-  return rows.map(
-    (row) =>
-      ({
-        ...row,
-        references: refsByEntry.get(row.id) ?? [],
-        editions: editionsByEntry.get(row.id) ?? []
-      }) as CatalogEntry
-  );
+  const classificationsByEntry = new Map<string, string[]>();
+  for (const row of classificationRows) {
+    if (!row.name) continue;
+    let list = classificationsByEntry.get(row.entryId);
+    if (!list) {
+      list = [];
+      classificationsByEntry.set(row.entryId, list);
+    }
+    list.push(row.name);
+  }
+
+  return rows.map(({ classificationsOverridden, ...row }) => {
+    const shared = classificationsOverridden ? undefined : classificationsByEntry.get(row.id);
+    return {
+      ...row,
+      classifications: shared?.length
+        ? mergeClassifications(shared, row.classifications)
+        : row.classifications,
+      references: refsByEntry.get(row.id) ?? [],
+      editions: editionsByEntry.get(row.id) ?? []
+    } as CatalogEntry;
+  });
 }
 
 export const trackingColumns = {
@@ -314,7 +434,7 @@ export async function findCatalogClaims(
     .select(rawCatalogBaseColumns)
     .from(catalog)
     .where(inArray(catalog.id, [...matchedIds]));
-  return hydrateCatalogEntries(tx, rows);
+  return hydrateCatalogEntries(tx, rows, { includeSharedClassifications: false });
 }
 
 const identityConflict = { message: mergeConflictMessage, status: 409 } as const;

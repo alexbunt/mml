@@ -1,7 +1,16 @@
 import { expect, test } from 'bun:test';
 import { eq, inArray } from 'drizzle-orm';
 import { POST as metadataAdmin } from '../src/routes/api/admin/metadata/+server';
+import {
+  DELETE as revertCorrection,
+  PATCH as patchCorrection
+} from '../src/routes/api/admin/catalog/[id]/correction/+server';
 import { GET as metadataGet } from '../src/routes/api/metadata/+server';
+import {
+  catalogBaseColumns,
+  catalogEntryColumns,
+  hydrateCatalogEntries
+} from '../src/lib/server/catalog';
 import { db } from '../src/lib/server/db';
 import { catalog, tracking } from '../src/lib/server/movie-schema';
 import { administration, user } from '../src/lib/server/auth-schema';
@@ -197,6 +206,118 @@ test.skipIf(process.env.MML_INTEGRATION !== 'true')(
       rows.forEach((r) => identityIds.add(r.identityId));
       expect(rows).toHaveLength(2);
       expect(rows[0].identityId).not.toBe(rows[1].identityId);
+
+      // Shared classification identities surface in both hydrated and single-entry catalog reads,
+      // bump catalog.revision on import/rename, and respect explicit catalog corrections.
+      const sciFiName = `${token}-sci-fi`;
+      const adventureName = `${token}-adventure`;
+      const renamedSciFi = `${token}-scifi-curated`;
+      const beforeRev = (
+        await db
+          .select({ revision: catalog.revision })
+          .from(catalog)
+          .where(eq(catalog.id, entries[1]))
+      )[0].revision;
+      await importMetadata(entries[1], [
+        {
+          type: 'classification',
+          provider,
+          scope: 'movie-genre',
+          externalId: '878',
+          name: sciFiName,
+          relationships: [{ role: 'genre' }]
+        },
+        {
+          type: 'classification',
+          provider,
+          scope: 'movie-genre',
+          externalId: '12',
+          name: adventureName,
+          relationships: [{ role: 'genre' }]
+        }
+      ]);
+      const genreSources = await db.select().from(sources).where(eq(sources.provider, provider));
+      const sciFi = genreSources.find((s) => s.externalId === '878')!;
+      const adventure = genreSources.find((s) => s.externalId === '12')!;
+      identityIds.add(sciFi.identityId);
+      identityIds.add(adventure.identityId);
+      const afterImportRev = (
+        await db
+          .select({ revision: catalog.revision })
+          .from(catalog)
+          .where(eq(catalog.id, entries[1]))
+      )[0].revision;
+      expect(afterImportRev).toBeGreaterThan(beforeRev);
+
+      const [singleEntry] = await db
+        .select(catalogEntryColumns)
+        .from(catalog)
+        .where(eq(catalog.id, entries[1]));
+      const [hydratedEntry] = await hydrateCatalogEntries(
+        db,
+        await db.select(catalogBaseColumns).from(catalog).where(eq(catalog.id, entries[1]))
+      );
+      expect(singleEntry.classifications).toEqual([sciFiName, adventureName]);
+      expect(hydratedEntry.classifications).toEqual([sciFiName, adventureName]);
+
+      expect(
+        (
+          await metadataAdmin({
+            locals: { user: { id: token } },
+            request: new Request('http://localhost/api/admin/metadata', {
+              method: 'POST',
+              body: JSON.stringify({ action: 'rename', id: sciFi.identityId, name: renamedSciFi })
+            })
+          } as unknown as Parameters<typeof metadataAdmin>[0])
+        ).status
+      ).toBe(200);
+      const afterRenameRev = (
+        await db
+          .select({ revision: catalog.revision })
+          .from(catalog)
+          .where(eq(catalog.id, entries[1]))
+      )[0].revision;
+      expect(afterRenameRev).toBeGreaterThan(afterImportRev);
+      const [renamedSingle] = await db
+        .select(catalogEntryColumns)
+        .from(catalog)
+        .where(eq(catalog.id, entries[1]));
+      const [renamedHydrated] = await hydrateCatalogEntries(
+        db,
+        await db.select(catalogBaseColumns).from(catalog).where(eq(catalog.id, entries[1]))
+      );
+      expect(renamedSingle.classifications).toEqual([renamedSciFi, adventureName]);
+      expect(renamedHydrated.classifications).toEqual([renamedSciFi, adventureName]);
+
+      const overridden = await patchCorrection({
+        locals: { user: { id: token } },
+        params: { id: entries[1] },
+        request: new Request('http://localhost/api/admin/catalog/test/correction', {
+          method: 'PATCH',
+          body: JSON.stringify({ classifications: ['Curated Only'] })
+        })
+      } as unknown as Parameters<typeof patchCorrection>[0]);
+      expect(overridden.status).toBe(200);
+      expect(await overridden.json()).toMatchObject({
+        entry: { classifications: ['Curated Only'] }
+      });
+      const [overriddenHydrated] = await hydrateCatalogEntries(
+        db,
+        await db.select(catalogBaseColumns).from(catalog).where(eq(catalog.id, entries[1]))
+      );
+      expect(overriddenHydrated.classifications).toEqual(['Curated Only']);
+
+      const reverted = await revertCorrection({
+        locals: { user: { id: token } },
+        params: { id: entries[1] },
+        request: new Request('http://localhost/api/admin/catalog/test/correction', {
+          method: 'DELETE'
+        })
+      } as unknown as Parameters<typeof revertCorrection>[0]);
+      expect(reverted.status).toBe(200);
+      expect(await reverted.json()).toMatchObject({
+        entry: { classifications: [renamedSciFi, adventureName] }
+      });
     } finally {
       const own = await db
         .select({ id: sources.id, identityId: sources.identityId })

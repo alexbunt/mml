@@ -17,16 +17,16 @@ test('inline controls stay inside their table cells', async ({ page }) => {
   await page.getByRole('button', { name: 'Account menu', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Explorer fields', exact: true }).click();
   const fieldsDialog = page.getByRole('dialog', { name: 'Explorer fields' });
-  for (const field of ['Progress minutes', 'History started']) {
+  for (const field of ['Progress (min)', 'Started']) {
     await fieldsDialog.getByRole('checkbox', { name: field, exact: true }).check();
   }
   await fieldsDialog.getByRole('button', { name: 'Close', exact: true }).click();
 
-  for (const field of ['Status', 'Priority', 'Tag', 'Progress minutes', 'History started']) {
+  for (const field of ['Status', 'Priority', 'Tags', 'Progress (min)', 'Started']) {
     const button = library.getByRole('button', { name: `Edit ${field} for Cell bounds` });
     await button.click();
     const editor = library.getByRole('group', { name: `Edit ${field} for Cell bounds` });
-    if (field === 'History started') await editor.getByRole('button', { name: 'Add date' }).click();
+    if (field === 'Started') await editor.getByRole('button', { name: 'Add date' }).click();
     const cell = editor.locator('xpath=ancestor::td');
     const bounds = await cell.boundingBox();
     const controls = editor.locator('input, select, textarea, button');
@@ -67,17 +67,17 @@ test('Tab and Shift+Tab leave editors at cell boundaries, but invalid values sta
   await page.getByRole('button', { name: 'Account menu', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Explorer fields', exact: true }).click();
   const fieldsDialog = page.getByRole('dialog', { name: 'Explorer fields' });
-  await fieldsDialog.getByRole('checkbox', { name: 'Progress minutes', exact: true }).check();
+  await fieldsDialog.getByRole('checkbox', { name: 'Progress (min)', exact: true }).check();
   await fieldsDialog.getByRole('button', { name: 'Close', exact: true }).click();
 
   const progressButton = library.getByRole('button', {
-    name: 'Edit Progress minutes for Boundary movie'
+    name: 'Edit Progress (min) for Boundary movie'
   });
   const progressCell = progressButton.locator('xpath=ancestor::td');
   const previousCell = progressCell.locator('xpath=preceding-sibling::td[1]');
   const nextCell = progressCell.locator('xpath=following-sibling::td[1]');
   await progressButton.click();
-  const progress = library.getByLabel('Progress minutes for Boundary movie', { exact: true });
+  const progress = library.getByLabel('Progress (min) for Boundary movie', { exact: true });
   await progress.fill('91');
   await progress.press('Tab');
   await expect(progress).toBeFocused();
@@ -97,13 +97,13 @@ test('Tab and Shift+Tab leave editors at cell boundaries, but invalid values sta
     .toBe(await nextCell.evaluate((cell) => (cell as HTMLTableCellElement).cellIndex));
   await expect(progressButton).toContainText('30');
 
-  const tagButton = library.getByRole('button', { name: 'Edit Tag for Boundary movie' });
+  const tagButton = library.getByRole('button', { name: 'Edit Tags for Boundary movie' });
   await tagButton.click();
-  const tagInput = library.getByLabel('Tag for Boundary movie', { exact: true });
+  const tagInput = library.getByLabel('Tags for Boundary movie', { exact: true });
   await tagInput.fill('Boundary tag');
   await tagInput.press('Tab');
   const save = library
-    .getByRole('group', { name: 'Edit Tag for Boundary movie' })
+    .getByRole('group', { name: 'Edit Tags for Boundary movie' })
     .getByRole('button', { name: 'Save' });
   await expect(save).toBeFocused();
   await save.press('Shift+Tab');
@@ -120,9 +120,9 @@ test('arrow keys edit text and multiline Tags require Ctrl+Enter to save', async
     .getByRole('region', { name: 'Display settings' })
     .getByRole('button', { name: 'Table', exact: true })
     .click();
-  const button = library.getByRole('button', { name: 'Edit Tag for Keyboard tags' });
+  const button = library.getByRole('button', { name: 'Edit Tags for Keyboard tags' });
   await button.click();
-  const tags = library.getByLabel('Tag for Keyboard tags', { exact: true });
+  const tags = library.getByLabel('Tags for Keyboard tags', { exact: true });
   await tags.fill('first tag');
   await tags.press('End');
   await tags.press('ArrowLeft');

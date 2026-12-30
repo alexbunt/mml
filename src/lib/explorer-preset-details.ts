@@ -89,7 +89,6 @@ export function displayPresetSettings(
   const optionEntries = Object.entries(columnOptions ?? {});
   const pinnedLeftCount = optionEntries.filter(([, opt]) => opt.pin === 'left').length;
   const pinnedRightCount = optionEntries.filter(([, opt]) => opt.pin === 'right').length;
-  const aliasCount = optionEntries.filter(([, opt]) => Boolean(opt.alias)).length;
   const formattedCount = optionEntries.filter(
     ([, opt]) => opt.align !== undefined || opt.wrap !== undefined || opt.truncate !== undefined
   ).length;
@@ -108,9 +107,6 @@ export function displayPresetSettings(
     if (pinnedLeftCount > 0) pinParts.push(`${pinnedLeftCount} left`);
     if (pinnedRightCount > 0) pinParts.push(`${pinnedRightCount} right`);
     tableParts.push(`Pinned: ${pinParts.join(', ')}`);
-  }
-  if (aliasCount > 0) {
-    tableParts.push(`${aliasCount} ${aliasCount === 1 ? 'alias' : 'aliases'}`);
   }
   if (formattedCount > 0) {
     tableParts.push(`${formattedCount} formatted ${formattedCount === 1 ? 'column' : 'columns'}`);

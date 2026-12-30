@@ -71,6 +71,7 @@ export type ExplorerFieldValue = Scalar | Scalar[] | null;
 export type ExplorerField = {
   id: string;
   label: string;
+  defaultLabel?: string;
   category: ExplorerFieldCategory;
   cliFlag: string;
   cliAliases?: readonly string[];
@@ -98,6 +99,8 @@ export type ExplorerField = {
 const excludedSchemaFields = new Set([
   'catalog.id',
   'catalog.poster',
+  'catalog.references.provider',
+  'catalog.references.mediaType',
   'catalog.editions.id',
   'catalog.metadata.parentId',
   'catalog.metadata.volumeId',
@@ -374,8 +377,38 @@ const booleanChoices = [
 const humanize = (name: string) =>
   name
     .replace(/[._-]/g, ' ')
-    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/([a-z0-9])([A-Z])/g, (_, a: string, b: string) => `${a} ${b.toLowerCase()}`)
     .replace(/^./, (s) => s.toUpperCase());
+
+const defaultFieldLabels: Readonly<Record<string, string>> = {
+  title: 'Title',
+  'catalog.year': 'Year',
+  'catalog.overview': 'Overview',
+  'catalog.classifications': 'Classifications',
+  'catalog.references.externalId': 'Upstream reference',
+  'catalog.editions.title': 'Edition title',
+  'catalog.editions.runtime': 'Edition runtime',
+  'catalog.editions.pages': 'Edition pages',
+  'catalog.editions.identifiers': 'Edition identifiers',
+  format: 'Format',
+  'catalog.metadata.runtime': 'Runtime',
+  'catalog.metadata.seriesStatus': 'Series status',
+  'catalog.metadata.number': 'Part number',
+  'catalog.metadata.airDate': 'Air date',
+  'catalog.metadata.pages': 'Pages',
+  status: 'Status',
+  priority: 'Priority',
+  rating: 'Rating',
+  favourite: 'Favourite',
+  'tracking.review': 'Review',
+  tag: 'Tags',
+  'tracking.progress.minutes': 'Progress (min)',
+  'tracking.progress.pages': 'Progress (pages)',
+  'tracking.progress.percentage': 'Progress (%)',
+  'tracking.history.started': 'Started',
+  'tracking.history.finished': 'Finished',
+  recent: 'Last updated'
+};
 const options = (labels: Record<string, string>) =>
   Object.entries(labels).map(([value, label]) => ({ value, label }));
 const toKebab = (value: string) =>
@@ -390,7 +423,8 @@ const fieldCliAliases: Readonly<Record<string, readonly string[]>> = {
   tag: ['tags'],
   favourite: ['favorite', 'fav'],
   recent: ['updated-at', 'updated'],
-  'catalog.classifications': ['classification']
+  'catalog.classifications': ['classification'],
+  'catalog.references.externalId': ['reference', 'upstream-reference']
 };
 
 function deriveCliFlagCandidate(id: string, key: string, path: readonly string[]): string {
@@ -543,7 +577,7 @@ export function discoverExplorerFields(
     const aliases = fieldCliAliases[id];
     const field: ExplorerField = {
       id,
-      label: humanize(id === key ? path.join('.') : id),
+      label: defaultFieldLabels[id] ?? humanize(id === key ? path.join('.') : id),
       category,
       cliFlag,
       ...(aliases ? { cliAliases: aliases } : {}),
@@ -596,9 +630,17 @@ export function discoverExplorerFields(
       field.options = options(priorities);
       field.getSortValue = ({ tracking }) =>
         tracking ? priorityOrder.indexOf(tracking.priority) : null;
-    } else if (key === 'tracking.progress.minutes') field.unit = ' min';
-    else if (key === 'tracking.progress.pages') field.unit = ' pages';
-    else if (key === 'tracking.progress.percentage') field.unit = '%';
+    } else if (key === 'tracking.progress.minutes') {
+      field.unit = ' min';
+      field.isApplicable = ({ entry }) => entry.format === 'movie' || entry.format === 'episode';
+    } else if (key === 'tracking.progress.pages') {
+      field.unit = ' pages';
+      field.isApplicable = ({ entry }) =>
+        entry.format === 'volume' || entry.format === 'chapter' || entry.format === 'issue';
+    } else if (key === 'tracking.progress.percentage') {
+      field.unit = '%';
+      field.isApplicable = ({ entry }) => entry.format === 'series' || entry.format === 'season';
+    }
 
     if (type === 'boolean') {
       field.suggestions = booleanChoices;

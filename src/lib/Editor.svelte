@@ -395,6 +395,24 @@
     }
   }
 
+  async function syncSharedClassifications() {
+    if (!item || !sourceItem) return;
+    const entryId = item.entry.id;
+    const previousClassifications = item.entry.classifications;
+    await library.refresh(false);
+    if (!active || item?.entry.id !== entryId || !sourceItem) return;
+    const updated = library.catalog.find((candidate) => candidate.id === entryId);
+    if (!updated || updated.format !== item.entry.format) return;
+    if (
+      editingCatalog &&
+      JSON.stringify(draftClassifications) === JSON.stringify(previousClassifications)
+    ) {
+      draftClassifications = [...updated.classifications];
+    }
+    item.entry = updated as never;
+    sourceItem.entry = updated as never;
+  }
+
   async function saveCatalogCorrection(method: 'PATCH' | 'DELETE') {
     if (!item || !sourceItem || !administrator || catalogBusy) return;
     const entry = item.entry;
@@ -1662,6 +1680,9 @@
                   {administrator}
                   editing={editingCatalog}
                   classifications={item.entry.classifications}
+                  onupdated={(type) => {
+                    if (type === 'classification') void syncSharedClassifications();
+                  }}
                 />
               {/key}
             </div>

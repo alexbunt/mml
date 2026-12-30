@@ -45,11 +45,13 @@ test('ignores keys outside the strict schemas', () => {
   ).toBe(false);
 });
 
-test('excludes blacklisted internal schema fields while keeping external references', () => {
-  const ids = new Set(discoverExplorerFields([entry], []).map((field) => field.id));
+test('excludes blacklisted internal schema fields while keeping upstream external reference', () => {
+  const fields = new Map(discoverExplorerFields([entry], []).map((field) => [field.id, field]));
   for (const excluded of [
     'catalog.id',
     'catalog.poster',
+    'catalog.references.provider',
+    'catalog.references.mediaType',
     'catalog.editions.id',
     'catalog.metadata.parentId',
     'catalog.metadata.volumeId',
@@ -62,8 +64,18 @@ test('excludes blacklisted internal schema fields while keeping external referen
     'tracking.progress.format',
     'tracking.queueOrder'
   ]) {
-    expect(ids.has(excluded), excluded).toBe(false);
+    expect(fields.has(excluded), excluded).toBe(false);
   }
-  expect(ids.has('catalog.references.provider')).toBe(true);
-  expect(ids.has('episodeCount')).toBe(true);
+  expect(fields.get('catalog.references.externalId')?.label).toBe('Upstream reference');
+  expect(fields.get('catalog.metadata.runtime')?.label).toBe('Runtime');
+  expect(fields.get('catalog.metadata.airDate')?.label).toBe('Air date');
+  expect(fields.get('catalog.metadata.seriesStatus')?.label).toBe('Series status');
+  expect(fields.get('catalog.metadata.number')?.label).toBe('Part number');
+  expect(fields.get('catalog.metadata.pages')?.label).toBe('Pages');
+  expect(fields.get('catalog.editions.title')?.label).toBe('Edition title');
+  expect(fields.get('tag')?.label).toBe('Tags');
+  expect(fields.get('recent')?.label).toBe('Last updated');
+  expect(fields.get('tracking.progress.minutes')?.label).toBe('Progress (min)');
+  expect(fields.get('tracking.history.started')?.label).toBe('Started');
+  expect(fields.has('episodeCount')).toBe(true);
 });

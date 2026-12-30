@@ -40,6 +40,7 @@
     scopeExplorerMedia,
     type ExplorerPresetKind
   } from './explorer';
+  import { applyExplorerFieldAliases } from './explorer-field-preferences.svelte';
   import type { ExplorerController } from './explorer-store.svelte';
   import {
     changeStatus,
@@ -152,6 +153,9 @@
       customDefinitions: library.customDefinitions,
       customValues: library.customValues
     })
+  );
+  const aliasedExplorer = $derived(
+    applyExplorerFieldAliases(libraryExplorer, library.fieldPreferences)
   );
   const rollups = $derived(media.rollups);
   const seriesWithNonTvParts = $derived(media.nonTvSeries);
@@ -608,7 +612,7 @@
     {/if}
     {#snippet explorerView(controller: ExplorerController)}
       <MediaExplorer
-        context={libraryExplorer}
+        context={aliasedExplorer}
         {controller}
         {library}
         fieldPreferences={library.fieldPreferences}
@@ -862,7 +866,7 @@
 {#if presetDialog}
   <ExplorerPresets
     {library}
-    context={libraryExplorer}
+    context={aliasedExplorer}
     controller={presetDialog.controller}
     presetKind={presetDialog.presetKind}
     initial={presetDialog.mode}

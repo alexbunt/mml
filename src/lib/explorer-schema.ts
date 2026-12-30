@@ -160,7 +160,6 @@ export type TableColumnPin = (typeof tableColumnPinValues)[number];
 
 const tableColumnOptionSchema = z
   .strictObject({
-    alias: z.string().trim().min(1).max(60).optional(),
     align: z.enum(tableColumnAlignValues).optional(),
     wrap: z.boolean().optional(),
     truncate: z.boolean().optional(),

@@ -1,10 +1,17 @@
-import { explorerFields, type ExplorerField } from './explorer';
+import { explorerFields, type ExplorerContext, type ExplorerField } from './explorer';
 import type { ExplorerRequester } from './explorer-store.svelte';
 import { extractErrorMessage } from './idempotent-client';
 
-type Action = { kind: 'set'; fieldId: string; enabled: boolean } | { kind: 'reset' };
+type Action =
+  | { kind: 'set'; fieldId: string; enabled: boolean }
+  | { kind: 'setAlias'; fieldId: string; alias: string | null }
+  | { kind: 'reset' };
 type Operation = { key: string; body: Action };
-type RecordState = { overrides: Record<string, boolean>; operations: Operation[] };
+type PreferencesData = {
+  overrides: Record<string, boolean>;
+  aliases: Record<string, string>;
+};
+type RecordState = PreferencesData & { operations: Operation[] };
 
 const knownFields = new Set(explorerFields.map((field) => field.id));
 const defaultFields: Record<string, boolean> = {
@@ -18,10 +25,50 @@ const defaultFields: Record<string, boolean> = {
   tag: true,
   recent: true
 };
-const emptyState = (): RecordState => ({ overrides: {}, operations: [] });
+const emptyState = (): RecordState => ({ overrides: {}, aliases: {}, operations: [] });
 
-function apply(overrides: Record<string, boolean>, action: Action): Record<string, boolean> {
-  return action.kind === 'reset' ? {} : { ...overrides, [action.fieldId]: action.enabled };
+function normalizeRecord(raw: Partial<RecordState> | undefined): RecordState {
+  return {
+    overrides: raw?.overrides ?? {},
+    aliases: raw?.aliases ?? {},
+    operations: raw?.operations ?? []
+  };
+}
+
+function apply(state: PreferencesData, action: Action): PreferencesData {
+  if (action.kind === 'reset') return { overrides: {}, aliases: {} };
+  if (action.kind === 'set') {
+    return { ...state, overrides: { ...state.overrides, [action.fieldId]: action.enabled } };
+  }
+  const aliases = { ...state.aliases };
+  if (action.alias === null) delete aliases[action.fieldId];
+  else aliases[action.fieldId] = action.alias;
+  return { ...state, aliases };
+}
+
+export function applyExplorerFieldAliases(
+  context: ExplorerContext,
+  preferences?: ExplorerFieldPreferences
+): ExplorerContext {
+  if (!preferences) return context;
+  let changed = false;
+  const fields = context.fields.map((field) => {
+    const baseLabel = field.defaultLabel ?? field.label;
+    const alias = preferences.getAlias(field.id);
+    if (alias && alias !== baseLabel) {
+      if (field.label === alias && field.defaultLabel === baseLabel) return field;
+      changed = true;
+      return { ...field, label: alias, defaultLabel: baseLabel };
+    }
+    if (field.defaultLabel !== undefined || field.label !== baseLabel) {
+      changed = true;
+      const next = { ...field, label: baseLabel };
+      delete next.defaultLabel;
+      return next;
+    }
+    return field;
+  });
+  return changed ? { ...context, fields } : context;
 }
 
 const sharedDbs = new WeakMap<IDBFactory, Promise<IDBDatabase>>();
@@ -66,7 +113,8 @@ async function read(owner: string): Promise<RecordState> {
   return new Promise((resolve, reject) => {
     const transaction = db.transaction('accounts', 'readonly');
     const request = transaction.objectStore('accounts').get(owner);
-    request.onsuccess = () => resolve((request.result as RecordState | undefined) ?? emptyState());
+    request.onsuccess = () =>
+      resolve(normalizeRecord(request.result as Partial<RecordState> | undefined));
     transaction.onerror = () => reject(transaction.error);
     transaction.onabort = () => reject(transaction.error);
   });
@@ -83,7 +131,7 @@ async function update(
     const request = store.get(owner);
     let result: RecordState;
     request.onsuccess = () => {
-      result = change((request.result as RecordState | undefined) ?? emptyState());
+      result = change(normalizeRecord(request.result as Partial<RecordState> | undefined));
       store.put(result, owner);
     };
     transaction.oncomplete = () => resolve(result);
@@ -102,6 +150,7 @@ async function withAccountLock(name: string, fn: () => Promise<void>): Promise<v
 
 export class ExplorerFieldPreferences {
   private overrides = $state.raw<Record<string, boolean>>({});
+  private aliases = $state.raw<Record<string, string>>({});
   pending = $state(false);
   error = $state('');
   private active = false;
@@ -123,9 +172,29 @@ export class ExplorerFieldPreferences {
     return Object.hasOwn(defaultFields, field.id) || !knownFields.has(field.id);
   }
 
+  getAlias(fieldId: string): string | undefined {
+    return Object.hasOwn(this.aliases, fieldId) ? this.aliases[fieldId] : undefined;
+  }
+
+  getLabel(field: Pick<ExplorerField, 'id' | 'label' | 'defaultLabel'>): string {
+    const base = field.defaultLabel ?? field.label;
+    return this.getAlias(field.id) ?? base;
+  }
+
+  get aliasCount(): number {
+    return Object.keys(this.aliases).length;
+  }
+
   setEnabled(fieldId: string, enabled: boolean): void {
     if (fieldId === 'title' || fieldId === 'tracked') return;
     this.enqueue({ kind: 'set', fieldId, enabled });
+  }
+
+  setAlias(fieldId: string, alias: string | null): void {
+    const normalized = typeof alias === 'string' ? alias.trim().slice(0, 60) || null : null;
+    const current = this.getAlias(fieldId) ?? null;
+    if (normalized === current) return;
+    this.enqueue({ kind: 'setAlias', fieldId, alias: normalized });
   }
 
   reset(): void {
@@ -167,10 +236,14 @@ export class ExplorerFieldPreferences {
   }
 
   private publish(): void {
-    let overrides = this.persisted.overrides;
-    for (const operation of this.persisted.operations) overrides = apply(overrides, operation.body);
-    for (const operation of this.staged) overrides = apply(overrides, operation.body);
-    this.overrides = overrides;
+    let state: PreferencesData = {
+      overrides: this.persisted.overrides,
+      aliases: this.persisted.aliases
+    };
+    for (const operation of this.persisted.operations) state = apply(state, operation.body);
+    for (const operation of this.staged) state = apply(state, operation.body);
+    this.overrides = state.overrides;
+    this.aliases = state.aliases;
     this.pending = this.persisted.operations.length > 0 || this.staged.length > 0;
   }
 
@@ -209,9 +282,9 @@ export class ExplorerFieldPreferences {
         this.persisted = await read(this.owner);
         this.publish();
         const response = await this.requester('explorers/fields');
-        const overrides = await this.readResponse(response);
+        const remote = await this.readResponse(response);
         if (!current()) return;
-        this.persisted = await update(this.owner, (state) => ({ ...state, overrides }));
+        this.persisted = await update(this.owner, (state) => ({ ...state, ...remote }));
         if (!current()) return;
         this.publish();
         while (current()) {
@@ -241,7 +314,7 @@ export class ExplorerFieldPreferences {
           const next = await this.readResponse(result);
           if (!current()) return;
           this.persisted = await update(this.owner, (value) => ({
-            overrides: next,
+            ...next,
             operations: value.operations.filter((item) => item.key !== operation.key)
           }));
           if (!current()) return;
@@ -259,7 +332,7 @@ export class ExplorerFieldPreferences {
     }
   }
 
-  private async readResponse(response: Response): Promise<Record<string, boolean>> {
+  private async readResponse(response: Response): Promise<PreferencesData> {
     const data: unknown = await response.json().catch(() => null);
     if (!response.ok)
       throw new Error(extractErrorMessage(data) || 'Could not sync field preferences.');
@@ -274,6 +347,18 @@ export class ExplorerFieldPreferences {
     ) {
       throw new Error('Invalid field preferences response.');
     }
-    return data.overrides as Record<string, boolean>;
+    let aliases: Record<string, string> = {};
+    if ('aliases' in data && data.aliases !== undefined) {
+      if (
+        !data.aliases ||
+        typeof data.aliases !== 'object' ||
+        Array.isArray(data.aliases) ||
+        Object.values(data.aliases).some((value) => typeof value !== 'string')
+      ) {
+        throw new Error('Invalid field preferences response.');
+      }
+      aliases = data.aliases as Record<string, string>;
+    }
+    return { overrides: data.overrides as Record<string, boolean>, aliases };
   }
 }

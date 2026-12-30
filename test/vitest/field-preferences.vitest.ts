@@ -69,11 +69,11 @@ describe('Explorer field availability', () => {
     }
   });
 
-  it('persists offline edits for their account and syncs them after restart', async () => {
+  it('persists offline edits and aliases for their account and syncs them after restart', async () => {
     const owner = crypto.randomUUID();
     const attempts: Array<{ key: string | null; body: unknown }> = [];
     const offline = new ExplorerFieldPreferences(owner, async (_path, init) => {
-      if (init?.method !== 'PUT') return Response.json({ overrides: {} });
+      if (init?.method !== 'PUT') return Response.json({ overrides: {}, aliases: {} });
       attempts.push({
         key: new Headers(init.headers).get('Idempotency-Key'),
         body: JSON.parse(String(init.body))
@@ -84,8 +84,11 @@ describe('Explorer field availability', () => {
     try {
       offline.setEnabled('rating', false);
       offline.setEnabled('catalog.year', true);
+      offline.setAlias('rating', '  Score  ');
       expect(offline.isEnabled(field('rating'))).toBe(false);
       expect(offline.isEnabled(field('catalog.year'))).toBe(true);
+      expect(offline.getAlias('rating')).toBe('Score');
+      expect(offline.getLabel(field('rating'))).toBe('Score');
       await vi.waitFor(() => expect(offline.error).not.toBe(''));
       expect(offline.pending).toBe(true);
     } finally {
@@ -93,9 +96,10 @@ describe('Explorer field availability', () => {
     }
 
     const server: Record<string, boolean> = {};
+    const serverAliases: Record<string, string> = {};
     const sent: Array<{
       key: string | null;
-      body: { kind: string; fieldId: string; enabled: boolean };
+      body: { kind: string; fieldId?: string; enabled?: boolean; alias?: string | null };
     }> = [];
     const request = async (_path: string, init?: RequestInit) => {
       if (init?.method === 'PUT') {
@@ -103,27 +107,40 @@ describe('Explorer field availability', () => {
         sent.push({ key: new Headers(init.headers).get('Idempotency-Key'), body });
         if (body.kind === 'reset') {
           for (const key of Object.keys(server)) delete server[key];
+          for (const key of Object.keys(serverAliases)) delete serverAliases[key];
+        } else if (body.kind === 'setAlias') {
+          if (body.alias === null) delete serverAliases[body.fieldId];
+          else serverAliases[body.fieldId] = body.alias;
         } else {
           server[body.fieldId] = body.enabled;
         }
       }
-      return Response.json({ overrides: { ...server } });
+      return Response.json({ overrides: { ...server }, aliases: { ...serverAliases } });
     };
     const other = new ExplorerFieldPreferences(crypto.randomUUID(), async () =>
-      Response.json({ overrides: {} })
+      Response.json({ overrides: {}, aliases: {} })
     );
     const stopOther = other.start();
     const restored = new ExplorerFieldPreferences(owner, request);
     const stopRestored = restored.start();
     try {
-      await vi.waitFor(() => expect(sent).toHaveLength(2));
+      await vi.waitFor(() => expect(sent).toHaveLength(3));
       await vi.waitFor(() => expect(restored.pending).toBe(false));
       expect(sent[0]).toEqual(attempts[0]);
       expect(server).toEqual({ rating: false, 'catalog.year': true });
+      expect(serverAliases).toEqual({ rating: 'Score' });
       expect(restored.isEnabled(field('rating'))).toBe(false);
       expect(restored.isEnabled(field('catalog.year'))).toBe(true);
+      expect(restored.getAlias('rating')).toBe('Score');
       expect(other.isEnabled(field('rating'))).toBe(true);
       expect(other.isEnabled(field('catalog.year'))).toBe(false);
+      expect(other.getAlias('rating')).toBeUndefined();
+
+      restored.setAlias('rating', '');
+      await vi.waitFor(() => expect(restored.pending).toBe(false));
+      expect(serverAliases).toEqual({});
+      expect(restored.getAlias('rating')).toBeUndefined();
+      expect(restored.getLabel(field('rating'))).toBe('Rating');
     } finally {
       stopOther();
       stopRestored();

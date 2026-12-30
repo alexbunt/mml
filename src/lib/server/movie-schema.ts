@@ -259,9 +259,20 @@ export const explorerFieldOverrides = pgTable(
       .notNull()
       .references(() => user.id, { onDelete: 'cascade' }),
     fieldId: text('field_id').notNull(),
-    enabled: boolean().notNull()
+    enabled: boolean(),
+    alias: text()
   },
-  (table) => [primaryKey({ columns: [table.userId, table.fieldId] })]
+  (table) => [
+    primaryKey({ columns: [table.userId, table.fieldId] }),
+    check(
+      'explorer_field_overrides_nonempty_check',
+      sql`${table.enabled} is not null or ${table.alias} is not null`
+    ),
+    check(
+      'explorer_field_overrides_alias_check',
+      sql`${table.alias} is null or (length(btrim(${table.alias})) > 0 and length(${table.alias}) <= 60 and ${table.alias} = btrim(${table.alias}))`
+    )
+  ]
 );
 
 export const explorerFieldMutations = pgTable(

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CatalogEntry } from '../../src/lib/catalog';
 import { db } from '../../src/lib/server/db';
+import { metadataRelationships } from '../../src/lib/server/metadata-schema';
 import { catalogReferences, editions } from '../../src/lib/server/movie-schema';
 import { GET as getCatalog } from '../../src/routes/api/catalog/+server';
 
@@ -34,6 +35,13 @@ function mockCatalogDb(getRows: () => DbRow[]) {
                 entry.references.map((ref) => ({ catalogId: entry.id, ...ref }))
               )
           };
+        }
+        if (table === metadataRelationships) {
+          const chain = {
+            innerJoin: () => chain,
+            where: () => ({ orderBy: async () => [] })
+          };
+          return chain;
         }
         if (table === editions) {
           return {
@@ -100,7 +108,7 @@ describe('GET /api/catalog ETag pre-check', () => {
     expect(response.headers.get('x-mml-catalog-seen-at')).toBe('2026-01-01T00:00:00.000000Z');
     expect(response.headers.get('etag')).toMatch(/^W\/"catalog-[0-9a-f]{64}"$/);
     expect(await response.json()).toEqual([movie]);
-    expect(selects).toHaveLength(3);
+    expect(selects).toHaveLength(4);
     expect(Object.keys(selects[0]).sort()).toEqual(['entry', 'revision']);
   });
 
@@ -138,7 +146,7 @@ describe('GET /api/catalog ETag pre-check', () => {
     const secondEtag = refreshed.headers.get('etag')!;
     expect(secondEtag).not.toBe(firstEtag);
     expect(await refreshed.json()).toEqual([updated]);
-    expect(selects).toHaveLength(4);
+    expect(selects).toHaveLength(5);
     expect(Object.keys(selects[0]).sort()).toEqual(['id', 'revision']);
     expect(Object.keys(selects[1]).sort()).toEqual(['entry', 'revision']);
 
