@@ -3181,7 +3181,7 @@
     aria-expanded={activePanel === 'filters'}
     onclick={() => (activePanel = activePanel === 'filters' ? null : 'filters')}
   >
-    <SlidersHorizontal size={16} aria-hidden="true" />Filters{#if filtersModified}<span
+    <span class="filters-icon"><SlidersHorizontal size={16} aria-hidden="true" /></span>Filters{#if filtersModified}<span
         class="filter-dot size-1.5 rounded-full bg-primary"
         aria-hidden="true"
       ></span>{/if}
@@ -3197,7 +3197,7 @@
     aria-expanded={activePanel === 'display'}
     onclick={() => (activePanel = activePanel === 'display' ? null : 'display')}
   >
-    <Palette size={16} aria-hidden="true" />Display{#if displayModified}<span
+    <span class="palette-icon"><Palette size={16} aria-hidden="true" /></span>Display{#if displayModified}<span
         class="filter-dot size-1.5 rounded-full bg-primary"
         aria-hidden="true"
       ></span>{/if}
@@ -3646,9 +3646,70 @@
     outline: 2px solid var(--ring);
     outline-offset: 0;
   }
+  .filters-icon,
+  .palette-icon {
+    display: inline-flex;
+  }
+  .palette-icon :global(circle:nth-of-type(1)) {
+    color: #f38ba8;
+  }
+  .palette-icon :global(circle:nth-of-type(2)) {
+    color: #f9e2af;
+  }
+  .palette-icon :global(circle:nth-of-type(3)) {
+    color: #a6e3a1;
+  }
+  .palette-icon :global(circle:nth-of-type(4)) {
+    color: #89b4fa;
+  }
   @media (prefers-reduced-motion: no-preference) {
+    .palette-icon :global(circle:nth-of-type(2)) {
+      animation-delay: 200ms;
+    }
+    .palette-icon :global(circle:nth-of-type(3)) {
+      animation-delay: 400ms;
+    }
+    .palette-icon :global(circle:nth-of-type(4)) {
+      animation-delay: 600ms;
+    }
+    :global(button[aria-expanded='true']) .palette-icon :global(circle) {
+      animation-name: paint-mix;
+      animation-duration: 1.6s;
+      animation-timing-function: ease-in-out;
+      animation-iteration-count: infinite;
+    }
+    .filters-icon :global(path) {
+      --slide: 2px;
+    }
+    .filters-icon :global(path:nth-child(8)) {
+      --slide: -2px;
+    }
+    :global(button[aria-expanded='true']) .filters-icon :global(path:is(:nth-child(3), :nth-child(4), :nth-child(8))) {
+      animation: filter-slide 1.2s ease-in-out infinite alternate;
+    }
+    @media (hover: hover) {
+      :global(button:hover) .filters-icon :global(path:is(:nth-child(3), :nth-child(4), :nth-child(8))) {
+        animation: filter-slide 1.2s ease-in-out infinite alternate;
+      }
+      :global(button:hover) .palette-icon :global(circle) {
+        animation-name: paint-mix;
+        animation-duration: 1.6s;
+        animation-timing-function: ease-in-out;
+        animation-iteration-count: infinite;
+      }
+    }
     :global(.filter-panel) {
       animation: panel-enter 140ms ease-out;
+    }
+  }
+  @keyframes filter-slide {
+    to {
+      transform: translateX(var(--slide));
+    }
+  }
+  @keyframes paint-mix {
+    50% {
+      opacity: 0.3;
     }
   }
   @keyframes panel-enter {
