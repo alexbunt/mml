@@ -1283,6 +1283,7 @@ describe('Editor.svelte', () => {
     await fireEvent.input(screen.getByLabelText('Title'), { target: { value: 'Indie Anthology' } });
     await fireEvent.input(screen.getByLabelText('Year'), { target: { value: '2026' } });
     await fireEvent.change(screen.getByLabelText('Airing status'), { target: { value: 'ended' } });
+    await fireEvent.input(screen.getByLabelText('Air date'), { target: { value: '2026-01-10' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Add to library' }));
 
     await vi.waitFor(() => expect(add).toHaveBeenCalledTimes(1));
@@ -1294,7 +1295,7 @@ describe('Editor.svelte', () => {
       year: 2026,
       poster: null,
       overview: '',
-      metadata: { seriesStatus: 'ended' },
+      metadata: { seriesStatus: 'ended', airDate: '2026-01-10' },
       classifications: [],
       references: []
     });

@@ -38,6 +38,21 @@ test('discovers schema fields and gathers nested suggestions with presence', () 
   expect(fields.get('catalog.metadata.runtime')?.present).toBe(false);
 });
 
+test('discovers release and air dates in an empty catalog', () => {
+  const fields = new Map(discoverExplorerFields([], []).map((field) => [field.id, field]));
+  for (const [id, flag] of [
+    ['catalog.metadata.releaseDate', 'release-date'],
+    ['catalog.metadata.airDate', 'air-date']
+  ]) {
+    const field = fields.get(id);
+    expect(field?.type).toBe('date');
+    expect(field?.cliFlag).toBe(flag);
+    expect(field?.sortable).toBe(true);
+    expect(field?.operators.some(({ id }) => id === 'gte')).toBe(true);
+  }
+  expect(fields.get('catalog.metadata.airDate')?.cliAliases).toContain('first-air-date');
+});
+
 test('ignores keys outside the strict schemas', () => {
   const extra = { ...entry, unexpected: { nested: 'value' } };
   expect(
@@ -69,6 +84,7 @@ test('excludes blacklisted internal schema fields while keeping upstream externa
   expect(fields.get('catalog.references.externalId')?.label).toBe('Upstream reference');
   expect(fields.get('catalog.metadata.runtime')?.label).toBe('Runtime');
   expect(fields.get('catalog.metadata.airDate')?.label).toBe('Air date');
+  expect(fields.get('catalog.metadata.releaseDate')?.label).toBe('Release date');
   expect(fields.get('catalog.metadata.seriesStatus')?.label).toBe('Series status');
   expect(fields.get('catalog.metadata.number')?.label).toBe('Part number');
   expect(fields.get('catalog.metadata.pages')?.label).toBe('Pages');

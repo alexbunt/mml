@@ -52,6 +52,7 @@
     draft,
     editing,
     align = 'left',
+    chipRows,
     directBusy = false,
     directError = '',
     directRevertable = false,
@@ -60,7 +61,8 @@
     onSave,
     onCancel,
     onDirectSave,
-    onDirectRevert
+    onDirectRevert,
+    onoverflow
   }: {
     field: ExplorerField;
     definition: CustomFieldDefinition;
@@ -72,6 +74,7 @@
     draft: CustomDraft | undefined;
     editing: boolean;
     align?: TableColumnAlign;
+    chipRows?: number;
     directBusy?: boolean;
     directError?: string;
     directRevertable?: boolean;
@@ -81,6 +84,7 @@
     onCancel: () => void;
     onDirectSave?: (value: CustomFieldValue) => void;
     onDirectRevert?: () => void;
+    onoverflow?: () => void;
   } = $props();
 
   const cellId = $props.id();
@@ -392,6 +396,8 @@
     customValue={value}
     customOptionLabels={optionLabels ?? undefined}
     {align}
+    {chipRows}
+    {onoverflow}
   />
 {:else if definition.type === 'checkbox' && onDirectSave}
   {const checkedVal = $derived(value === true ? true : value === false ? false : null)}
@@ -467,6 +473,7 @@
       customValue={value}
       customOptionLabels={optionLabels ?? undefined}
       {align}
+      {chipRows}
     />
   </Button>
 {/if}

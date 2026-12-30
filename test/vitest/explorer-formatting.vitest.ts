@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import AccountDialog from '../../src/lib/AccountDialog.svelte';
 import Editor from '../../src/lib/Editor.svelte';
@@ -53,6 +53,7 @@ async function makeExplorerHarness(options?: {
   columns?: string[];
   cardFields?: string[];
   customDefinitions?: CustomFieldDefinition[];
+  people?: string[];
 }) {
   const movie = makeLibraryEntry(
     {
@@ -98,6 +99,9 @@ async function makeExplorerHarness(options?: {
 
   const library = new Library('user-fmt');
   library.catalog = [movie.entry];
+  library.sharedMetadata = {
+    [movie.entry.id]: { people: options?.people ?? [], companies: [], franchises: [] }
+  };
   library.rows = [{ entryId: movie.entry.id, tracking: movie.tracking }];
   library.customDefinitions = customDefs;
   library.customValueRecords = [
@@ -167,9 +171,11 @@ async function makeExplorerHarness(options?: {
     catalog: library.catalog,
     items: library.items,
     customDefinitions: library.customDefinitions,
-    customValues: library.customValues
+    customValues: library.customValues,
+    sharedMetadata: library.sharedMetadata
   });
 
+  const openEditor = vi.fn();
   render(MediaExplorer, {
     props: {
       context,
@@ -184,17 +190,39 @@ async function makeExplorerHarness(options?: {
       partContext: () => '',
       isEditableEntry: () => true,
       identifiableNext: () => false,
-      openEditor: vi.fn(),
+      openEditor,
       draftFor: () => movie,
       completeSeries: vi.fn()
     }
   });
 
-  return { movie, library, controller, request: requestSpy };
+  return { movie, library, controller, openEditor, request: requestSpy };
 }
 
 describe('Explorer customizable display & inline editing', () => {
+  it('caps people and opens the entry from the overflow button', async () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1000);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: 50 } as DOMRect);
+    const { movie, openEditor } = await makeExplorerHarness({
+      columns: ['title', 'catalog.people'],
+      people: ['Alice', 'Bob', 'Cleo', 'Dana', 'Eli'],
+      formatting: { fields: { 'catalog.people': { chipOverflow: 'cap', chipLimit: 3 } } }
+    });
+    const cell = screen
+      .getByRole('table')
+      .querySelector<HTMLElement>('td[data-field-id="catalog.people"]')!;
+    await waitFor(() =>
+      expect(within(cell).getByRole('button', { name: 'Open Dune to see 2 more People' })).toBeTruthy()
+    );
+    await fireEvent.click(
+      within(cell).getByRole('button', { name: 'Open Dune to see 2 more People' })
+    );
+    expect(openEditor).toHaveBeenCalledWith(movie);
+  });
+
   it('renders genres as Catppuccin Mocha chips, booleans as checkboxes, progress bars, and numeric ratings', async () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1000);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: 50 } as DOMRect);
     const { request } = await makeExplorerHarness({
       columns: [
         'title',
@@ -225,11 +253,12 @@ describe('Explorer customizable display & inline editing', () => {
 
     // Genres rendered as Catppuccin Mocha colored chips with +2 cap overflow.
     const genreCell = table.querySelector('td[data-field-id="catalog.classifications"]')!;
-    const genreChips = genreCell.querySelectorAll<HTMLElement>('[data-tag-chip]');
+    await waitFor(() => expect(genreCell.textContent).toContain('+2'));
+    const genreChips = [...genreCell.querySelectorAll<HTMLElement>('[data-tag-chip]')]
+      .filter((chip) => !chip.closest('[aria-hidden="true"]'));
     expect(genreChips).toHaveLength(2);
     expect(genreChips[0].textContent?.trim()).toBe('Sci-Fi');
     expect(genreChips[0].style.getPropertyValue('--tag-color')).toBe(tagColor('Sci-Fi'));
-    expect(genreCell.textContent).toContain('+2');
 
     // Progress bar + hours-minutes bound text.
     const progressbar = within(table).getByRole('progressbar', { name: 'Progress (min)' });
@@ -294,9 +323,7 @@ describe('Explorer customizable display & inline editing', () => {
         name: 'Column options for Last updated'
       })
     );
-    const colMenu = within(
-      screen.getByRole('dialog', { name: 'Column options for Last updated' })
-    );
+    const colMenu = within(screen.getByRole('dialog', { name: 'Column options for Last updated' }));
     await fireEvent.change(colMenu.getByLabelText('Date style'), { target: { value: 'iso' } });
     expect(controller.working.display.formatting?.fields?.recent?.dateStyle).toBe('iso');
     expect(
@@ -432,9 +459,15 @@ describe('Explorer customizable display & inline editing', () => {
     await fireEvent.click(await screen.findByRole('tab', { name: 'Tracking' }));
     const select = screen.getByLabelText('Status') as HTMLSelectElement;
     expect(select.value).toBe('in-progress');
-    expect((select.querySelector('option[value="backlog"]') as HTMLOptionElement).disabled).toBe(true);
-    expect((select.querySelector('option[value="queued"]') as HTMLOptionElement).disabled).toBe(true);
-    expect((select.querySelector('option[value="on-hold"]') as HTMLOptionElement).disabled).toBe(false);
+    expect((select.querySelector('option[value="backlog"]') as HTMLOptionElement).disabled).toBe(
+      true
+    );
+    expect((select.querySelector('option[value="queued"]') as HTMLOptionElement).disabled).toBe(
+      true
+    );
+    expect((select.querySelector('option[value="on-hold"]') as HTMLOptionElement).disabled).toBe(
+      false
+    );
     expect(
       screen.getByText('Unmark watched or in-progress parts to return to Backlog or Queued.')
     ).toBeTruthy();

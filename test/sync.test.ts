@@ -2045,7 +2045,7 @@ test.skipIf(!integration)(
     const first = await db.transaction((tx) => importTmdbTvSeries(tx, detail, firstRefresh));
     expect('entry' in first).toBe(true);
     if (!('entry' in first)) throw new Error('expected import success');
-    expect(first.entry.metadata).toEqual({ seriesStatus: 'ongoing', refreshedAt: firstRefresh });
+    expect(first.entry.metadata).toEqual({ seriesStatus: 'ongoing', airDate: '2022-02-18', refreshedAt: firstRefresh });
     expect(first.seasons.map((s) => s.metadata.number)).toEqual([0, 1, 2]);
     expect(first.seasons[0].id).toBe(await partId(first.entry.id, 'season', 0));
     expect(first.seasons[1].metadata).toMatchObject({ airDate: '2022-02-18', episodeCount: 9 });
@@ -2055,7 +2055,7 @@ test.skipIf(!integration)(
     const updatedDetail = tvSeriesDetail.parse({
       id: tmdbId,
       name: 'Severance',
-      first_air_date: '2022-02-18',
+      first_air_date: '2022-02-19',
       overview: 'Updated overview',
       poster_path: null,
       status: 'Ended',
@@ -2089,7 +2089,7 @@ test.skipIf(!integration)(
     expect('entry' in second).toBe(true);
     if (!('entry' in second)) throw new Error('expected re-import success');
     expect(second.entry.id).toBe(first.entry.id);
-    expect(second.entry.metadata).toEqual({ seriesStatus: 'ended', refreshedAt: secondRefresh });
+    expect(second.entry.metadata).toEqual({ seriesStatus: 'ended', airDate: '2022-02-19', refreshedAt: secondRefresh });
     expect(second.seasons.map((s) => s.id)).toEqual(first.seasons.map((s) => s.id));
 
     // Importing a different series claiming an already-claimed tv-season reference must return 409.

@@ -21,6 +21,10 @@ import {
 
 export type Scalar = string | number | boolean;
 
+export type ExplorerSharedMetadata = Readonly<
+  Record<string, { companies: string[]; people: string[]; franchises: string[] }>
+>;
+
 type Leaf = {
   type: 'string' | 'number' | 'boolean' | 'date';
   multiple: boolean;
@@ -395,6 +399,7 @@ const defaultFieldLabels: Readonly<Record<string, string>> = {
   'catalog.metadata.seriesStatus': 'Series status',
   'catalog.metadata.number': 'Part number',
   'catalog.metadata.airDate': 'Air date',
+  'catalog.metadata.releaseDate': 'Release date',
   'catalog.metadata.pages': 'Pages',
   status: 'Status',
   priority: 'Priority',
@@ -424,7 +429,8 @@ const fieldCliAliases: Readonly<Record<string, readonly string[]>> = {
   favourite: ['favorite', 'fav'],
   recent: ['updated-at', 'updated'],
   'catalog.classifications': ['classification'],
-  'catalog.references.externalId': ['reference', 'upstream-reference']
+  'catalog.references.externalId': ['reference', 'upstream-reference'],
+  'catalog.metadata.airDate': ['first-air-date']
 };
 
 function deriveCliFlagCandidate(id: string, key: string, path: readonly string[]): string {
@@ -527,7 +533,8 @@ export function discoverExplorerFields(
   items: readonly LibraryEntry[],
   ownedEditionIds: ReadonlySet<string> = new Set(),
   customDefinitions: readonly CustomFieldDefinition[] = [],
-  customValues?: ReadonlyMap<string, ReadonlyMap<string, ExplorerFieldValue>>
+  customValues?: ReadonlyMap<string, ReadonlyMap<string, ExplorerFieldValue>>,
+  sharedMetadata: ExplorerSharedMetadata = {}
 ): ExplorerField[] {
   const fields: ExplorerField[] = [];
   // Reserve built-in ownership/derived flags and aliases so dynamic leaves and custom fields cannot claim them.
@@ -554,6 +561,9 @@ export function discoverExplorerFields(
     'has-review',
     'reviewed',
     'tag-count',
+    'companies',
+    'people',
+    'franchises',
     ...Object.values(fieldCliAliases).flat()
   ]);
   const {
@@ -657,6 +667,30 @@ export function discoverExplorerFields(
       }
     }
     fields.push(field);
+  }
+  for (const [key, label] of [
+    ['companies', 'Companies'],
+    ['people', 'People'],
+    ['franchises', 'Franchises']
+  ] as const) {
+    const values = new Set<string>();
+    for (const entry of catalog) {
+      for (const value of sharedMetadata[entry.id]?.[key] ?? []) values.add(value);
+    }
+    const suggestions = [...values].sort().map((value) => ({ value, label: value }));
+    fields.push({
+      id: `catalog.${key}`,
+      label,
+      category: 'catalog',
+      cliFlag: key,
+      type: 'string',
+      operators: containsOperators,
+      sortable: true,
+      present: values.size > 0,
+      suggestions,
+      quick: suggestions,
+      getValue: ({ entry }) => sharedMetadata[entry.id]?.[key] ?? []
+    });
   }
   const hasOwnershipData = ownedEditionIds.size > 0 || hasEditions;
   fields.push({

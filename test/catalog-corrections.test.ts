@@ -69,12 +69,12 @@ test.skipIf(process.env.MML_INTEGRATION !== 'true')(
       const corrected = await call(PATCH, admin, {
         title: ' Corrected ',
         year: null,
-        metadata: { runtime: 90 }
+        metadata: { runtime: 90, releaseDate: '2020-01-02' }
       });
       expect(corrected.status).toBe(200);
       expect(await corrected.json()).toMatchObject({
-        entry: { title: 'Corrected', year: null, metadata: { runtime: 90 } },
-        overrides: { title: 'Corrected', year: null, metadata: { runtime: 90 } }
+        entry: { title: 'Corrected', year: null, metadata: { runtime: 90, releaseDate: '2020-01-02' } },
+        overrides: { title: 'Corrected', year: null, metadata: { runtime: 90, releaseDate: '2020-01-02' } }
       });
       await db.transaction((tx) =>
         refreshTmdbMovieInDb(
@@ -88,7 +88,7 @@ test.skipIf(process.env.MML_INTEGRATION !== 'true')(
             overview: 'new',
             classifications: [],
             references: [ref],
-            metadata: { runtime: 110 }
+            metadata: { runtime: 110, releaseDate: '2025-03-04' }
           },
           new Date().toISOString()
         )
@@ -101,7 +101,7 @@ test.skipIf(process.env.MML_INTEGRATION !== 'true')(
         title: 'Corrected',
         year: null,
         overview: 'new',
-        metadata: { runtime: 90 },
+        metadata: { runtime: 90, releaseDate: '2020-01-02' },
         references: [ref]
       });
       expect((await db.select().from(tracking).where(eq(tracking.entryId, id)))[0].review).toBe(
@@ -109,9 +109,29 @@ test.skipIf(process.env.MML_INTEGRATION !== 'true')(
       );
       const reverted = await call(DELETE, admin);
       expect(await reverted.json()).toMatchObject({
-        entry: { title: 'Updated provider', year: 2025, metadata: { runtime: 110 } },
+        entry: { title: 'Updated provider', year: 2025, metadata: { runtime: 110, releaseDate: '2025-03-04' } },
         overrides: {}
       });
+
+      await db.transaction((tx) =>
+        refreshTmdbMovieInDb(
+          tx,
+          id,
+          {
+            format: 'movie',
+            title: 'Updated provider',
+            year: 2025,
+            poster: null,
+            overview: 'new',
+            classifications: [],
+            references: [ref],
+            metadata: { runtime: 110, releaseDate: null }
+          },
+          new Date().toISOString()
+        )
+      );
+      const [afterMissingDate] = await db.select(catalogEntryColumns).from(catalog).where(eq(catalog.id, id));
+      expect(afterMissingDate.metadata).toMatchObject({ releaseDate: '2025-03-04' });
 
       const formats: Pick<typeof catalog.$inferInsert, 'id' | 'format' | 'metadata'>[] = [
         { id: parts[0]!, format: 'series' as const, metadata: {} },
@@ -122,7 +142,7 @@ test.skipIf(process.env.MML_INTEGRATION !== 'true')(
         { id: parts[5]!, format: 'issue' as const, metadata: { parentId: parts[0]!, number: 1 } }
       ];
       const patches = [
-        { seriesStatus: 'ended' },
+        { seriesStatus: 'ended', airDate: '2023-05-06' },
         { airDate: '2024-01-01', episodeCount: 4 },
         { airDate: null, runtime: 42 },
         { pages: 200 },

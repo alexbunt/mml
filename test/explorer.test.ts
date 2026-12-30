@@ -115,6 +115,39 @@ const movie = {
 } satisfies CatalogEntry;
 const catalog = [show, season, first, second, movie];
 
+test('shared metadata supports search, filtering, sorting and missing values', () => {
+  const context = prepareExplorer({
+    catalog: [show, movie, season],
+    items: [],
+    sharedMetadata: {
+      [show.id]: { companies: ['Zebra', 'Acme'], people: ['Jane Doe'], franchises: ['Saga'] },
+      [movie.id]: { companies: ['Acme'], people: ['John Doe'], franchises: [] }
+    }
+  });
+  const scopeIds = new Set([show.id, movie.id, season.id]);
+  const ids = (filters: Parameters<typeof queryExplorer>[0]['filters']) =>
+    queryExplorer({ context, scopeIds, filters }).matches.map(({ entry }) => entry.id);
+
+  expect(ids({ term: 'jane' })).toEqual([show.id]);
+  expect(ids({ term: 'saga' })).toEqual([show.id]);
+  expect(ids({ term: '--companies=Acme' })).toEqual([show.id, movie.id]);
+  expect(ids({
+    filter: {
+      kind: 'group',
+      op: 'all',
+      children: [{ kind: 'predicate', fieldId: 'catalog.people', operator: 'contains', value: 'John Doe' }]
+    }
+  })).toEqual([movie.id]);
+  expect(ids({
+    sorts: [{ fieldId: 'catalog.companies', direction: 'asc', missing: 'last' }]
+  })).toEqual([movie.id, show.id, season.id]);
+  expect(context.fieldMap.get('catalog.companies')?.suggestions).toEqual([
+    { value: 'Acme', label: 'Acme' },
+    { value: 'Zebra', label: 'Zebra' }
+  ]);
+  expect(context.fieldMap.get('catalog.franchises')?.present).toBe(true);
+});
+
 test('orders underlying values, breaks ties by identity and limits sorted matches', () => {
   const episode2 = { ...first, title: 'Episode 2' };
   const episode10 = { ...second, title: 'Episode 10' };

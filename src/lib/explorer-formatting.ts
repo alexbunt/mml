@@ -168,6 +168,10 @@ export function resolveFieldFormatting(
 ): ResolvedFieldFormatting {
   const base = resolveExplorerFormatting(formatting);
   const override = formatting?.fields?.[fieldId];
+  const chipOverflow =
+    override?.chipOverflow ??
+    formatting?.chipOverflow ??
+    (fieldId === 'catalog.people' ? 'cap' : base.chipOverflow);
   const defaultBooleanStyle: BooleanStyle =
     fieldId === 'favourite' && override?.booleanStyle === undefined
       ? 'icon'
@@ -179,6 +183,7 @@ export function resolveFieldFormatting(
   if (!override) {
     return {
       ...base,
+      chipOverflow,
       booleanStyle: defaultBooleanStyle,
       numberGrouping: defaultGrouping
     };
@@ -200,7 +205,7 @@ export function resolveFieldFormatting(
     currencyStyle: override.currencyStyle ?? base.currencyStyle,
     currencyTrimZeros: override.currencyTrimZeros ?? base.currencyTrimZeros,
     chipStyle: override.chipStyle ?? base.chipStyle,
-    chipOverflow: override.chipOverflow ?? base.chipOverflow,
+    chipOverflow,
     chipLimit: override.chipLimit ?? base.chipLimit,
     pillStyle: override.pillStyle ?? base.pillStyle,
     formatStyle: override.formatStyle ?? base.formatStyle,
@@ -334,7 +339,16 @@ export function classifyFieldFormat(
   if (field.id === 'rating') return 'rating';
   if (field.id === 'status' || field.id === 'priority') return 'pill';
   if (field.id === 'format') return 'format';
-  if (field.id === 'tag' || field.id === 'catalog.classifications') return 'chip';
+  if (
+    field.id === 'tag' ||
+    [
+      'catalog.classifications',
+      'catalog.companies',
+      'catalog.people',
+      'catalog.franchises'
+    ].includes(field.id)
+  )
+    return 'chip';
   if (field.id === 'catalog.references.externalId') return 'reference';
   if (field.id === 'tracking.review' || field.id === 'catalog.overview') return 'long-text';
   if (field.id === 'tracking.history.started' || field.id === 'tracking.history.finished') {
@@ -570,7 +584,8 @@ export function resolveProgressPresentation(
 ): ProgressPresentation {
   const { entry, tracking, rollups } = context;
   if (fieldId === 'completion') {
-    const isSeries = entry.format === 'series' && !context.catalogIndex?.seriesWithNonTvParts.has(entry.id);
+    const isSeries =
+      entry.format === 'series' && !context.catalogIndex?.seriesWithNonTvParts.has(entry.id);
     if (isSeries) {
       const rollup = rollups.get(entry.id);
       const watched = rollup?.watched ?? 0;
@@ -584,7 +599,14 @@ export function resolveProgressPresentation(
               ? tracking.progress.percentage
               : null;
       if (pct === null) {
-        return { text: '', percent: null, current: null, bound: total || null, unit: 'episodes', inapplicable: false };
+        return {
+          text: '',
+          percent: null,
+          current: null,
+          bound: total || null,
+          unit: 'episodes',
+          inapplicable: false
+        };
       }
       const pctStr = formatNumberValue(pct, {
         locale: opts.locale,
@@ -600,22 +622,53 @@ export function resolveProgressPresentation(
             : total > 0 && opts.progressStyle === 'bar-text'
               ? `${watched}/${total} eps`
               : pctStr;
-      return { text, percent: pct, current: watched, bound: total || null, unit: 'episodes', inapplicable: false };
+      return {
+        text,
+        percent: pct,
+        current: watched,
+        bound: total || null,
+        unit: 'episodes',
+        inapplicable: false
+      };
     }
     if (!tracking) {
-      return { text: '', percent: null, current: null, bound: null, unit: 'percentage', inapplicable: false };
+      return {
+        text: '',
+        percent: null,
+        current: null,
+        bound: null,
+        unit: 'percentage',
+        inapplicable: false
+      };
     }
     const bound = progressBound(entry);
     let pct: number | null = null;
     if (tracking.status === 'completed') pct = 100;
     else if ('percentage' in tracking.progress) pct = tracking.progress.percentage;
     else if ('minutes' in tracking.progress) {
-      pct = bound && bound > 0 ? Math.min(100, Math.round((tracking.progress.minutes / bound) * 100)) : tracking.progress.minutes === 0 ? 0 : null;
+      pct =
+        bound && bound > 0
+          ? Math.min(100, Math.round((tracking.progress.minutes / bound) * 100))
+          : tracking.progress.minutes === 0
+            ? 0
+            : null;
     } else if ('pages' in tracking.progress) {
-      pct = bound && bound > 0 ? Math.min(100, Math.round((tracking.progress.pages / bound) * 100)) : tracking.progress.pages === 0 ? 0 : null;
+      pct =
+        bound && bound > 0
+          ? Math.min(100, Math.round((tracking.progress.pages / bound) * 100))
+          : tracking.progress.pages === 0
+            ? 0
+            : null;
     }
     if (pct === null) {
-      return { text: '', percent: null, current: null, bound, unit: 'percentage', inapplicable: false };
+      return {
+        text: '',
+        percent: null,
+        current: null,
+        bound,
+        unit: 'percentage',
+        inapplicable: false
+      };
     }
     const text = formatNumberValue(pct, {
       locale: opts.locale,
@@ -623,16 +676,37 @@ export function resolveProgressPresentation(
       unit: '%',
       showUnits: true
     });
-    return { text, percent: pct, current: pct, bound: 100, unit: 'percentage', inapplicable: false };
+    return {
+      text,
+      percent: pct,
+      current: pct,
+      bound: 100,
+      unit: 'percentage',
+      inapplicable: false
+    };
   }
 
   if (fieldId === 'tracking.progress.minutes') {
     const applies = entry.format === 'movie' || entry.format === 'episode';
     if (!applies) {
-      return { text: '', percent: null, current: null, bound: null, unit: 'minutes', inapplicable: true };
+      return {
+        text: '',
+        percent: null,
+        current: null,
+        bound: null,
+        unit: 'minutes',
+        inapplicable: true
+      };
     }
     if (!tracking || !('minutes' in tracking.progress)) {
-      return { text: '', percent: null, current: null, bound: progressBound(entry), unit: 'minutes', inapplicable: false };
+      return {
+        text: '',
+        percent: null,
+        current: null,
+        bound: progressBound(entry),
+        unit: 'minutes',
+        inapplicable: false
+      };
     }
     const mins = tracking.progress.minutes;
     const bound = progressBound(entry);
@@ -674,10 +748,24 @@ export function resolveProgressPresentation(
     const applies =
       entry.format === 'volume' || entry.format === 'chapter' || entry.format === 'issue';
     if (!applies) {
-      return { text: '', percent: null, current: null, bound: null, unit: 'pages', inapplicable: true };
+      return {
+        text: '',
+        percent: null,
+        current: null,
+        bound: null,
+        unit: 'pages',
+        inapplicable: true
+      };
     }
     if (!tracking || !('pages' in tracking.progress)) {
-      return { text: '', percent: null, current: null, bound: progressBound(entry), unit: 'pages', inapplicable: false };
+      return {
+        text: '',
+        percent: null,
+        current: null,
+        bound: progressBound(entry),
+        unit: 'pages',
+        inapplicable: false
+      };
     }
     const pages = tracking.progress.pages;
     const bound = progressBound(entry);
@@ -708,10 +796,24 @@ export function resolveProgressPresentation(
   // tracking.progress.percentage
   const applies = entry.format === 'series' || entry.format === 'season';
   if (!applies) {
-    return { text: '', percent: null, current: null, bound: 100, unit: 'percentage', inapplicable: true };
+    return {
+      text: '',
+      percent: null,
+      current: null,
+      bound: 100,
+      unit: 'percentage',
+      inapplicable: true
+    };
   }
   if (!tracking || !('percentage' in tracking.progress)) {
-    return { text: '', percent: null, current: null, bound: 100, unit: 'percentage', inapplicable: false };
+    return {
+      text: '',
+      percent: null,
+      current: null,
+      bound: 100,
+      unit: 'percentage',
+      inapplicable: false
+    };
   }
   const pct = tracking.progress.percentage;
   const text = formatNumberValue(pct, {
@@ -886,10 +988,14 @@ export function formatScalarFieldText(
   if (value === null || value === '') return formatEmptyValue('empty', opts.emptyStyle);
 
   if (kind === 'rating' && typeof value === 'number') {
-    return formatRatingNumber(value, opts.ratingStyle === 'stars' ? 'numeric-5' : opts.ratingStyle, {
-      locale: opts.locale,
-      precision: opts.decimalPrecision
-    });
+    return formatRatingNumber(
+      value,
+      opts.ratingStyle === 'stars' ? 'numeric-5' : opts.ratingStyle,
+      {
+        locale: opts.locale,
+        precision: opts.decimalPrecision
+      }
+    );
   }
 
   if (kind === 'duration') {
@@ -991,9 +1097,10 @@ export function formatEntryPreviewRuntime(
 export function formatEntryPreviewDate(
   raw: string,
   formatting?: ExplorerFormatting,
-  now?: Date
+  now?: Date,
+  fieldId: 'catalog.metadata.airDate' | 'catalog.metadata.releaseDate' = 'catalog.metadata.airDate'
 ): string {
-  const opts = resolveFieldFormatting(formatting, 'catalog.metadata.airDate');
+  const opts = resolveFieldFormatting(formatting, fieldId);
   return formatDateValue(raw, opts.dateStyle, opts.locale, now);
 }
 
@@ -1023,10 +1130,7 @@ export function effectiveEditTrigger(formatting?: ExplorerFormatting): TableEdit
   return formatting?.editTrigger ?? DEFAULT_EXPLORER_FORMATTING.editTrigger;
 }
 
-export function formatSummaryForItem(
-  item: LibraryEntry,
-  formatting?: ExplorerFormatting
-): string {
+export function formatSummaryForItem(item: LibraryEntry, formatting?: ExplorerFormatting): string {
   const opts = resolveFieldFormatting(formatting, 'tracking.progress.minutes');
   const val = item.tracking.progress;
   if ('minutes' in val) {

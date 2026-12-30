@@ -154,7 +154,8 @@
       media: scopedMedia,
       ownedEditionIds: library.ownedEditionIds,
       customDefinitions: library.customDefinitions,
-      customValues: library.customValues
+      customValues: library.customValues,
+      sharedMetadata: library.sharedMetadata
     })
   );
   const aliasedExplorer = $derived(

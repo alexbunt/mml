@@ -17,8 +17,8 @@ const correction = z.strictObject({
 });
 
 const metadataFields: Record<CatalogEntry['format'], readonly string[]> = {
-  movie: ['runtime'],
-  series: ['seriesStatus'],
+  movie: ['runtime', 'releaseDate'],
+  series: ['seriesStatus', 'airDate'],
   season: ['airDate', 'episodeCount'],
   episode: ['runtime', 'airDate'],
   volume: ['pages'],

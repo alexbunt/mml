@@ -305,6 +305,11 @@ test('catalog entries and candidates reject unknown fields and invalid part or e
 
 test('validates movie refresh timestamps without accepting unknown metadata', () => {
   const movie = { ...common, format: 'movie', metadata: { runtime: 120 } };
+  for (const releaseDate of [undefined, null, '2026-04-01']) {
+    const candidate = { ...movie, metadata: { ...movie.metadata, releaseDate } };
+    expect(catalogCandidateSchema.safeParse(candidate).success).toBe(true);
+    expect(catalogEntrySchema.safeParse({ ...candidate, id: newId }).success).toBe(true);
+  }
   for (const refreshedAt of [undefined, null, '2026-04-01T12:00:00.000Z']) {
     const candidate = { ...movie, metadata: { ...movie.metadata, refreshedAt } };
     expect(catalogCandidateSchema.safeParse(candidate).success).toBe(true);
@@ -313,6 +318,7 @@ test('validates movie refresh timestamps without accepting unknown metadata', ()
   for (const metadata of [
     { runtime: 120, refreshedAt: '2026-04-01' },
     { runtime: 120, refreshedAt: 123 },
+    { runtime: 120, releaseDate: '2026-02-30' },
     { runtime: 120, seriesStatus: 'ended' }
   ]) {
     expect(catalogCandidateSchema.safeParse({ ...movie, metadata }).success).toBe(false);
@@ -326,6 +332,7 @@ test('validates TV series, season, and episode metadata fields and rejects inval
     format: 'series',
     metadata: {
       seriesStatus: 'ongoing',
+      airDate: '2026-01-15',
       refreshedAt: '2026-04-01T12:00:00.000Z'
     }
   };
@@ -353,7 +360,7 @@ test('validates TV series, season, and episode metadata fields and rejects inval
   for (const input of [
     validSeries,
     { ...validSeries, metadata: { seriesStatus: 'ended', refreshedAt: null } },
-    { ...validSeries, metadata: { seriesStatus: 'canceled' } },
+    { ...validSeries, metadata: { seriesStatus: 'canceled', airDate: null } },
     { ...validSeries, metadata: { seriesStatus: 'unknown' } },
     { ...validSeries, metadata: {} },
     validSeason,
@@ -368,6 +375,7 @@ test('validates TV series, season, and episode metadata fields and rejects inval
   for (const invalid of [
     { ...validSeries, metadata: { seriesStatus: 'returning' } },
     { ...validSeries, metadata: { refreshedAt: '2026-04-01' } },
+    { ...validSeries, metadata: { airDate: '2026-02-30' } },
     { ...validSeason, metadata: { parentId: seriesId, number: 1, airDate: '2026-13-01' } },
     { ...validSeason, metadata: { parentId: seriesId, number: 1, episodeCount: -1 } },
     { ...validSeason, metadata: { parentId: seriesId, number: 1, episodeCount: 1.5 } },

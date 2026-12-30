@@ -638,7 +638,12 @@ export async function refreshTmdbMovieInDb(
     year: candidate.year,
     poster: candidate.poster,
     overview: candidate.overview,
-    metadata: { ...match.entry.metadata, runtime: candidate.metadata.runtime, refreshedAt }
+    metadata: {
+      ...match.entry.metadata,
+      runtime: candidate.metadata.runtime,
+      ...(candidate.metadata.releaseDate != null ? { releaseDate: candidate.metadata.releaseDate } : {}),
+      refreshedAt
+    }
   });
   await persistCatalogEntry(tx, { kind: 'update', entry });
   return { entry };
@@ -669,6 +674,7 @@ export function reconcileTmdbSeries(
       overview: candidate.overview,
       metadata: {
         ...match.entry.metadata,
+        ...(candidate.metadata.airDate != null ? { airDate: candidate.metadata.airDate } : {}),
         ...(candidate.metadata.seriesStatus !== undefined
           ? { seriesStatus: candidate.metadata.seriesStatus }
           : {}),

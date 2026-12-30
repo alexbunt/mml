@@ -385,7 +385,11 @@ export function measureColumnFitWidth(
         }
       }
 
-      if (fieldId === 'tag' || fieldId === 'catalog.classifications' || fieldId.startsWith('custom.')) {
+      if (
+        fieldId === 'tag' ||
+        ['catalog.classifications', 'catalog.companies', 'catalog.people', 'catalog.franchises'].includes(fieldId) ||
+        fieldId.startsWith('custom.')
+      ) {
         const chips = td.querySelectorAll<HTMLElement>('[data-tag-chip], .tag-chip');
         if (chips.length > 0) {
           let total = 0;

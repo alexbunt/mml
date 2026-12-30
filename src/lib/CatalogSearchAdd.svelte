@@ -18,6 +18,7 @@
     type SeriesStatus
   } from './catalog';
   import type { Library } from './library.svelte';
+  import { formatEntryPreviewDate } from './explorer-formatting';
   import { slidingThumb } from './motion';
   import type { MediaEntry } from './tv';
 
@@ -575,6 +576,23 @@
           </Label>
         {/if}
       </div>
+      {#if entry.format === 'movie'}
+        <Label class="grid gap-1.5 text-sm font-medium text-foreground">
+          Release date
+          <Input type="date" readonly={busy} bind:value={
+            () => entry?.format === 'movie' ? (entry.metadata.releaseDate ?? '') : '',
+            (value) => { if (entry?.format === 'movie') entry.metadata.releaseDate = value || null; }
+          } />
+        </Label>
+      {:else}
+        <Label class="grid gap-1.5 text-sm font-medium text-foreground">
+          Air date
+          <Input type="date" readonly={busy} bind:value={
+            () => entry?.format === 'series' ? (entry.metadata.airDate ?? '') : '',
+            (value) => { if (entry?.format === 'series') entry.metadata.airDate = value || null; }
+          } />
+        </Label>
+      {/if}
       {#if manualMatch}
         <p role="status" class="text-sm text-muted-foreground">
           Matches {manualMatch.title}{manualMatch.year ? ` (${manualMatch.year})` : ''} in the catalog.
@@ -588,13 +606,19 @@
           <h3 class="text-base font-bold text-foreground" tabindex="-1" {@attach focus}>
             {entry.title}{entry.format !== 'series' && entry.year ? ` ${entry.year}` : ''}
           </h3>
-          {#if entry.format === 'movie' && entry.metadata.runtime !== null}
-            <p class="text-sm text-muted-foreground">{entry.metadata.runtime} min</p>
+          {#if entry.format === 'movie' && (entry.metadata.runtime !== null || entry.metadata.releaseDate)}
+            <p class="text-sm text-muted-foreground">
+              {[
+                entry.metadata.runtime !== null && `${entry.metadata.runtime} min`,
+                entry.metadata.releaseDate && formatEntryPreviewDate(entry.metadata.releaseDate, undefined, undefined, 'catalog.metadata.releaseDate')
+              ].filter(Boolean).join(' · ')}
+            </p>
           {:else if entry.format === 'series'}
             <p class="text-sm text-muted-foreground">
               {[
                 'TV series',
                 entry.year,
+                entry.metadata.airDate && formatEntryPreviewDate(entry.metadata.airDate),
                 entry.metadata.seriesStatus && seriesStatusLabels[entry.metadata.seriesStatus],
                 previewSeasonCount !== null &&
                   `${previewSeasonCount} ${previewSeasonCount === 1 ? 'season' : 'seasons'}`

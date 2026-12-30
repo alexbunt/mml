@@ -276,6 +276,7 @@
   let draftClassificationText = $state('');
   let draftRuntime = $state('');
   let draftAirDate = $state('');
+  let draftReleaseDate = $state('');
   let draftSeriesStatus = $state<SeriesStatus>('unknown');
   let draftEpisodeCount = $state('');
   let catalogBusy = $derived(catalogLoading || catalogSaving);
@@ -396,6 +397,7 @@
     draftClassificationText = '';
     draftRuntime = metadata.runtime?.toString() ?? '';
     draftAirDate = metadata.airDate?.toString() ?? '';
+    draftReleaseDate = metadata.releaseDate?.toString() ?? '';
     draftSeriesStatus = (metadata.seriesStatus as SeriesStatus | undefined) ?? 'unknown';
     draftEpisodeCount = metadata.episodeCount?.toString() ?? '';
   }
@@ -472,9 +474,13 @@
         const value = draftRuntime.trim() ? Number(draftRuntime) : null;
         if (value !== (metadata.runtime ?? null)) details.runtime = value;
       }
-      if (entry.format === 'season' || entry.format === 'episode') {
+      if (entry.format === 'series' || entry.format === 'season' || entry.format === 'episode') {
         const value = draftAirDate || null;
         if (value !== (metadata.airDate ?? null)) details.airDate = value;
+      }
+      if (entry.format === 'movie') {
+        const value = draftReleaseDate || null;
+        if (value !== (metadata.releaseDate ?? null)) details.releaseDate = value;
       }
       if (entry.format === 'series' && draftSeriesStatus !== (metadata.seriesStatus ?? 'unknown')) {
         details.seriesStatus = draftSeriesStatus;
@@ -1066,7 +1072,21 @@
                 </NativeSelect>
               </div>
             {/if}
-            {#if data.format === 'season' || data.format === 'episode'}
+            {#if data.format === 'movie'}
+              <div class="grid gap-1">
+                <Label for="{uid}-edit-release-date" class="text-xs font-medium text-muted-foreground">
+                  Release date
+                </Label>
+                <Input
+                  id="{uid}-edit-release-date"
+                  type="date"
+                  bind:value={draftReleaseDate}
+                  disabled={catalogBusy}
+                  class="h-8 text-sm"
+                />
+              </div>
+            {/if}
+            {#if data.format === 'series' || data.format === 'season' || data.format === 'episode'}
               <div class="grid gap-1">
                 <Label for="{uid}-edit-airdate" class="text-xs font-medium text-muted-foreground">
                   Air date
@@ -1195,15 +1215,19 @@
         <h3 class="text-base font-bold text-foreground">
           {data.title}{data.format !== 'series' && data.year ? ` ${data.year}` : ''}
         </h3>
-        {#if data.format === 'movie' && data.metadata.runtime !== null}
+        {#if data.format === 'movie' && (data.metadata.runtime !== null || data.metadata.releaseDate)}
           <p class="mt-0.5 text-xs font-medium text-muted-foreground">
-            {formatEntryPreviewRuntime(data.metadata.runtime, formatting)}
+            {[
+              data.metadata.runtime !== null && formatEntryPreviewRuntime(data.metadata.runtime, formatting),
+              data.metadata.releaseDate && formatEntryPreviewDate(data.metadata.releaseDate, formatting, undefined, 'catalog.metadata.releaseDate')
+            ].filter(Boolean).join(' · ')}
           </p>
         {:else if data.format === 'series'}
           <p class="mt-0.5 text-xs font-medium text-muted-foreground">
             {[
               'TV series',
               data.year,
+              data.metadata.airDate && formatEntryPreviewDate(data.metadata.airDate, formatting),
               data.metadata.seriesStatus && seriesStatusLabels[data.metadata.seriesStatus]
             ]
               .filter(Boolean)
@@ -1760,6 +1784,7 @@
                   chipStyle={genreChipStyle}
                   onupdated={(type) => {
                     if (type === 'classification') void syncSharedClassifications();
+                    else void library.refresh(false);
                   }}
                 />
               {/key}

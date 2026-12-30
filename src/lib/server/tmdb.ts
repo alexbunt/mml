@@ -63,7 +63,8 @@ export const film = z
     year: parseYear(item.release_date),
     overview: (item.overview ?? '').slice(0, 20000),
     metadata: {
-      runtime: item.runtime && item.runtime > 0 && item.runtime <= 2147483647 ? item.runtime : null
+      runtime: item.runtime && item.runtime > 0 && item.runtime <= 2147483647 ? item.runtime : null,
+      releaseDate: parseAirDate(item.release_date)
     },
     classifications: [],
     references: [{ provider: 'tmdb', mediaType: 'movie', externalId: String(item.id) }],
@@ -83,7 +84,7 @@ export const tvSearch = z
     title: item.name.trim().slice(0, 500),
     year: parseYear(item.first_air_date),
     overview: (item.overview ?? '').slice(0, 20000),
-    metadata: {},
+    metadata: { airDate: parseAirDate(item.first_air_date) },
     classifications: [],
     references: [{ provider: 'tmdb', mediaType: 'tv', externalId: String(item.id) }],
     poster: parsePoster(item.poster_path)
@@ -240,7 +241,10 @@ export const tvSeriesDetail = z
         title: item.name.trim().slice(0, 500),
         year: parseYear(item.first_air_date),
         overview: (item.overview ?? '').slice(0, 20000),
-        metadata: { seriesStatus: mapTmdbSeriesStatus(item.status) },
+        metadata: {
+          seriesStatus: mapTmdbSeriesStatus(item.status),
+          airDate: parseAirDate(item.first_air_date)
+        },
         classifications: [],
         references: [{ provider: 'tmdb', mediaType: 'tv', externalId: String(item.id) }],
         poster: parsePoster(item.poster_path)

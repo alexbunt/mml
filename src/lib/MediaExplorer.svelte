@@ -170,14 +170,7 @@
   } = $props();
 
   type InlineField =
-    | 'status'
-    | 'rating'
-    | 'favourite'
-    | 'progress'
-    | 'priority'
-    | 'tags'
-    | 'history'
-    | 'review';
+    'status' | 'rating' | 'favourite' | 'progress' | 'priority' | 'tags' | 'history' | 'review';
   type EditorField = Exclude<InlineField, 'favourite'>;
   type RevertEntry = {
     entry: CatalogEntry;
@@ -196,12 +189,7 @@
     star,
     halfScore: star * 2 - 1,
     fullScore: star * 2,
-    quarterScores: [
-      Math.max(1, star * 2 - 1.5),
-      star * 2 - 1,
-      star * 2 - 0.5,
-      star * 2
-    ] as const
+    quarterScores: [Math.max(1, star * 2 - 1.5), star * 2 - 1, star * 2 - 0.5, star * 2] as const
   }));
 
   let editingCell = $state.raw<{
@@ -813,6 +801,7 @@
   const editTrigger = $derived(effectiveEditTrigger(formatting));
   const tableSettings = $derived(controller.working.display.tableSettings);
   const tableDensity = $derived(effectiveTableDensity(tableSettings));
+  const chipRows = $derived(tableDensity === 'compact' ? 1 : tableDensity === 'spacious' ? 3 : 2);
   const showTableThumbnails = $derived(Boolean(tableSettings.thumbnails));
   const tableFields = $derived(
     orderPinnedTableFields(
@@ -909,7 +898,11 @@
     tableFields.map((field, colIndex) => {
       const kind = inlineField(field.id);
       const presentation = tablePresentations[colIndex];
-      const textFlowClass = !presentation.supportsTextFlow
+      const titleFlowOverride =
+        field.id === 'title' &&
+        (tableSettings.columnOptions?.title?.wrap !== undefined ||
+          tableSettings.columnOptions?.title?.truncate !== undefined);
+      const textFlowClass = !presentation.supportsTextFlow || (field.id === 'title' && !titleFlowOverride)
         ? undefined
         : presentation.wrap
           ? presentation.truncate
@@ -2022,11 +2015,13 @@
     {formatting}
     {editTrigger}
     {align}
+    {chipRows}
     draft={customDrafts.get(key)}
     editing={editingCell?.rowId === rowId && editingCell.fieldId === field.id}
     directBusy={Boolean(customDirectBusy[key])}
     directError={customDirectErrors[key] ?? ''}
     directRevertable={Boolean(customDirectReverts[key])}
+    onoverflow={isEditableEntry(entry) ? () => openEditor(item ?? draftFor(entry)) : undefined}
     onEdit={() => editCustom(entry, definition, rowId, rowIndex)}
     onChange={changeCustom}
     onSave={(savedEntry, savedDef) => void saveCustom(savedEntry, savedDef)}
@@ -2087,6 +2082,8 @@
       statusLabelOverride={statusOverride}
       rawStatusValue={rawStatus}
       {align}
+      {chipRows}
+      onoverflow={isEditableEntry(target.entry) ? () => openEditor(target) : undefined}
     />
   {:else if kind === 'favourite'}
     <div
@@ -2179,7 +2176,9 @@
                     class="table-star-quarter"
                     style:left="{qi * 25}%"
                     data-star-score={qScore}
-                    tabindex={state.rating === qScore || (state.rating === null && qScore === 1) ? 0 : -1}
+                    tabindex={state.rating === qScore || (state.rating === null && qScore === 1)
+                      ? 0
+                      : -1}
                     aria-label={starLabel(qScore)}
                     title={`${qScore}/10 (${starLabel(qScore)})`}
                     aria-checked={state.rating === qScore}
@@ -2239,7 +2238,12 @@
         </span>
       </div>
       {#if fieldFmt.ratingStyle === 'stars-numeric' && state.rating !== null}
-        <span class={['shrink-0 text-xs text-muted-foreground', fieldFmt.tabularNumbers && 'tabular-nums']}>
+        <span
+          class={[
+            'shrink-0 text-xs text-muted-foreground',
+            fieldFmt.tabularNumbers && 'tabular-nums'
+          ]}
+        >
           {formatRatingNumber(state.rating, 'numeric-10', {
             locale: fieldFmt.locale,
             precision: fieldFmt.decimalPrecision
@@ -2309,6 +2313,7 @@
           statusLabelOverride={statusOverride}
           rawStatusValue={rawStatus}
           {align}
+          {chipRows}
           interactiveLinks={false}
         />
       </Button>
@@ -2333,6 +2338,10 @@
     context={fieldContextFor(item?.entry ?? row.root, item)}
     {formatting}
     {align}
+    {chipRows}
+    onoverflow={isEditableEntry(item?.entry ?? row.root)
+      ? () => openEditor(item ?? draftFor(row.root))
+      : undefined}
   />
 {/snippet}
 
@@ -2353,10 +2362,10 @@
             <span class="table-thumb">
               <MediaPoster entry={info.root} compact showTitle={false} radius={4} />
             </span>
-            <span class="table-title-text">{info.root.title}</span>
+            <span class="table-title-text" title={info.root.title}>{info.root.title}</span>
           </span>
         {:else}
-          {info.root.title}
+          <span class="table-title-text" title={info.root.title}>{info.root.title}</span>
         {/if}
       </summary>
       {#each info.items as child (child.entry.id)}
@@ -2477,7 +2486,7 @@
             </span>
           </Button>
         {:else}
-          <span class="table-title-text block" title={info.target.entry.title}>
+          <span class="table-title-text" title={info.target.entry.title}>
             {info.target.entry.title}
           </span>
         {/if}
@@ -3614,6 +3623,7 @@
     --table-th-py: 6px;
     --table-font-size: 13.5px;
     --table-thumb-w: 30px;
+    --table-title-lines: 2;
   }
   table[data-density='compact'] {
     --table-row-min-h: 34px;
@@ -3622,6 +3632,7 @@
     --table-th-py: 4px;
     --table-font-size: 12.5px;
     --table-thumb-w: 22px;
+    --table-title-lines: 1;
   }
   table[data-density='spacious'] {
     --table-row-min-h: 62px;
@@ -3630,6 +3641,7 @@
     --table-th-py: 9px;
     --table-font-size: 14px;
     --table-thumb-w: 40px;
+    --table-title-lines: 3;
   }
   thead {
     display: block;
@@ -3901,9 +3913,15 @@
     height: 14px;
   }
   .table-title-text {
-    display: block;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: var(--table-title-lines);
+    line-clamp: var(--table-title-lines);
     min-width: 0;
     max-width: 100%;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    text-overflow: ellipsis;
   }
   .cell-value {
     display: block;
@@ -3915,18 +3933,21 @@
   }
   td.cell-flow-truncate :global(.cell-value),
   td.cell-flow-truncate .table-title-text {
+    display: block;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   td.cell-flow-clip :global(.cell-value),
   td.cell-flow-clip .table-title-text {
+    display: block;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: clip;
   }
   td.cell-flow-wrap :global(.cell-value),
   td.cell-flow-wrap .table-title-text {
+    display: block;
     white-space: normal;
     overflow: visible;
     text-overflow: clip;
@@ -3942,6 +3963,10 @@
     overflow: hidden;
     text-overflow: ellipsis;
     overflow-wrap: anywhere;
+  }
+  td.cell-flow-clamp .table-title-text {
+    -webkit-line-clamp: var(--table-title-lines);
+    line-clamp: var(--table-title-lines);
   }
   td.cell-flow-truncate .table-tag-list,
   td.cell-flow-clip .table-tag-list {

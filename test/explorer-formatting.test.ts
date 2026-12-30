@@ -14,6 +14,7 @@ import {
   formatDateArray,
   formatDateValue,
   formatDurationMinutes,
+  formatEntryPreviewDate,
   formatEmptyValue,
   formatNumberValue,
   formatRatingNumber,
@@ -118,6 +119,17 @@ describe('explorer formatting schema & normalization', () => {
     expect(explorerFormattingSchema.safeParse({ chipLimit: 0 }).success).toBe(false);
     expect(explorerFormattingSchema.safeParse({ locale: 'not valid locale!' }).success).toBe(false);
     expect(explorerFormattingSchema.safeParse({ fields: { rating: {} } }).success).toBe(false);
+  });
+
+  test('uses the matching date field override in entry previews', () => {
+    const formatting = {
+      dateStyle: 'iso' as const,
+      fields: { 'catalog.metadata.releaseDate': { dateStyle: 'relative' as const } }
+    };
+    const now = new Date('2024-01-16T12:00:00Z');
+    expect(formatEntryPreviewDate('2024-01-15', formatting, now)).toBe('2024-01-15');
+    expect(formatEntryPreviewDate('2024-01-15', formatting, now, 'catalog.metadata.releaseDate'))
+      .toBe(formatDateValue('2024-01-15', 'relative', '', now));
   });
 
   test('normalizes defaults away and patches per-field overrides cleanly', () => {

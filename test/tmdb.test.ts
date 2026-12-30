@@ -8,6 +8,7 @@ import {
 } from '../src/lib/server/catalog';
 import {
   mapTmdbSeriesStatus,
+  film,
   multiSearch,
   tvSearch,
   tvSeasonDetail,
@@ -194,7 +195,7 @@ test('parses TMDB TV search results into valid series catalog candidates', () =>
     year: 2008,
     overview: 'A chemistry teacher diagnosed with cancer...',
     poster: 'https://image.tmdb.org/t/p/w500/ggFHVNu6YYI5L9pCfOacjizRGt.jpg',
-    metadata: {},
+    metadata: { airDate: '2008-01-20' },
     classifications: [],
     references: [{ provider: 'tmdb', mediaType: 'tv', externalId: '1396' }]
   });
@@ -209,6 +210,15 @@ test('parses TMDB TV search results into valid series catalog candidates', () =>
   expect(malformed.year).toBeNull();
   expect(malformed.poster).toBeNull();
   expect(malformed.overview).toBe('');
+  expect(malformed.metadata.airDate).toBeNull();
+});
+
+test('TMDB missing or invalid dates remain unknown', () => {
+  for (const date of [undefined, null, '', '2024-02-30', 'not-a-date']) {
+    expect(film.parse({ id: 1, title: 'Movie', release_date: date }).metadata.releaseDate).toBeNull();
+    expect(tvSearch.parse({ id: 1, name: 'Series', first_air_date: date }).metadata.airDate).toBeNull();
+    expect(tvSeriesDetail.parse({ id: 1, name: 'Series', first_air_date: date, seasons: [] }).series.metadata.airDate).toBeNull();
+  }
 });
 
 test('multiSearch keeps movies and TV series while ignoring people and other media types', () => {
@@ -243,12 +253,14 @@ test('multiSearch keeps movies and TV series while ignoring people and other med
     format: 'movie',
     title: 'Dune',
     year: 2021,
+    metadata: { releaseDate: '2021-09-15' },
     references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '438631' }]
   });
   expect(results[1]).toMatchObject({
     format: 'series',
     title: 'Game of Thrones',
     year: 2011,
+    metadata: { airDate: '2011-04-17' },
     references: [{ provider: 'tmdb', mediaType: 'tv', externalId: '1399' }]
   });
 });
@@ -305,7 +317,7 @@ test('tvSeriesDetail parses series status and includes Season 0 Specials', () =>
     year: 2022,
     overview: 'Mark leads a team of office workers...',
     poster: 'https://image.tmdb.org/t/p/w500/severance.jpg',
-    metadata: { seriesStatus: 'ongoing' },
+    metadata: { seriesStatus: 'ongoing', airDate: '2022-02-18' },
     classifications: [],
     references: [{ provider: 'tmdb', mediaType: 'tv', externalId: '95396' }]
   });
@@ -367,7 +379,7 @@ test('reconcileTmdbSeries converges on exact (tmdb, tv, id), updates status/refr
   expect(catalogEntrySchema.parse(created.entry)).toMatchObject({
     id: seriesId,
     format: 'series',
-    metadata: { seriesStatus: 'ended', refreshedAt }
+    metadata: { seriesStatus: 'ended', airDate: '2022-02-18', refreshedAt }
   });
 
   const existing = catalogEntrySchema.parse({
@@ -383,7 +395,12 @@ test('reconcileTmdbSeries converges on exact (tmdb, tv, id), updates status/refr
   expect(converged.kind).toBe('update');
   if (converged.kind !== 'update') throw new Error('expected update');
   expect(converged.entry.id).toBe(seriesId);
-  expect(converged.entry.metadata).toEqual({ seriesStatus: 'ended', refreshedAt });
+  expect(converged.entry.metadata).toEqual({ seriesStatus: 'ended', airDate: '2022-02-18', refreshedAt });
+  const missingDate = reconcileTmdbSeries(seriesId, {
+    ...detail.series,
+    metadata: { ...detail.series.metadata, airDate: null }
+  }, undefined, [converged.entry]);
+  expect(missingDate.kind === 'update' && missingDate.entry.metadata.airDate).toBe('2022-02-18');
   const partial = reconcileTmdbSeries(seriesId, detail.series, undefined, [existing]);
   expect(partial.kind === 'update' && partial.entry.metadata.refreshedAt).toBe(
     '2026-01-01T00:00:00.000Z'

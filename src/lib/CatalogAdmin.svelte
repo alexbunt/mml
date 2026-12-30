@@ -45,6 +45,7 @@
   let runtime = $state('');
   let pages = $state('');
   let airDate = $state('');
+  let releaseDate = $state('');
   let seriesStatus = $state('');
   let episodeCount = $state('');
   let metadata = $derived(entry.metadata as Record<string, unknown>);
@@ -65,6 +66,7 @@
       runtime = metadata.runtime?.toString() ?? '';
       pages = metadata.pages?.toString() ?? '';
       airDate = metadata.airDate?.toString() ?? '';
+      releaseDate = metadata.releaseDate?.toString() ?? '';
       seriesStatus = metadata.seriesStatus?.toString() ?? 'unknown';
       episodeCount = metadata.episodeCount?.toString() ?? '';
       open = true;
@@ -101,9 +103,13 @@
       const value = pages ? Number(pages) : null;
       if (value !== (metadata.pages ?? null)) details.pages = value;
     }
-    if (entry.format === 'season' || entry.format === 'episode') {
+    if (entry.format === 'series' || entry.format === 'season' || entry.format === 'episode') {
       const value = airDate || null;
       if (value !== (metadata.airDate ?? null)) details.airDate = value;
+    }
+    if (entry.format === 'movie') {
+      const value = releaseDate || null;
+      if (value !== (metadata.releaseDate ?? null)) details.releaseDate = value;
     }
     if (entry.format === 'series' && seriesStatus !== (metadata.seriesStatus ?? 'unknown'))
       details.seriesStatus = seriesStatus;
@@ -310,7 +316,15 @@
           bind:value={pages}
           disabled={pending}
         />{/if}
-      {#if entry.format === 'season' || entry.format === 'episode'}<label for="{uid}-airdate">
+      {#if entry.format === 'movie'}<label for="{uid}-release-date">
+          Release date
+        </label><Input
+          id="{uid}-release-date"
+          type="date"
+          bind:value={releaseDate}
+          disabled={pending}
+        />{/if}
+      {#if entry.format === 'series' || entry.format === 'season' || entry.format === 'episode'}<label for="{uid}-airdate">
           Air date
         </label><Input
           id="{uid}-airdate"

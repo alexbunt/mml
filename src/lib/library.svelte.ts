@@ -92,6 +92,11 @@ class RequestError extends Error {
   }
 }
 
+export type SharedMetadataByEntry = Record<
+  string,
+  { companies: string[]; people: string[]; franchises: string[] }
+>;
+
 export class Library {
   private owner: string;
   private active = true;
@@ -123,6 +128,7 @@ export class Library {
   private preferencesGeneration = 0;
   rows = $state.raw<Row[]>([]);
   catalog = $state.raw<CatalogEntry[]>([]);
+  sharedMetadata = $state.raw<SharedMetadataByEntry>({});
   customDefinitions = $state.raw<CustomFieldDefinition[]>([]);
   customValueRecords = $state.raw<CustomFieldValueRecord[]>([]);
   customValues = $derived.by(() => {
@@ -244,6 +250,7 @@ export class Library {
     this.trackingEtag = null;
     this.rows = [];
     this.catalog = [];
+    this.sharedMetadata = {};
     this.customDefinitions = [];
     this.customValueRecords = [];
     this.ownedEditionIds = new Set();
@@ -424,37 +431,41 @@ export class Library {
     this.syncing = true;
     const promise = (async () => {
       try {
-        const [catalogRes, trackingRes, ownershipRes, explorersRes, customRes] = await Promise.all([
-          this.request(
-            'catalog',
-            catalogEtag ? { headers: { 'If-None-Match': catalogEtag } } : undefined
-          ),
-          this.request(
-            'tracking',
-            trackingEtag ? { headers: { 'If-None-Match': trackingEtag } } : undefined
-          ),
-          this.request('ownership'),
-          this.request('explorers/layout'),
-          this.request('custom-fields')
-        ]);
-        const [catalogResult, trackingResult, owned, explorers, customFields] = await Promise.all([
-          this.conditionalResponse<CatalogEntry[]>(
-            catalogRes,
-            catalogEtag,
-            'Could not load catalog.'
-          ),
-          this.conditionalResponse<LibraryEntry[]>(
-            trackingRes,
-            trackingEtag,
-            'Could not load library.'
-          ),
-          this.response<string[]>(ownershipRes, 'Could not load ownership.'),
-          this.response<ExplorerStack>(explorersRes, 'Could not load explorer views.'),
-          this.response<{
-            definitions?: CustomFieldDefinition[];
-            values?: CustomFieldValueRecord[];
-          }>(customRes, 'Could not load custom fields.')
-        ]);
+        const [catalogRes, trackingRes, ownershipRes, explorersRes, customRes, metadataRes] =
+          await Promise.all([
+            this.request(
+              'catalog',
+              catalogEtag ? { headers: { 'If-None-Match': catalogEtag } } : undefined
+            ),
+            this.request(
+              'tracking',
+              trackingEtag ? { headers: { 'If-None-Match': trackingEtag } } : undefined
+            ),
+            this.request('ownership'),
+            this.request('explorers/layout'),
+            this.request('custom-fields'),
+            this.request('metadata/explorer')
+          ]);
+        const [catalogResult, trackingResult, owned, explorers, customFields, sharedMetadata] =
+          await Promise.all([
+            this.conditionalResponse<CatalogEntry[]>(
+              catalogRes,
+              catalogEtag,
+              'Could not load catalog.'
+            ),
+            this.conditionalResponse<LibraryEntry[]>(
+              trackingRes,
+              trackingEtag,
+              'Could not load library.'
+            ),
+            this.response<string[]>(ownershipRes, 'Could not load ownership.'),
+            this.response<ExplorerStack>(explorersRes, 'Could not load explorer views.'),
+            this.response<{
+              definitions?: CustomFieldDefinition[];
+              values?: CustomFieldValueRecord[];
+            }>(customRes, 'Could not load custom fields.'),
+            this.response<SharedMetadataByEntry>(metadataRes, 'Could not load shared metadata.')
+          ]);
         if (!this.active || generation !== this.generation || read !== this.readGeneration) return;
         if (catalogResult.modified && !Array.isArray(catalogResult.data))
           throw new Error('Could not load catalog.');
@@ -487,6 +498,7 @@ export class Library {
           ? customFields.definitions
           : [];
         this.customValueRecords = Array.isArray(customFields?.values) ? customFields.values : [];
+        this.sharedMetadata = sharedMetadata;
         this.ownedEditionIds = ownedEditionIds;
         if (layout.scope) this.explorerScope = layout.scope;
         if (!this.layoutPending && !this.failedLayout) this.applyLayout(layout);
