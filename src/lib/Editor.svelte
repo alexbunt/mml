@@ -1534,7 +1534,7 @@
             type="button"
             variant="ghost"
             size="icon"
-            class="text-muted-foreground hover:bg-secondary hover:text-foreground"
+            class="text-muted-foreground hover:bg-destructive/15 hover:text-destructive focus-visible:bg-destructive/15 focus-visible:text-destructive"
             aria-label={formatMeta[item.entry.format].remove}
             title="Untrack ({formatMeta[item.entry.format].remove})"
             disabled={busy || !!saveError}
@@ -1543,17 +1543,18 @@
               message = '';
             }}
           >
-            <BookmarkMinus class="size-4.5" />
+            <BookmarkMinus class="size-5" aria-hidden="true" />
           </Button>
         {:else if item.entry.format === 'movie' || item.entry.format === 'series'}
           <Button
             type="button"
             variant="secondary"
             size="sm"
+            class="hover:bg-[var(--success)]/15 hover:text-[var(--success)] focus-visible:bg-[var(--success)]/15 focus-visible:text-[var(--success)]"
             disabled={busy || !!saveError}
             onclick={() => void trackNow()}
           >
-            <BookmarkPlus class="size-4" />Add to library
+            <BookmarkPlus class="size-5" aria-hidden="true" />Add to library
           </Button>
         {/if}
       </div>

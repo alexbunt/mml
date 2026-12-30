@@ -494,6 +494,26 @@ test.skipIf(!integration)(
   20000
 );
 
+test.skipIf(!integration)('Hidden tracking is private and independent of membership', async () => {
+  const alice = await registerUser();
+  const bob = await registerUser();
+  const { entry: movie } = await save(alice, entry('Hidden isolation', 2026));
+  const initial = { ...trackEntry(movie, 1024).tracking, deleted: true, hidden: true };
+  const hidden = await json<LibraryEntry>(await mutate('tracking', alice, initial));
+  expect(hidden.tracking).toMatchObject({ deleted: true, hidden: true });
+  expect((await json<LibraryEntry[]>(await get('tracking', bob))).length).toBe(0);
+  expect((await json<LibraryEntry[]>(await get('tracking', alice)))[0].tracking).toMatchObject({
+    deleted: true,
+    hidden: true
+  });
+  const restored = (await save(alice, movie, true)).library!.tracking;
+  expect(restored).toMatchObject({ deleted: false, hidden: true });
+  const visible = await json<LibraryEntry>(
+    await mutate('tracking', alice, { ...restored, hidden: false })
+  );
+  expect(visible.tracking).toMatchObject({ deleted: false, hidden: false });
+});
+
 test.skipIf(!integration)('Reviews are isolated, retained and conflict-safe', async () => {
   const alice = await registerUser();
   const bob = await registerUser();

@@ -354,6 +354,7 @@ export const trackingColumns = {
   entryId: tracking.entryId,
   version: tracking.version,
   deleted: tracking.deleted,
+  hidden: tracking.hidden,
   status: tracking.status,
   priority: tracking.priority,
   rating: tracking.rating,
@@ -369,6 +370,7 @@ export const trackingColumns = {
 export function trackingValues(item: Tracking) {
   return {
     deleted: item.deleted,
+    hidden: item.hidden,
     status: item.status,
     priority: item.priority,
     rating: item.rating,

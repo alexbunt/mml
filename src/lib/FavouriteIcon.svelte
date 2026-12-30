@@ -65,6 +65,15 @@
     clip-path: polygon(55% 0, 100% 0, 100% 100%, 40% 100%, 60% 55%, 40% 35%);
   }
   @media (prefers-reduced-motion: no-preference) {
+    .heart {
+      transition: transform 180ms ease-out;
+    }
+    :global(button:not(:disabled):is(:hover, :focus-visible)) > .heart:not(.active) {
+      transform: scale(1.12) rotate(-8deg);
+    }
+    :global(button:not(:disabled):is(:hover, :focus-visible)) > .heart.active {
+      transform: scale(1.1) rotate(8deg);
+    }
     .filled {
       transition: clip-path 250ms ease-out;
     }

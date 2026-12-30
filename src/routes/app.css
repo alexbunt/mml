@@ -140,7 +140,124 @@
   }
 }
 
+@media (hover: hover) and (pointer: fine) {
+  :is(button:enabled, a[href], summary, [role='menuitem']:not([data-disabled])):hover:not([aria-disabled='true']) {
+    .lucide-pencil {
+      color: var(--rating);
+    }
+    .lucide-trash {
+      color: var(--destructive);
+    }
+  }
+}
+
 @media (prefers-reduced-motion: no-preference) {
+  :is(button:enabled, a[href], summary, [role='menuitem']:not([data-disabled]))
+    :is(.lucide-plus, .lucide-bookmark-plus, .lucide-bookmark-minus, .lucide-pencil, .lucide-ghost, .lucide-eye-off, .lucide-refresh-cw, .lucide-sliders-horizontal, .lucide-trash) {
+    transition: translate 160ms ease, rotate 160ms ease, scale 160ms ease, opacity 160ms ease;
+  }
+
+  :is(button:enabled, a[href], summary, [role='menuitem']:not([data-disabled]))
+    .lucide-trash > path:nth-child(n + 4) {
+    transform-origin: 5px 6px;
+    transition: transform 160ms ease;
+  }
+
+  :is(button:enabled, summary, [role='menuitem']:not([data-disabled]))[aria-expanded]
+    :is(.lucide-chevron-down, .lucide-chevron-up, .lucide-chevron-right) {
+    transition: translate 160ms ease;
+  }
+
+  :is(button:enabled, a[href], summary, [role='menuitem']:not([data-disabled])):is(:focus-visible, :active):not([aria-disabled='true']) {
+    --icon-motion: 1;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    :is(button:enabled, a[href], summary, [role='menuitem']:not([data-disabled])):hover:not([aria-disabled='true']) {
+      --icon-motion: 1;
+    }
+
+    button:enabled:has(> .lucide-pencil):not([aria-disabled='true']) {
+      position: relative;
+    }
+
+    button:enabled:has(> .lucide-pencil):not([aria-disabled='true'])::after {
+      content: '';
+      position: absolute;
+      left: calc(50% - 8px);
+      top: calc(50% + 7px);
+      width: 15px;
+      height: 4px;
+      pointer-events: none;
+      background: var(--rating);
+      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='4' viewBox='0 0 16 4'%3E%3Cpath d='M0 3 Q2 -1 4 3 T8 3 T12 3 T16 3' fill='none' stroke='black' stroke-width='1.2'/%3E%3C/svg%3E") repeat-x;
+      opacity: 0;
+    }
+
+    button:enabled:has(> .lucide-pencil):not([aria-disabled='true']):hover::after {
+      opacity: 1;
+      animation: pencil-scribble 700ms linear infinite;
+    }
+
+    button:enabled:not([aria-disabled='true']):hover > .lucide-pencil {
+      animation: pencil-write 350ms ease-in-out infinite alternate;
+    }
+
+    :is(button:enabled, a[href], summary, [role='menuitem']:not([data-disabled])):hover:not([aria-disabled='true'])
+      .lucide-ghost > path:nth-child(2) {
+      animation: ghost-hem 900ms ease-in-out infinite alternate;
+    }
+  }
+
+  @keyframes pencil-scribble {
+    to { mask-position: -16px 0; }
+  }
+
+  @keyframes pencil-write {
+    to { transform: translate(1px, -1px) rotate(4deg); }
+  }
+
+  @keyframes ghost-hem {
+    from {
+      d: path('M7.528 20.472a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.114 1.114a1.4 1.4 0 0 0 2.414-1V10a8 8 0 0 0-16 0v10.586a1.4 1.4 0 0 0 2.414 1z');
+    }
+    to {
+      d: path('M7.028 20.472a1.6 1.6 0 0 1 2.277 0l1.557 1.056a1.6 1.6 0 0 0 2.276 0l.557-1.056a1.6 1.6 0 0 1 2.277 0l1.614 1.114a1.4 1.4 0 0 0 2.414-1V10a8 8 0 0 0-16 0v10.586a1.4 1.4 0 0 0 2.414 1z');
+    }
+  }
+
+  :is(button:enabled, a[href], summary, [role='menuitem']:not([data-disabled])):not([aria-disabled='true']) {
+    .lucide-plus,
+    .lucide-bookmark-plus {
+      rotate: calc(var(--icon-motion, 0) * 90deg);
+    }
+    .lucide-pencil {
+      translate: calc(var(--icon-motion, 0) * 1px) calc(var(--icon-motion, 0) * -1px);
+      rotate: calc(var(--icon-motion, 0) * -8deg);
+    }
+    .lucide-bookmark-minus {
+      scale: calc(1 - var(--icon-motion, 0) * 0.1);
+    }
+    .lucide-ghost,
+    .lucide-eye-off {
+      translate: 0 calc(var(--icon-motion, 0) * -2px);
+      opacity: calc(1 - var(--icon-motion, 0) * 0.2);
+    }
+    .lucide-refresh-cw {
+      rotate: calc(var(--icon-motion, 0) * 45deg);
+    }
+    .lucide-sliders-horizontal {
+      scale: calc(1 + var(--icon-motion, 0) * 0.1);
+    }
+    .lucide-trash > path:nth-child(n + 4) {
+      transform: translateY(calc(var(--icon-motion, 0) * -1px))
+        rotate(calc(var(--icon-motion, 0) * -12deg));
+    }
+    &[aria-expanded] :is(.lucide-chevron-down, .lucide-chevron-up, .lucide-chevron-right) {
+      translate: 0 calc(var(--icon-motion, 0) * 2px);
+    }
+  }
+
   @media (hover: hover) {
     :is(button.card, button.avatar):enabled:hover:not(:focus-visible) {
       translate: 0 -1px;

@@ -367,10 +367,11 @@ function titleAware(
 }
 
 function makeFieldContext(context: ExplorerContext, library: boolean): ExplorerFieldContext {
-  const { rollups, childRollupStatus, ownedEditionIds, catalogIndex, currentDay } = context;
+  const { rollups, childRollupStatus, ownedEditionIds, catalogIndex, currentDay, consumption } = context;
   return {
     entry: undefined!,
     tracking: null,
+    consumption,
     rollups,
     childRollupStatus,
     library,
@@ -473,6 +474,7 @@ export function queryExplorer(
   options: {
     filters?: ExplorerFilters;
     scopeIds?: ReadonlySet<string>;
+    temporarilyVisibleHiddenIds?: ReadonlySet<string>;
     library?: boolean;
     fields?: readonly ExplorerField[];
     moveLeadingThe?: boolean;
@@ -496,6 +498,12 @@ export function queryExplorer(
   const explicitEntries = selection !== null || scopeIds !== undefined;
   type Candidate = ExplorerCandidate;
   const filter = filters.filter ?? legacyFilter(filters);
+  const hasHiddenFilter = (node: ExplorerFilterNode): boolean =>
+    node.kind === 'predicate'
+      ? node.fieldId === 'tracking.hidden'
+      : node.children.some(hasHiddenFilter);
+  const explicitlyFiltersHidden =
+    hasHiddenFilter(filter) || quickPredicates.some(hasHiddenFilter);
   const sorts = filters.sorts ?? (filters.sort ? [legacySort(filters.sort)] : []);
   const testFilter = boundedFilterSchema.safeParse(filter).success
     ? compileFilter(filter, fieldMap, moveLeadingThe)
@@ -529,6 +537,9 @@ export function queryExplorer(
     if (
       (scopeIds && !scopeIds.has(entry.id)) ||
       (selection && !selection.has(entry.id)) ||
+      (!explicitlyFiltersHidden &&
+        context.consumption.get(entry.id)?.hidden &&
+        !options.temporarilyVisibleHiddenIds?.has(entry.id)) ||
       !matchesTerm(entry)
     )
       return;

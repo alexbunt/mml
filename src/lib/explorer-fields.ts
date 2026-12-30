@@ -64,6 +64,7 @@ export type ExplorerFieldCategory = 'catalog' | 'tracking' | 'ownership' | 'deri
 export type ExplorerFieldContext = {
   entry: CatalogEntry;
   tracking: Tracking | null;
+  consumption?: ReadonlyMap<string, Tracking>;
   rollups: ReadonlyMap<string, SeriesRollup>;
   childRollupStatus: ReadonlyMap<string, TrackingStatus | 'caught-up'>;
   library: boolean;
@@ -114,6 +115,7 @@ const excludedSchemaFields = new Set([
   'tracking.entryId',
   'tracking.version',
   'tracking.deleted',
+  'tracking.hidden',
   'tracking.progress.format',
   'tracking.queueOrder'
 ]);
@@ -542,6 +544,7 @@ export function discoverExplorerFields(
     'owned',
     'owned-editions',
     'tracked',
+    'hidden',
     'seasons',
     'season-count',
     'episodes',
@@ -716,6 +719,20 @@ export function discoverExplorerFields(
     sortable: true,
     present: hasOwnershipData,
     getValue: ({ entry, ownedEditionIds: owned }) => countOwnedEditions(entry, owned)
+  });
+  fields.push({
+    id: 'tracking.hidden',
+    label: 'Hidden',
+    category: 'tracking',
+    cliFlag: 'hidden',
+    type: 'boolean',
+    operators: booleanOperators,
+    sortable: true,
+    quick: booleanChoices,
+    suggestions: booleanChoices,
+    present: true,
+    getValue: ({ entry, tracking, consumption }) =>
+      consumption?.get(entry.id)?.hidden ?? tracking?.hidden ?? false
   });
   fields.push({
     id: 'tracked',

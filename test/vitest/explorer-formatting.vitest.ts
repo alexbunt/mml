@@ -420,6 +420,7 @@ describe('Explorer customizable display & inline editing', () => {
       entryId: seriesEntry.id,
       version: 1,
       deleted: false,
+      hidden: false,
       status: 'backlog' as const,
       priority: 'normal' as const,
       rating: null,

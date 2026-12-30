@@ -52,6 +52,7 @@ const movieTracking: Tracking = {
   entryId: movieEntry.id,
   version: 1,
   deleted: false,
+  hidden: false,
   status: 'in-progress',
   priority: 'high',
   rating: 7.5,

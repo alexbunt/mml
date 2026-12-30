@@ -194,6 +194,7 @@ export const tracking = pgTable(
       .references(() => catalog.id),
     version: integer().notNull(),
     deleted: boolean().notNull(),
+    hidden: boolean().notNull().default(false),
     status: text().$type<TrackingStatus>().notNull(),
     priority: text().$type<Priority>().notNull(),
     rating: doublePrecision(),

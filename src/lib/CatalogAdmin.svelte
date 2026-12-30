@@ -189,7 +189,7 @@
       type="button"
       variant="ghost"
       size="icon"
-      class="text-destructive hover:bg-destructive/10 hover:text-destructive"
+      class="admin-remove text-muted-foreground"
       aria-label="Remove"
       title="Remove"
       disabled={pending || disabled}
@@ -394,3 +394,41 @@
     </div>
   </Dialog.Content>
 </Dialog.Root>
+
+<style>
+  :global(.admin-remove:not(:disabled):is(:hover, :focus-visible)) {
+    color: var(--destructive);
+    background-color: color-mix(in oklab, var(--destructive) 10%, transparent);
+  }
+
+  :global(.admin-remove svg) {
+    transition: transform 150ms ease;
+  }
+
+  :global(.admin-remove svg path:nth-child(4)),
+  :global(.admin-remove svg path:nth-child(5)) {
+    transform-box: view-box;
+    transform-origin: 5px 6px;
+    transition: transform 150ms ease;
+  }
+
+  :global(.admin-remove:not(:disabled):is(:hover, :focus-visible) svg path:nth-child(4)),
+  :global(.admin-remove:not(:disabled):is(:hover, :focus-visible) svg path:nth-child(5)) {
+    transform: rotate(-25deg);
+  }
+
+  :global(.admin-remove:not(:disabled):active svg) {
+    transform: scale(0.9);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :global(.admin-remove svg),
+    :global(.admin-remove svg path) {
+      transition: none;
+    }
+
+    :global(.admin-remove:not(:disabled):active svg) {
+      transform: none;
+    }
+  }
+</style>

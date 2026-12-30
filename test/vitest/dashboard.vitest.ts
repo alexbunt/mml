@@ -146,6 +146,83 @@ describe('Dashboard.svelte', () => {
     return { ...rendered, userId, session };
   }
 
+  it('hides and unhides a tracked row, and excludes it after refresh', async () => {
+    const item = makeLibraryEntry({ title: 'Arrival' });
+    let tracking = structuredClone(item.tracking);
+    renderDashboard(
+      [item],
+      () => Response.json([{ entry: item.entry, tracking }]),
+      undefined,
+      (path, init) => {
+        if (path === '/api/tracking' && init?.method === 'PUT') {
+          const next = JSON.parse(String(init.body)) as Tracking;
+          tracking = { ...next, version: next.version + 1 };
+          return Response.json({ entry: item.entry, tracking });
+        }
+      }
+    );
+    await screen.findAllByText('Arrival');
+    await setLayout('Table');
+    await fireEvent.click(screen.getByRole('button', { name: 'Hide Arrival' }));
+    const unhide = await screen.findByRole<HTMLButtonElement>('button', { name: 'Unhide Arrival' });
+    expect(unhide.closest('tr')?.classList.contains('hidden-row')).toBe(true);
+    await vi.waitFor(() => expect(unhide.disabled).toBe(false));
+    await fireEvent.click(unhide);
+    const hide = await screen.findByRole<HTMLButtonElement>('button', { name: 'Hide Arrival' });
+    await vi.waitFor(() => expect(hide.disabled).toBe(false));
+    await fireEvent.click(hide);
+    const unhideAgain = await screen.findByRole<HTMLButtonElement>('button', { name: 'Unhide Arrival' });
+    await vi.waitFor(() => expect(unhideAgain.disabled).toBe(false));
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh library' }));
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Unhide Arrival' })).toBeNull());
+    expect(tracking.deleted).toBe(false);
+    expect(tracking.hidden).toBe(true);
+  });
+
+  it('hides an untracked catalog entry without adding it to the library', async () => {
+    const tracked = makeLibraryEntry({ title: 'Tracked Film' });
+    const untracked = makeLibraryEntry({ title: 'Catalog Film' });
+    let saved: Tracking | undefined;
+    renderDashboard(
+      [tracked],
+      undefined,
+      () => [tracked.entry, untracked.entry],
+      (path, init) => {
+        if (path === '/api/tracking' && init?.method === 'PUT') {
+          const next = JSON.parse(String(init.body)) as Tracking;
+          saved = { ...next, version: next.version + 1 };
+          return Response.json({ entry: untracked.entry, tracking: saved });
+        }
+      }
+    );
+    await screen.findAllByText('Tracked Film');
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    await fireEvent.change(screen.getByLabelText('Filter by tracked'), { target: { value: '' } });
+    await setLayout('Table');
+    expect(screen.queryByRole('button', { name: 'Edit Catalog Film' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Edit Tracked Film' })).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Hide Catalog Film' }));
+    const unhide = await screen.findByRole('button', { name: 'Unhide Catalog Film' });
+    expect(unhide.closest('tr')?.classList.contains('hidden-row')).toBe(true);
+    expect(saved?.hidden).toBe(true);
+    expect(saved?.deleted).toBe(true);
+    expect(screen.getByRole('button', { name: 'Add Catalog Film to library' })).toBeTruthy();
+  });
+
+  it('pins actions and removes an entry from the library', async () => {
+    const item = makeLibraryEntry({ title: 'Arrival' });
+    renderDashboard([item]);
+    await screen.findAllByText('Arrival');
+    await setLayout('Table');
+    const table = screen.getByRole('table');
+    const pin = within(table).getByRole('button', { name: 'Pin actions column' });
+    await fireEvent.click(pin);
+    expect(within(table).getByRole('button', { name: 'Unpin actions column' }).getAttribute('aria-pressed')).toBe('true');
+    await fireEvent.click(within(table).getByRole('button', { name: 'Remove Arrival from library' }));
+    await screen.findByText('Start your library');
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+  });
+
   it('hides catalog and candidate administration from ordinary users', async () => {
     renderDashboard([]);
     await fireEvent.click(screen.getByRole('button', { name: 'Account menu' }));
@@ -379,7 +456,7 @@ describe('Dashboard.svelte', () => {
         await fireEvent.input(screen.getByRole('combobox', { name: 'Search library' }), {
           target: { value: series.title }
         });
-        expect(screen.getByText(series.title).tagName).toBe('SUMMARY');
+        expect(screen.getByText(series.title).closest('summary')).toBeTruthy();
         expect(screen.queryByText(first.title)).toBeNull();
       }
 
@@ -3135,7 +3212,8 @@ describe('Dashboard.svelte', () => {
         .map((h) => h.getAttribute('aria-label'));
     expect(headers()).toContain('Score');
     expect(headers()).not.toContain('Rating');
-    expect(headers().at(-1)).toBe('Score');
+    expect(headers().at(-2)).toBe('Score');
+    expect(headers().at(-1)).toBe('Actions');
     const scoreHeader = within(currentTable()).getByRole('columnheader', { name: 'Score' });
     expect(scoreHeader.getAttribute('data-align')).toBe('right');
     expect(scoreHeader.getAttribute('data-pin')).toBe('right');

@@ -307,6 +307,7 @@ test.skipIf(!integration)(
           entryId: tmdbEntryId,
           version: 3,
           deleted: false,
+          hidden: false,
           status: 'in-progress',
           priority: 'high',
           rating: 8.5,

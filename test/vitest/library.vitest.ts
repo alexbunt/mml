@@ -108,6 +108,31 @@ describe('Movie refresh', () => {
   });
 });
 
+describe('Hidden tracking', () => {
+  it.each([true, false])('saves hidden without changing part membership (deleted: %s)', async (deleted) => {
+    const season: CatalogEntry = {
+      ...series,
+      id: crypto.randomUUID(),
+      format: 'season',
+      metadata: { parentId: series.id, number: 1 },
+      references: []
+    };
+    const library = new Library('user-a');
+    library.catalog = [series, season];
+    const base = { ...newTracking(season, 1024), deleted };
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      return Response.json({ entry: season, tracking: { ...body, version: body.version + 1 } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    await library.saveEntryTracking(season, { ...base, hidden: true }, { base, tracked: !deleted });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0][1]?.method).toBe('PUT');
+    expect(library.recordFor(season.id)?.tracking).toMatchObject({ deleted, hidden: true });
+    expect(library.itemFor(series.id)).toBeUndefined();
+  });
+});
+
 describe('Season watch status', () => {
   it.each(['episode', 'up-to', 'season'] as const)(
     'records episode consumption and auto-tracks the parent series atomically for %s',

@@ -178,6 +178,7 @@ async function saveTrackingBatch(
       set: {
         version: sql`excluded.version`,
         deleted: sql`excluded.deleted`,
+        hidden: sql`excluded.hidden`,
         status: sql`excluded.status`,
         priority: sql`excluded.priority`,
         rating: sql`excluded.rating`,

@@ -970,8 +970,10 @@ export class Library {
       entryId: canonical.id,
       version: draft ? draft.base.version : valid.version
     };
-    const removing = Boolean(draft?.tracked && tracking.deleted);
-    const seriesTracking = removing ? undefined : this.autoTrackSeriesDraft(canonical);
+    const seriesTracking =
+      tracking.deleted || (draft && tracking.hidden !== draft.base.hidden)
+        ? undefined
+        : this.autoTrackSeriesDraft(canonical);
     const result = seriesTracking
       ? await this.saveTrackingWithParent(tracking, seriesTracking)
       : await this.saveTracking(tracking);

@@ -12,14 +12,18 @@
     EllipsisVertical,
     Layers,
     Pin,
-    RotateCcw
+    RotateCcw,
+    BookmarkPlus,
+    BookmarkMinus,
+    Pencil,
+    Ghost
   } from '@lucide/svelte';
   import * as Alert from './components/ui/alert/index.js';
   import { Badge } from './components/ui/badge/index.js';
   import { Button } from './components/ui/button/index.js';
   import { Checkbox } from './components/ui/checkbox/index.js';
   import { flushSync, onDestroy, tick, untrack } from 'svelte';
-  import { SvelteMap } from 'svelte/reactivity';
+  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import type { Attachment } from 'svelte/attachments';
   import { createVirtualizer, defaultRangeExtractor } from '@tanstack/svelte-virtual';
   import type { CatalogEntry } from './catalog';
@@ -199,6 +203,64 @@
     openPicker?: boolean;
   }>();
   let reverts = $state.raw<Record<string, RevertEntry>>({});
+  let actionBusy = $state(false);
+  let actionMessage = $state('');
+  const temporarilyVisibleHiddenIds = new SvelteSet<string>();
+  $effect(() => {
+    if (library.syncing) temporarilyVisibleHiddenIds.clear();
+  });
+  let highlightedRow = $state.raw<{ id: string; action: 'added' | 'removed' } | null>(null);
+  let highlightTimer: ReturnType<typeof setTimeout> | undefined;
+  async function setMembership(entry: CatalogEntry, deleted: boolean, rowId: string) {
+    if (actionBusy) return;
+    const id = library.canonicalIdOf(entry.id);
+    const target = library.catalog.find((candidate) => candidate.id === id) ?? { ...entry, id };
+    const record = library.recordFor(id);
+    const base = structuredClone(library.draftFor(target, record?.tracking.deleted ?? false).tracking);
+    actionBusy = true;
+    actionMessage = '';
+    try {
+      await library.saveEntryTracking(target, { ...base, deleted }, {
+        base,
+        tracked: Boolean(record && !record.tracking.deleted)
+      });
+      clearTimeout(highlightTimer);
+      highlightedRow = { id: rowId, action: deleted ? 'removed' : 'added' };
+      highlightTimer = setTimeout(() => (highlightedRow = null), 1200);
+    } catch (error) {
+      actionMessage = error instanceof Error ? error.message : 'Could not change library membership.';
+    } finally {
+      actionBusy = false;
+    }
+  }
+  async function setHidden(entry: CatalogEntry, hidden: boolean) {
+    if (actionBusy) return;
+    const id = library.canonicalIdOf(entry.id);
+    const target = library.catalog.find((candidate) => candidate.id === id) ?? { ...entry, id };
+    const record = library.recordFor(id);
+    const base = structuredClone(library.draftFor(target, record?.tracking.deleted ?? true).tracking);
+    actionBusy = true;
+    actionMessage = '';
+    if (hidden) temporarilyVisibleHiddenIds.add(id);
+    try {
+      await library.saveEntryTracking(target, { ...base, hidden }, {
+        base,
+        tracked: Boolean(record && !record.tracking.deleted)
+      });
+      if (!hidden) temporarilyVisibleHiddenIds.delete(id);
+    } catch (error) {
+      if (hidden) temporarilyVisibleHiddenIds.delete(id);
+      actionMessage = error instanceof Error ? error.message : 'Could not change visibility.';
+    } finally {
+      actionBusy = false;
+    }
+  }
+
+  function rowHidden(row: ResultRow) {
+    const entry = row.expanded ? row.items[0]?.entry ?? row.root : row.root;
+    return library.recordFor(library.canonicalIdOf(entry.id))?.tracking.hidden ?? false;
+  }
+
   let cellBusy = $state.raw<Record<string, boolean>>({});
   let cellErrors = $state.raw<Record<string, string>>({});
   let customDirectBusy = $state.raw<Record<string, boolean>>({});
@@ -503,6 +565,7 @@
   onDestroy(() => {
     cleanupHeaderGesture?.();
     cleanupHeaderGesture = null;
+    clearTimeout(highlightTimer);
     for (const entry of Object.values(reverts)) clearTimeout(entry.timer);
     for (const entry of Object.values(customDirectReverts)) clearTimeout(entry.timer);
     for (const timer of pulseTimers.values()) clearTimeout(timer);
@@ -848,8 +911,9 @@
       return { min: clamped, track: `${clamped}px` };
     })
   );
-  const tableGridTemplate = $derived(tableColumns.map((col) => col.track).join(' '));
-  const tableMinWidth = $derived(tableColumns.reduce((sum, col) => sum + col.min, 0));
+  const actionsPinned = $derived(tableSettings.columnOptions?.['quick-actions']?.pin === 'right');
+  const tableGridTemplate = $derived(`${tableColumns.map((col) => col.track).join(' ')} 152px`);
+  const tableMinWidth = $derived(tableColumns.reduce((sum, col) => sum + col.min, 152));
   const activeFilter = $derived(controller.working.query.filter);
   const activeSorts = $derived(controller.working.query.sorts);
   const activeGroups = $derived(controller.working.query.groups ?? []);
@@ -878,7 +942,7 @@
   );
   const stickyOffsets = $derived(
     computeStickyOffsets(
-      tableFields.map((field, index) => {
+      [...tableFields.map((field, index) => {
         const baseMin = columnTrack(field).min;
         const custom = activeColumnWidths?.[field.id];
         const liveWidth =
@@ -891,7 +955,7 @@
           effectivePin: tablePresentations[index].effectivePin,
           width: liveWidth
         };
-      })
+      }), ...(actionsPinned ? [{ id: 'quick-actions', effectivePin: 'right' as const, width: 152 }] : [])]
     )
   );
   const tableColumnsMeta = $derived(
@@ -1313,6 +1377,7 @@
     queryExplorer({
       context: effectiveContext,
       moveLeadingThe,
+      temporarilyVisibleHiddenIds,
       filters: {
         term: searchDraft,
         filter: activeFilter,
@@ -1803,6 +1868,7 @@
     return {
       entry,
       tracking,
+      consumption: context.consumption,
       rollups: context.rollups,
       childRollupStatus: context.childRollupStatus,
       library: true,
@@ -2666,11 +2732,35 @@
       rowCellMode(col.field, item?.entry ?? row.root, item)
     )}
   {/each}
+  {const target = $derived(item?.entry ?? row.root)}
+  {const tracked = $derived(trackedIds.has(target.id))}
+  {const hidden = $derived(library.recordFor(library.canonicalIdOf(target.id))?.tracking.hidden ?? false)}
+  <td role="cell" aria-colindex={tableFields.length + 1} class={{ 'col-pinned-right': actionsPinned }} style:right={actionsPinned ? '0px' : undefined}>
+    <div class="flex items-center justify-end gap-1">
+      <Button type="button" variant="ghost" size="icon" class="hover:bg-primary/15 hover:text-primary focus-visible:bg-primary/15 focus-visible:text-primary" aria-label="{hidden ? 'Unhide' : 'Hide'} {target.title}" title={hidden ? 'Unhide' : 'Hide'} aria-pressed={hidden} disabled={actionBusy} onclick={() => void setHidden(target, !hidden)}>
+        <Ghost class="size-5" aria-hidden="true" />
+      </Button>
+      {#if tracked && isEditableEntry(target)}
+        <Button type="button" variant="ghost" size="icon" class="hover:bg-primary/15 hover:text-primary focus-visible:bg-primary/15 focus-visible:text-primary" aria-label="Edit {target.title}" title="Edit" onclick={() => openEditor(item ?? draftFor(target))}>
+          <Pencil class="size-5" aria-hidden="true" />
+        </Button>
+      {/if}
+      {#if tracked}
+        <Button type="button" variant="ghost" size="icon" class="hover:bg-destructive/15 hover:text-destructive focus-visible:bg-destructive/15 focus-visible:text-destructive" aria-label="Remove {target.title} from library" title="Remove from library" disabled={actionBusy} onclick={() => void setMembership(target, true, rowId)}>
+          <BookmarkMinus class="size-5" aria-hidden="true" />
+        </Button>
+      {:else if target.format === 'movie' || target.format === 'series'}
+        <Button type="button" variant="ghost" size="icon" class="hover:bg-[var(--success)]/15 hover:text-[var(--success)] focus-visible:bg-[var(--success)]/15 focus-visible:text-[var(--success)]" aria-label="Add {target.title} to library" title="Add to library" disabled={actionBusy} onclick={() => void setMembership(target, false, rowId)}>
+          <BookmarkPlus class="size-5" aria-hidden="true" />
+        </Button>
+      {/if}
+    </div>
+  </td>
 {/snippet}
 
 {#snippet groupedTableRow(row: ResultRow, rowId: string)}
   <!-- svelte-ignore a11y_no_redundant_roles -->
-  <tr class="group-table-row" role="row" data-result-id={rowId} {@attach restoreMountedResult}>
+  <tr class={['group-table-row', { 'hidden-row': rowHidden(row) }]} data-membership-highlight={highlightedRow?.id === rowId ? highlightedRow.action : undefined} role="row" data-result-id={rowId} {@attach restoreMountedResult}>
     {@render tableCells(
       row,
       rowId,
@@ -2812,12 +2902,21 @@
   </th>
 {/snippet}
 
+{#snippet actionsHeader()}
+  <th role="columnheader" scope="col" aria-label="Actions" aria-colindex={tableFields.length + 1} class={{ 'col-pinned-right': actionsPinned }} style:right={actionsPinned ? '0px' : undefined}>
+    <span>Actions</span>
+    <button type="button" class="th-menu" aria-label={actionsPinned ? 'Unpin actions column' : 'Pin actions column'} aria-pressed={actionsPinned} title={actionsPinned ? 'Unpin actions column' : 'Pin actions column'} onclick={() => updateColumnOption('quick-actions', { pin: actionsPinned ? undefined : 'right' })}>
+      <Pin class="size-3.5" aria-hidden="true" />
+    </button>
+  </th>
+{/snippet}
+
 {#snippet groupedTable(matchingRows: ResultRow[], header: boolean)}
   <!-- svelte-ignore a11y_no_redundant_roles -->
   <table
     role="table"
     data-density={tableDensity}
-    aria-colcount={tableFields.length}
+    aria-colcount={tableFields.length + 1}
     style:--table-columns={tableGridTemplate}
     style:--table-min-width="{tableMinWidth}px"
   >
@@ -2829,6 +2928,7 @@
           {#each tableColumnsMeta as col (col.field.id)}
             {@render tableHeaderCell(col)}
           {/each}
+          {@render actionsHeader()}
         </tr>
       </thead>
     {/if}
@@ -3266,7 +3366,7 @@
         role="table"
         data-density={tableDensity}
         aria-rowcount={rows.length + 1}
-        aria-colcount={tableFields.length}
+        aria-colcount={tableFields.length + 1}
         style:--table-columns={tableGridTemplate}
         style:--table-min-width="{tableMinWidth}px"
       >
@@ -3277,6 +3377,7 @@
             {#each tableColumnsMeta as col (col.field.id)}
               {@render tableHeaderCell(col)}
             {/each}
+            {@render actionsHeader()}
           </tr>
         </thead>
         <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
@@ -3284,7 +3385,8 @@
           {#each virtualTableRows as { virtualRow, row } (virtualRow.key)}
             <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
             <tr
-              class="virtual-row table-row"
+              class={['virtual-row', 'table-row', { 'hidden-row': rowHidden(row.original) }]}
+              data-membership-highlight={highlightedRow?.id === row.id ? highlightedRow.action : undefined}
               role="row"
               aria-rowindex={virtualRow.index + 2}
               data-result-id={row.id}
@@ -3305,6 +3407,9 @@
       </table>
     {/if}
   </div>
+  {#if actionMessage}
+    <div role="alert" class="px-3 py-2 text-sm text-destructive">{actionMessage}</div>
+  {/if}
   {#if !isGrid && showStatusBar}
     {@render statusBar('table')}
   {/if}
@@ -3855,6 +3960,50 @@
   td[data-align='right'] {
     align-items: flex-end;
     text-align: right;
+  }
+  .hidden-row {
+    opacity: 0.55;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .table-row, .group-table-row {
+      transition: opacity 180ms ease;
+    }
+  }
+  tr[data-membership-highlight] td {
+    position: relative;
+  }
+  tr[data-membership-highlight] td.col-pinned-left,
+  tr[data-membership-highlight] td.col-pinned-right {
+    position: sticky;
+  }
+  tr[data-membership-highlight]:not(.hidden-row) td::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    pointer-events: none;
+    border-block: 1px solid var(--membership-color);
+  }
+  tr[data-membership-highlight]:not(.hidden-row) td:first-child::after {
+    border-left: 1px solid var(--membership-color);
+  }
+  tr[data-membership-highlight]:not(.hidden-row) td:last-child::after {
+    border-right: 1px solid var(--membership-color);
+  }
+  tr[data-membership-highlight='added'] {
+    --membership-color: var(--success);
+  }
+  tr[data-membership-highlight='removed'] {
+    --membership-color: var(--destructive);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    tr[data-membership-highlight]:not(.hidden-row) td::after {
+      animation: membership-highlight 1200ms ease-out forwards;
+    }
+  }
+  @keyframes membership-highlight {
+    0%, 45% { opacity: 0.7; }
+    100% { opacity: 0; }
   }
   .table-row:hover td,
   .group-table-row:hover td {
