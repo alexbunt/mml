@@ -204,8 +204,13 @@
     }
 
     :is(button:enabled, a[href], summary, [role='menuitem']:not([data-disabled])):hover:not([aria-disabled='true'])
-      .lucide-ghost > path:nth-child(2) {
-      animation: ghost-hem 900ms ease-in-out infinite alternate;
+      .lucide-ghost {
+      animation: ghost-float 2400ms ease-in-out infinite;
+    }
+
+    :is(button:enabled, a[href], summary, [role='menuitem']:not([data-disabled])):hover:not([aria-disabled='true'])
+      .ghost-hem {
+      animation: ghost-hem-scroll 320ms linear infinite;
     }
   }
 
@@ -217,12 +222,19 @@
     to { transform: translate(1px, -1px) rotate(4deg); }
   }
 
-  @keyframes ghost-hem {
-    from {
-      d: path('M7.528 20.472a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.114 1.114a1.4 1.4 0 0 0 2.414-1V10a8 8 0 0 0-16 0v10.586a1.4 1.4 0 0 0 2.414 1z');
+  @keyframes ghost-float {
+    0%,
+    100% {
+      translate: 0 0;
     }
+    50% {
+      translate: 0 -2px;
+    }
+  }
+
+  @keyframes ghost-hem-scroll {
     to {
-      d: path('M7.028 20.472a1.6 1.6 0 0 1 2.277 0l1.557 1.056a1.6 1.6 0 0 0 2.276 0l.557-1.056a1.6 1.6 0 0 1 2.277 0l1.614 1.114a1.4 1.4 0 0 0 2.414-1V10a8 8 0 0 0-16 0v10.586a1.4 1.4 0 0 0 2.414 1z');
+      translate: -6.667px 0;
     }
   }
 

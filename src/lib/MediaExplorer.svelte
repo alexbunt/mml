@@ -15,8 +15,7 @@
     RotateCcw,
     BookmarkPlus,
     BookmarkMinus,
-    Pencil,
-    Ghost
+    Pencil
   } from '@lucide/svelte';
   import * as Alert from './components/ui/alert/index.js';
   import { Badge } from './components/ui/badge/index.js';
@@ -2738,7 +2737,14 @@
   <td role="cell" aria-colindex={tableFields.length + 1} class={{ 'col-pinned-right': actionsPinned }} style:right={actionsPinned ? '0px' : undefined}>
     <div class="flex items-center justify-end gap-1">
       <Button type="button" variant="ghost" size="icon" class="hover:bg-primary/15 hover:text-primary focus-visible:bg-primary/15 focus-visible:text-primary" aria-label="{hidden ? 'Unhide' : 'Hide'} {target.title}" title={hidden ? 'Unhide' : 'Hide'} aria-pressed={hidden} disabled={actionBusy} onclick={() => void setHidden(target, !hidden)}>
-        <Ghost class="size-5" aria-hidden="true" />
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-ghost size-5" aria-hidden="true">
+          <path d="M15 10v1" />
+          <path d="M17.586 21.586a1.4 1.4 0 0 0 2.414-1V10a8 8 0 0 0-16 0v10.586a1.4 1.4 0 0 0 2.414 1" />
+          <svg x="6.414" y="18" width="11.172" height="6" viewBox="6.414 18 11.172 6">
+            <path class="ghost-hem" d="M-12.473 20.472a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056" />
+          </svg>
+          <path d="M9 10v1" />
+        </svg>
       </Button>
       {#if tracked && isEditableEntry(target)}
         <Button type="button" variant="ghost" size="icon" class="hover:bg-primary/15 hover:text-primary focus-visible:bg-primary/15 focus-visible:text-primary" aria-label="Edit {target.title}" title="Edit" onclick={() => openEditor(item ?? draftFor(target))}>
