@@ -7,11 +7,14 @@ import {
   type CatalogEntry
 } from './catalog';
 import {
+  explorerFormattingSchema,
   explorerInstanceSchema,
   explorerStackSchema,
+  type ExplorerFormatting,
   type ExplorerInstance,
   type ExplorerStack
 } from './explorer';
+import { normalizeExplorerFormatting } from './explorer-formatting';
 import { ExplorerController } from './explorer-store.svelte';
 import { ExplorerPresets } from './explorer-presets.svelte';
 import { ExplorerFieldPreferences } from './explorer-field-preferences.svelte';
@@ -89,6 +92,11 @@ class RequestError extends Error {
   }
 }
 
+export type SharedMetadataByEntry = Record<
+  string,
+  { companies: string[]; people: string[]; franchises: string[] }
+>;
+
 export class Library {
   private owner: string;
   private active = true;
@@ -112,8 +120,15 @@ export class Library {
   layoutPending = $state(false);
   layoutError = $state('');
   layoutRetryable = $state(false);
+  displayFormatting = $state.raw<ExplorerFormatting | undefined>(undefined);
+  preferencesPending = $state(false);
+  preferencesError = $state('');
+  preferencesRetryable = $state(false);
+  private failedPreferences?: { key: string; formatting: ExplorerFormatting | null };
+  private preferencesGeneration = 0;
   rows = $state.raw<Row[]>([]);
   catalog = $state.raw<CatalogEntry[]>([]);
+  sharedMetadata = $state.raw<SharedMetadataByEntry>({});
   customDefinitions = $state.raw<CustomFieldDefinition[]>([]);
   customValueRecords = $state.raw<CustomFieldValueRecord[]>([]);
   customValues = $derived.by(() => {
@@ -235,9 +250,15 @@ export class Library {
     this.trackingEtag = null;
     this.rows = [];
     this.catalog = [];
+    this.sharedMetadata = {};
     this.customDefinitions = [];
     this.customValueRecords = [];
     this.ownedEditionIds = new Set();
+    this.displayFormatting = undefined;
+    this.failedPreferences = undefined;
+    this.preferencesPending = false;
+    this.preferencesError = '';
+    this.preferencesRetryable = false;
     this.clearExplorers();
     this.failedWrite = undefined;
     this.failedWriteKey = undefined;
@@ -401,6 +422,7 @@ export class Library {
     if (revalidate) {
       void this.filterPresets.refresh();
       void this.displayPresets.refresh();
+      void this.refreshDisplayPreferences();
     }
     const read = ++this.readGeneration;
     const generation = this.generation;
@@ -409,37 +431,41 @@ export class Library {
     this.syncing = true;
     const promise = (async () => {
       try {
-        const [catalogRes, trackingRes, ownershipRes, explorersRes, customRes] = await Promise.all([
-          this.request(
-            'catalog',
-            catalogEtag ? { headers: { 'If-None-Match': catalogEtag } } : undefined
-          ),
-          this.request(
-            'tracking',
-            trackingEtag ? { headers: { 'If-None-Match': trackingEtag } } : undefined
-          ),
-          this.request('ownership'),
-          this.request('explorers/layout'),
-          this.request('custom-fields')
-        ]);
-        const [catalogResult, trackingResult, owned, explorers, customFields] = await Promise.all([
-          this.conditionalResponse<CatalogEntry[]>(
-            catalogRes,
-            catalogEtag,
-            'Could not load catalog.'
-          ),
-          this.conditionalResponse<LibraryEntry[]>(
-            trackingRes,
-            trackingEtag,
-            'Could not load library.'
-          ),
-          this.response<string[]>(ownershipRes, 'Could not load ownership.'),
-          this.response<ExplorerStack>(explorersRes, 'Could not load explorer views.'),
-          this.response<{
-            definitions?: CustomFieldDefinition[];
-            values?: CustomFieldValueRecord[];
-          }>(customRes, 'Could not load custom fields.')
-        ]);
+        const [catalogRes, trackingRes, ownershipRes, explorersRes, customRes, metadataRes] =
+          await Promise.all([
+            this.request(
+              'catalog',
+              catalogEtag ? { headers: { 'If-None-Match': catalogEtag } } : undefined
+            ),
+            this.request(
+              'tracking',
+              trackingEtag ? { headers: { 'If-None-Match': trackingEtag } } : undefined
+            ),
+            this.request('ownership'),
+            this.request('explorers/layout'),
+            this.request('custom-fields'),
+            this.request('metadata/explorer')
+          ]);
+        const [catalogResult, trackingResult, owned, explorers, customFields, sharedMetadata] =
+          await Promise.all([
+            this.conditionalResponse<CatalogEntry[]>(
+              catalogRes,
+              catalogEtag,
+              'Could not load catalog.'
+            ),
+            this.conditionalResponse<LibraryEntry[]>(
+              trackingRes,
+              trackingEtag,
+              'Could not load library.'
+            ),
+            this.response<string[]>(ownershipRes, 'Could not load ownership.'),
+            this.response<ExplorerStack>(explorersRes, 'Could not load explorer views.'),
+            this.response<{
+              definitions?: CustomFieldDefinition[];
+              values?: CustomFieldValueRecord[];
+            }>(customRes, 'Could not load custom fields.'),
+            this.response<SharedMetadataByEntry>(metadataRes, 'Could not load shared metadata.')
+          ]);
         if (!this.active || generation !== this.generation || read !== this.readGeneration) return;
         if (catalogResult.modified && !Array.isArray(catalogResult.data))
           throw new Error('Could not load catalog.');
@@ -472,6 +498,7 @@ export class Library {
           ? customFields.definitions
           : [];
         this.customValueRecords = Array.isArray(customFields?.values) ? customFields.values : [];
+        this.sharedMetadata = sharedMetadata;
         this.ownedEditionIds = ownedEditionIds;
         if (layout.scope) this.explorerScope = layout.scope;
         if (!this.layoutPending && !this.failedLayout) this.applyLayout(layout);
@@ -943,8 +970,10 @@ export class Library {
       entryId: canonical.id,
       version: draft ? draft.base.version : valid.version
     };
-    const removing = Boolean(draft?.tracked && tracking.deleted);
-    const seriesTracking = removing ? undefined : this.autoTrackSeriesDraft(canonical);
+    const seriesTracking =
+      tracking.deleted || (draft && tracking.hidden !== draft.base.hidden)
+        ? undefined
+        : this.autoTrackSeriesDraft(canonical);
     const result = seriesTracking
       ? await this.saveTrackingWithParent(tracking, seriesTracking)
       : await this.saveTracking(tracking);
@@ -991,6 +1020,101 @@ export class Library {
       },
       (items) => this.applyItems(items)
     );
+  }
+
+  async refreshDisplayPreferences(): Promise<void> {
+    if (!this.active || this.preferencesPending || this.failedPreferences) return;
+    const sessionGen = this.sessionGeneration;
+    const prefGen = this.preferencesGeneration;
+    try {
+      const res = await this.request('preferences');
+      if (!res.ok) return;
+      const data = (await res.json().catch(() => null)) as { formatting?: unknown } | null;
+      if (
+        !this.active ||
+        sessionGen !== this.sessionGeneration ||
+        prefGen !== this.preferencesGeneration ||
+        !data ||
+        typeof data !== 'object' ||
+        !('formatting' in data)
+      ) {
+        return;
+      }
+      if (data.formatting === null || data.formatting === undefined) {
+        this.displayFormatting = undefined;
+        return;
+      }
+      const parsed = explorerFormattingSchema.safeParse(data.formatting);
+      if (parsed.success) {
+        this.displayFormatting = normalizeExplorerFormatting(parsed.data);
+      }
+    } catch {
+      // Non-fatal: keep current defaults/cached preferences on transient failure.
+    }
+  }
+
+  async updateDisplayFormatting(next: ExplorerFormatting | undefined): Promise<void> {
+    if (!this.active) return;
+    const normalized = normalizeExplorerFormatting(next);
+    this.displayFormatting = normalized;
+    ++this.preferencesGeneration;
+    await this.sendDisplayPreferences({
+      key: crypto.randomUUID(),
+      formatting: normalized ?? null
+    });
+  }
+
+  retryDisplayFormatting(): Promise<void> {
+    if (!this.failedPreferences || this.preferencesPending) return Promise.resolve();
+    return this.sendDisplayPreferences(this.failedPreferences);
+  }
+
+  private async sendDisplayPreferences(operation: {
+    key: string;
+    formatting: ExplorerFormatting | null;
+  }): Promise<void> {
+    const sessionGen = this.sessionGeneration;
+    const prefGen = this.preferencesGeneration;
+    this.preferencesPending = true;
+    this.preferencesError = '';
+    try {
+      const outcome = await sendIdempotentJson(
+        (path, init) => this.request(path, init),
+        'preferences',
+        'PUT',
+        operation.key,
+        { formatting: operation.formatting }
+      );
+      if (!this.active || sessionGen !== this.sessionGeneration) return;
+      if (outcome.kind !== 'ok') {
+        this.failedPreferences = outcome.kind === 'retryable' ? operation : undefined;
+        this.preferencesRetryable = Boolean(this.failedPreferences);
+        this.preferencesError = outcome.message || 'Could not save display settings.';
+      } else {
+        if (prefGen === this.preferencesGeneration) {
+          const data = outcome.data as { formatting?: unknown } | null;
+          if (data?.formatting) {
+            const parsed = explorerFormattingSchema.safeParse(data.formatting);
+            this.displayFormatting = parsed.success
+              ? normalizeExplorerFormatting(parsed.data)
+              : undefined;
+          } else {
+            this.displayFormatting = undefined;
+          }
+        }
+        this.failedPreferences = undefined;
+        this.preferencesRetryable = false;
+      }
+    } catch (error) {
+      if (!this.active || sessionGen !== this.sessionGeneration || isUnauthorizedError(error))
+        return;
+      this.failedPreferences = operation;
+      this.preferencesRetryable = true;
+      this.preferencesError =
+        error instanceof Error ? error.message : 'Could not save display settings.';
+    } finally {
+      if (this.active && sessionGen === this.sessionGeneration) this.preferencesPending = false;
+    }
   }
 
   async destroy() {

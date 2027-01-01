@@ -156,11 +156,11 @@ test.describe('Library CRUD, tracking, queue, filtering & export', () => {
     await expect(page.getByLabel('Filter by priority')).toBeHidden();
 
     await page.getByRole('button', { name: 'Filters' }).click();
-    await page.getByLabel('Filter by tag').selectOption('sci-fi');
+    await page.getByLabel('Filter by tags').selectOption('sci-fi');
     await expect(page.getByText('2 movies')).toBeVisible();
     await expect.poll(cardTitles).toEqual(['Zeta Horizon', 'Middle Ground']);
     await page.getByRole('button', { name: 'Reset' }).click();
-    await expect(page.getByLabel('Filter by tag')).toBeHidden();
+    await expect(page.getByLabel('Filter by tags')).toBeHidden();
     await page.getByRole('button', { name: 'Filters' }).click();
     await expect(page.getByLabel('Filter by tracked')).toHaveValue('true');
     await expect(page.getByText('3 movies')).toBeVisible();

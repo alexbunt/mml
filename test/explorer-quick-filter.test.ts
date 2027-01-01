@@ -76,6 +76,8 @@ describe('resolveCliField', () => {
     expect(resolveCliField('FAV', fields)?.id).toBe('favourite');
     expect(resolveCliField('owned-editions', fields)?.id).toBe('ownedEditions');
     expect(resolveCliField('ownedEditions', fields)?.id).toBe('ownedEditions');
+    expect(resolveCliField('release-date', fields)?.id).toBe('catalog.metadata.releaseDate');
+    expect(resolveCliField('first-air-date', fields)?.id).toBe('catalog.metadata.airDate');
     expect(resolveCliField('tracking.review', fields)?.id).toBe('tracking.review');
     expect(resolveCliField('review', fields)?.id).toBe('tracking.review');
     expect(resolveCliField('', fields)).toBeUndefined();

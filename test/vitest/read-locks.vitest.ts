@@ -52,7 +52,11 @@ type FakeRowSet = {
     position: number;
   }>;
   customFieldCounts?: Array<{ fieldId: string; count: number }>;
-  explorerFieldOverrides?: Array<{ fieldId: string; enabled: boolean }>;
+  explorerFieldOverrides?: Array<{
+    fieldId: string;
+    enabled: boolean | null;
+    alias?: string | null;
+  }>;
   explorerLayouts?: Array<{ userId: string; revision: number }>;
   mediaExplorers?: Array<{
     id: string;
@@ -380,9 +384,12 @@ describe('Explorer GET endpoints lock-free fast paths and initialization fallbac
     updatedAt: '2026-12-21T00:00:00.000Z'
   };
 
-  it('GET /api/explorers/fields reads overrides directly without transaction or advisory lock', async () => {
+  it('GET /api/explorers/fields reads overrides and aliases directly without transaction or advisory lock', async () => {
     const spy = createFakeDb({
-      explorerFieldOverrides: [{ fieldId: 'rating', enabled: false }]
+      explorerFieldOverrides: [
+        { fieldId: 'rating', enabled: false, alias: 'Score' },
+        { fieldId: 'status', enabled: null, alias: 'State' }
+      ]
     });
 
     const response = await getExplorerFields(
@@ -390,7 +397,10 @@ describe('Explorer GET endpoints lock-free fast paths and initialization fallbac
     );
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ overrides: { rating: false } });
+    expect(await response.json()).toEqual({
+      overrides: { rating: false },
+      aliases: { rating: 'Score', status: 'State' }
+    });
     expect(spy.txConfigs).toEqual([]);
     expect(spy.executed).toEqual([]);
   });

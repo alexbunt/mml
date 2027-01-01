@@ -592,6 +592,7 @@ function fieldMatchScore(field: ExplorerField, query: string): number {
   if (!query) return 1;
   const flag = field.cliFlag.toLowerCase();
   const label = field.label.toLowerCase();
+  const defaultLabel = field.defaultLabel?.toLowerCase();
   const id = field.id.toLowerCase();
   const aliases = field.cliAliases?.map((alias) => alias.toLowerCase()) ?? [];
   const category = CATEGORY_LABELS[field.category].toLowerCase();
@@ -599,9 +600,15 @@ function fieldMatchScore(field: ExplorerField, query: string): number {
   if (flag === query) return 6;
   if (flag.startsWith(query)) return 5;
   if (aliases.some((alias) => alias.startsWith(query))) return 4;
-  if (label.startsWith(query)) return 3;
+  if (label.startsWith(query) || defaultLabel?.startsWith(query)) return 3;
   if (flag.includes(query) || aliases.some((alias) => alias.includes(query))) return 2;
-  if (label.includes(query) || id.includes(query) || category.includes(query)) return 1;
+  if (
+    label.includes(query) ||
+    defaultLabel?.includes(query) ||
+    id.includes(query) ||
+    category.includes(query)
+  )
+    return 1;
   return 0;
 }
 

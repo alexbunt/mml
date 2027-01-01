@@ -21,6 +21,10 @@ import {
 
 export type Scalar = string | number | boolean;
 
+export type ExplorerSharedMetadata = Readonly<
+  Record<string, { companies: string[]; people: string[]; franchises: string[] }>
+>;
+
 type Leaf = {
   type: 'string' | 'number' | 'boolean' | 'date';
   multiple: boolean;
@@ -60,6 +64,7 @@ export type ExplorerFieldCategory = 'catalog' | 'tracking' | 'ownership' | 'deri
 export type ExplorerFieldContext = {
   entry: CatalogEntry;
   tracking: Tracking | null;
+  consumption?: ReadonlyMap<string, Tracking>;
   rollups: ReadonlyMap<string, SeriesRollup>;
   childRollupStatus: ReadonlyMap<string, TrackingStatus | 'caught-up'>;
   library: boolean;
@@ -71,6 +76,7 @@ export type ExplorerFieldValue = Scalar | Scalar[] | null;
 export type ExplorerField = {
   id: string;
   label: string;
+  defaultLabel?: string;
   category: ExplorerFieldCategory;
   cliFlag: string;
   cliAliases?: readonly string[];
@@ -98,6 +104,8 @@ export type ExplorerField = {
 const excludedSchemaFields = new Set([
   'catalog.id',
   'catalog.poster',
+  'catalog.references.provider',
+  'catalog.references.mediaType',
   'catalog.editions.id',
   'catalog.metadata.parentId',
   'catalog.metadata.volumeId',
@@ -107,6 +115,7 @@ const excludedSchemaFields = new Set([
   'tracking.entryId',
   'tracking.version',
   'tracking.deleted',
+  'tracking.hidden',
   'tracking.progress.format',
   'tracking.queueOrder'
 ]);
@@ -374,8 +383,39 @@ const booleanChoices = [
 const humanize = (name: string) =>
   name
     .replace(/[._-]/g, ' ')
-    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/([a-z0-9])([A-Z])/g, (_, a: string, b: string) => `${a} ${b.toLowerCase()}`)
     .replace(/^./, (s) => s.toUpperCase());
+
+const defaultFieldLabels: Readonly<Record<string, string>> = {
+  title: 'Title',
+  'catalog.year': 'Year',
+  'catalog.overview': 'Overview',
+  'catalog.classifications': 'Classifications',
+  'catalog.references.externalId': 'Upstream reference',
+  'catalog.editions.title': 'Edition title',
+  'catalog.editions.runtime': 'Edition runtime',
+  'catalog.editions.pages': 'Edition pages',
+  'catalog.editions.identifiers': 'Edition identifiers',
+  format: 'Format',
+  'catalog.metadata.runtime': 'Runtime',
+  'catalog.metadata.seriesStatus': 'Series status',
+  'catalog.metadata.number': 'Part number',
+  'catalog.metadata.airDate': 'Air date',
+  'catalog.metadata.releaseDate': 'Release date',
+  'catalog.metadata.pages': 'Pages',
+  status: 'Status',
+  priority: 'Priority',
+  rating: 'Rating',
+  favourite: 'Favourite',
+  'tracking.review': 'Review',
+  tag: 'Tags',
+  'tracking.progress.minutes': 'Progress (min)',
+  'tracking.progress.pages': 'Progress (pages)',
+  'tracking.progress.percentage': 'Progress (%)',
+  'tracking.history.started': 'Started',
+  'tracking.history.finished': 'Finished',
+  recent: 'Last updated'
+};
 const options = (labels: Record<string, string>) =>
   Object.entries(labels).map(([value, label]) => ({ value, label }));
 const toKebab = (value: string) =>
@@ -390,7 +430,9 @@ const fieldCliAliases: Readonly<Record<string, readonly string[]>> = {
   tag: ['tags'],
   favourite: ['favorite', 'fav'],
   recent: ['updated-at', 'updated'],
-  'catalog.classifications': ['classification']
+  'catalog.classifications': ['classification'],
+  'catalog.references.externalId': ['reference', 'upstream-reference'],
+  'catalog.metadata.airDate': ['first-air-date']
 };
 
 function deriveCliFlagCandidate(id: string, key: string, path: readonly string[]): string {
@@ -493,7 +535,8 @@ export function discoverExplorerFields(
   items: readonly LibraryEntry[],
   ownedEditionIds: ReadonlySet<string> = new Set(),
   customDefinitions: readonly CustomFieldDefinition[] = [],
-  customValues?: ReadonlyMap<string, ReadonlyMap<string, ExplorerFieldValue>>
+  customValues?: ReadonlyMap<string, ReadonlyMap<string, ExplorerFieldValue>>,
+  sharedMetadata: ExplorerSharedMetadata = {}
 ): ExplorerField[] {
   const fields: ExplorerField[] = [];
   // Reserve built-in ownership/derived flags and aliases so dynamic leaves and custom fields cannot claim them.
@@ -501,6 +544,7 @@ export function discoverExplorerFields(
     'owned',
     'owned-editions',
     'tracked',
+    'hidden',
     'seasons',
     'season-count',
     'episodes',
@@ -520,6 +564,9 @@ export function discoverExplorerFields(
     'has-review',
     'reviewed',
     'tag-count',
+    'companies',
+    'people',
+    'franchises',
     ...Object.values(fieldCliAliases).flat()
   ]);
   const {
@@ -543,7 +590,7 @@ export function discoverExplorerFields(
     const aliases = fieldCliAliases[id];
     const field: ExplorerField = {
       id,
-      label: humanize(id === key ? path.join('.') : id),
+      label: defaultFieldLabels[id] ?? humanize(id === key ? path.join('.') : id),
       category,
       cliFlag,
       ...(aliases ? { cliAliases: aliases } : {}),
@@ -596,9 +643,17 @@ export function discoverExplorerFields(
       field.options = options(priorities);
       field.getSortValue = ({ tracking }) =>
         tracking ? priorityOrder.indexOf(tracking.priority) : null;
-    } else if (key === 'tracking.progress.minutes') field.unit = ' min';
-    else if (key === 'tracking.progress.pages') field.unit = ' pages';
-    else if (key === 'tracking.progress.percentage') field.unit = '%';
+    } else if (key === 'tracking.progress.minutes') {
+      field.unit = ' min';
+      field.isApplicable = ({ entry }) => entry.format === 'movie' || entry.format === 'episode';
+    } else if (key === 'tracking.progress.pages') {
+      field.unit = ' pages';
+      field.isApplicable = ({ entry }) =>
+        entry.format === 'volume' || entry.format === 'chapter' || entry.format === 'issue';
+    } else if (key === 'tracking.progress.percentage') {
+      field.unit = '%';
+      field.isApplicable = ({ entry }) => entry.format === 'series' || entry.format === 'season';
+    }
 
     if (type === 'boolean') {
       field.suggestions = booleanChoices;
@@ -615,6 +670,30 @@ export function discoverExplorerFields(
       }
     }
     fields.push(field);
+  }
+  for (const [key, label] of [
+    ['companies', 'Companies'],
+    ['people', 'People'],
+    ['franchises', 'Franchises']
+  ] as const) {
+    const values = new Set<string>();
+    for (const entry of catalog) {
+      for (const value of sharedMetadata[entry.id]?.[key] ?? []) values.add(value);
+    }
+    const suggestions = [...values].sort().map((value) => ({ value, label: value }));
+    fields.push({
+      id: `catalog.${key}`,
+      label,
+      category: 'catalog',
+      cliFlag: key,
+      type: 'string',
+      operators: containsOperators,
+      sortable: true,
+      present: values.size > 0,
+      suggestions,
+      quick: suggestions,
+      getValue: ({ entry }) => sharedMetadata[entry.id]?.[key] ?? []
+    });
   }
   const hasOwnershipData = ownedEditionIds.size > 0 || hasEditions;
   fields.push({
@@ -640,6 +719,20 @@ export function discoverExplorerFields(
     sortable: true,
     present: hasOwnershipData,
     getValue: ({ entry, ownedEditionIds: owned }) => countOwnedEditions(entry, owned)
+  });
+  fields.push({
+    id: 'tracking.hidden',
+    label: 'Hidden',
+    category: 'tracking',
+    cliFlag: 'hidden',
+    type: 'boolean',
+    operators: booleanOperators,
+    sortable: true,
+    quick: booleanChoices,
+    suggestions: booleanChoices,
+    present: true,
+    getValue: ({ entry, tracking, consumption }) =>
+      consumption?.get(entry.id)?.hidden ?? tracking?.hidden ?? false
   });
   fields.push({
     id: 'tracked',

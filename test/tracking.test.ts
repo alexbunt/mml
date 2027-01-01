@@ -30,6 +30,7 @@ import {
 } from '../src/lib/movie';
 import { film } from '../src/lib/server/tmdb';
 import {
+  hasActiveChildren,
   seasonEpisodesLoaded,
   seriesRollup,
   isReleased,
@@ -303,6 +304,46 @@ test('series roll-up handles partial imports, future seasons, and in-progress tr
   });
 });
 
+test('hasActiveChildren detects completed or in-progress parts across series, seasons, and volumes', () => {
+  const specials = {
+    ...season,
+    id: catalogFields(30, 'Specials').id,
+    metadata: { parentId: anime.id, number: 0 }
+  };
+  const specialEp = {
+    ...episode,
+    id: catalogFields(31, 'Special 1').id,
+    metadata: { parentId: specials.id, number: 1 }
+  };
+  const catalog = [anime, season, episode, specials, specialEp, comics, volume, chapter, issue];
+  const statuses = new Map<string, TrackingStatus>();
+  const statusOf = (id: string) => statuses.get(id);
+
+  expect(hasActiveChildren(anime, catalog, statusOf)).toBe(false);
+  expect(hasActiveChildren(season, catalog, statusOf)).toBe(false);
+  expect(hasActiveChildren(comics, catalog, statusOf)).toBe(false);
+  expect(hasActiveChildren(volume, catalog, statusOf)).toBe(false);
+
+  // Specials do not mark a TV series active.
+  statuses.set(specialEp.id, 'completed');
+  expect(hasActiveChildren(anime, catalog, statusOf)).toBe(false);
+  expect(hasActiveChildren(specials, catalog, statusOf)).toBe(true);
+
+  // Regular episode marks both its season and parent series active.
+  statuses.set(episode.id, 'in-progress');
+  expect(hasActiveChildren(season, catalog, statusOf)).toBe(true);
+  expect(hasActiveChildren(anime, catalog, statusOf)).toBe(true);
+
+  // Unmarking returns to false.
+  statuses.set(episode.id, 'backlog');
+  expect(hasActiveChildren(anime, catalog, statusOf)).toBe(false);
+
+  // Non-TV child chapter marks both volume and parent series active.
+  statuses.set(chapter.id, 'completed');
+  expect(hasActiveChildren(volume, catalog, statusOf)).toBe(true);
+  expect(hasActiveChildren(comics, catalog, statusOf)).toBe(true);
+});
+
 test('unknown series status is caught up when all released episodes are watched', () => {
   const s = { ...season, metadata: { ...season.metadata, episodeCount: 1 } };
   const watched = trackEntry(episode, 1);
@@ -440,7 +481,7 @@ test('TMDB film schema sanitizes malformed metadata into a valid catalog candida
     title: 'Fight Club',
     year: null,
     overview: 'Rule one',
-    metadata: { runtime: null },
+    metadata: { runtime: null, releaseDate: '1700-01-01' },
     classifications: [],
     references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '550' }],
     poster: null
@@ -463,6 +504,7 @@ test('adding to the Catalog creates no Tracking and users track the same UUID in
     entryId: shared.id,
     version: 0,
     deleted: false,
+    hidden: false,
     status: 'backlog',
     priority: 'normal',
     rating: null,
@@ -565,6 +607,7 @@ test('generalized statuses map #37 watching to in-progress without changing hist
       entryId: legacy.id,
       version: 3,
       deleted: false,
+      hidden: false,
       status: 'in-progress',
       priority: 'high',
       rating: 8.5,

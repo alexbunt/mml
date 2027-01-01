@@ -1,0 +1,97 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-30T17:52:52Z",
+  "title": "Design System: mml",
+  "extensions": {
+    "motion": [
+      {
+        "name": "enter",
+        "value": "150ms ease-out",
+        "purpose": "Entry and fade animations when reduced motion is not requested."
+      },
+      {
+        "name": "segment",
+        "value": "180ms cubic-bezier(0.22, 1, 0.36, 1)",
+        "purpose": "Segmented-control indicator movement when reduced motion is not requested."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "input-mobile",
+        "value": "600px"
+      },
+      {
+        "name": "signin-stack",
+        "value": "760px"
+      },
+      {
+        "name": "dashboard-navigation",
+        "value": "820px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Primary action.",
+      "html": "<button class=\"ds-primary\">Save changes</button>",
+      "css": ".ds-primary{height:36px;padding:0 10px;border:1px solid transparent;border-radius:7px;background:#b4befe;color:#11111b;font:500 14px Inter,sans-serif;cursor:pointer}.ds-primary:hover{background:#b4befecc}.ds-primary:focus-visible{outline:2px solid #b4befe;outline-offset:2px}.ds-primary:active{transform:translateY(1px)}"
+    },
+    {
+      "name": "Secondary button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Secondary action.",
+      "html": "<button class=\"ds-secondary\">Cancel</button>",
+      "css": ".ds-secondary{height:36px;padding:0 10px;border:1px solid transparent;border-radius:7px;background:#313244;color:#cdd6f4;font:500 14px Inter,sans-serif;cursor:pointer}.ds-secondary:hover{background:color-mix(in oklch,#313244,#cdd6f4 5%)}.ds-secondary:focus-visible{outline:2px solid #b4befe;outline-offset:2px}.ds-secondary:active{transform:translateY(1px)}"
+    },
+    {
+      "name": "Input",
+      "kind": "input",
+      "description": "Text field.",
+      "html": "<input class=\"ds-input\" placeholder=\"Search media\" aria-label=\"Search media\">",
+      "css": ".ds-input{box-sizing:border-box;width:100%;height:36px;padding:4px 10px;border:1px solid #45475a;border-radius:7px;background:transparent;color:#cdd6f4;font:14px Inter,sans-serif}.ds-input::placeholder{color:#a6adc8}.ds-input:hover{border-color:#585b70}.ds-input:focus-visible{outline:3px solid #b4befe80;border-color:#b4befe}.ds-input:active{border-color:#b4befe}"
+    },
+    {
+      "name": "Badge",
+      "kind": "chip",
+      "description": "Compact status label.",
+      "html": "<span class=\"ds-badge\">Queued</span>",
+      "css": ".ds-badge{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:9999px;background:#313244;color:#cdd6f4;font:500 12px Inter,sans-serif}.ds-badge:hover{background:#3b3c50}.ds-badge:focus-visible{outline:2px solid #b4befe}.ds-badge:active{background:#45475a}"
+    },
+    {
+      "name": "Card",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "Grouped content surface.",
+      "html": "<div class=\"ds-card\"><strong>Media title</strong><p>Library details</p></div>",
+      "css": ".ds-card{padding:24px;border-radius:13px;background:#1e1e2e;color:#cdd6f4;box-shadow:0 0 0 1px #cdd6f41a;font:14px Inter,sans-serif}.ds-card p{margin:8px 0 0;color:#a6adc8}.ds-card:hover{box-shadow:0 0 0 1px #cdd6f41a}.ds-card:focus-visible{outline:2px solid #b4befe}.ds-card:active{background:#1e1e2e}"
+    }
+  ],
+  "narrative": {
+    "northStar": "Personal media workspace",
+    "overview": "A practical, customizable media workspace combines a curated library's artwork with a quiet control room's clarity. Support both information-dense tables and visual card or poster views; users choose how they work.",
+    "keyCharacteristics": [
+      "Dark, restrained surfaces with lavender emphasis.",
+      "Compact controls and clear hierarchy for frequent tasks.",
+      "Media artwork alongside configurable views."
+    ],
+    "rules": [],
+    "dos": [
+      "Do retain customization and support both dense table and visual card/poster presentations.",
+      "Do use semantic color tokens and visible keyboard focus states.",
+      "Do honor reduced-motion preferences for optional animation."
+    ],
+    "donts": [
+      "Don't make a single display density or view format mandatory.",
+      "Don't communicate destructive actions or important states by color alone."
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "9fce1a9d8948681f87ead32c1f1c9653245f3d74e30f1124af4336f3523d93c6"
+  }
+}

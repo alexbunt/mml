@@ -12,23 +12,28 @@
     EllipsisVertical,
     Layers,
     Pin,
-    RotateCcw
+    RotateCcw,
+    BookmarkPlus,
+    BookmarkMinus,
+    Pencil
   } from '@lucide/svelte';
   import * as Alert from './components/ui/alert/index.js';
   import { Badge } from './components/ui/badge/index.js';
   import { Button } from './components/ui/button/index.js';
+  import { Checkbox } from './components/ui/checkbox/index.js';
   import { flushSync, onDestroy, tick, untrack } from 'svelte';
-  import { SvelteMap } from 'svelte/reactivity';
+  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import type { Attachment } from 'svelte/attachments';
   import { createVirtualizer, defaultRangeExtractor } from '@tanstack/svelte-virtual';
   import type { CatalogEntry } from './catalog';
   import type { SeriesEntry, EpisodeEntry, SeriesRollup } from './tv';
   import type { LibraryEntry, Tracking } from './tracking';
-  import { groupLibrary } from './tracking';
+  import { groupLibrary, progressBound } from './tracking';
   import ExplorerCardItem, { type ExplorerResultRow } from './ExplorerCardItem.svelte';
   import ExplorerColumnMenu from './ExplorerColumnMenu.svelte';
   import ExplorerCustomFieldCell, { type CustomDraft } from './ExplorerCustomFieldCell.svelte';
   import ExplorerDisplayPanel from './ExplorerDisplayPanel.svelte';
+  import ExplorerFieldValue from './ExplorerFieldValue.svelte';
   import ExplorerFilterPanel from './ExplorerFilterPanel.svelte';
   import ExplorerSearchInput from './ExplorerSearchInput.svelte';
   import ExplorerStatusBar from './ExplorerStatusBar.svelte';
@@ -43,7 +48,6 @@
     snapshotResultPositions,
     snapshotTableColumns
   } from './motion';
-  import TagChip from './TagChip.svelte';
   import {
     flipSortDirection,
     removeFilterChip,
@@ -81,9 +85,20 @@
     type CustomFieldDefinition,
     type CustomFieldValue
   } from './custom-fields';
-  import { formatCurrencyValue } from './iso-currency';
   import type { PresetDialogMode } from './ExplorerPresets.svelte';
   import type { ExplorerPresets } from './explorer-presets.svelte';
+  import {
+    effectiveEditTrigger,
+    formatCustomFieldText,
+    formatRatingNumber,
+    formatScalarFieldText,
+    formatSummaryForItem,
+    hasFieldFormattingOverride,
+    mergeExplorerFormatting,
+    patchFieldFormatting,
+    resetFieldFormatting,
+    resolveFieldFormatting
+  } from './explorer-formatting';
   import {
     queryExplorer,
     resolveCardFields,
@@ -92,18 +107,23 @@
     validateExplorerFilter,
     type ExplorerContext,
     type ExplorerField,
+    type ExplorerFieldContext,
     type ExplorerFilterGroup,
     type ExplorerFilterPredicate,
     type ExplorerGroupRule,
     type ExplorerPresetKind,
     type ExplorerQueryConfig,
     type ExplorerSortRule,
+    type FieldFormattingOverride,
     type TableColumnAlign,
     type TableSettings
   } from './explorer';
   import { mergeQuickFilterPredicates, parseQuickFilter } from './explorer-quick-filter';
   import type { ExplorerController } from './explorer-store.svelte';
-  import type { ExplorerFieldPreferences } from './explorer-field-preferences.svelte';
+  import {
+    applyExplorerFieldAliases,
+    type ExplorerFieldPreferences
+  } from './explorer-field-preferences.svelte';
 
   let {
     context,
@@ -114,6 +134,7 @@
     fieldPreferences,
     openPresets,
     openFieldAvailability,
+    openAccountSettings,
     pending = false,
     seriesWithNonTvParts,
     displayStatus,
@@ -138,6 +159,7 @@
       fallback?: HTMLElement
     ) => void;
     openFieldAvailability?: () => void;
+    openAccountSettings?: () => void;
     pending?: boolean;
     seriesWithNonTvParts: Set<string>;
     displayStatus: (item: LibraryEntry) => string;
@@ -151,11 +173,17 @@
   } = $props();
 
   type InlineField =
-    'status' | 'rating' | 'favourite' | 'progress' | 'priority' | 'tags' | 'history';
-  type EditorField = Exclude<InlineField, 'favourite' | 'rating'>;
+    'status' | 'rating' | 'favourite' | 'progress' | 'priority' | 'tags' | 'history' | 'review';
+  type EditorField = Exclude<InlineField, 'favourite'>;
   type RevertEntry = {
     entry: CatalogEntry;
     previous: Tracking;
+    timer: ReturnType<typeof setTimeout>;
+  };
+  type CustomRevertEntry = {
+    entry: CatalogEntry;
+    definition: CustomFieldDefinition;
+    previous: CustomFieldValue;
     timer: ReturnType<typeof setTimeout>;
   };
   type ResultRow = ExplorerResultRow;
@@ -163,7 +191,8 @@
   const starSlots = [1, 2, 3, 4, 5].map((star) => ({
     star,
     halfScore: star * 2 - 1,
-    fullScore: star * 2
+    fullScore: star * 2,
+    quarterScores: [Math.max(1, star * 2 - 1.5), star * 2 - 1, star * 2 - 0.5, star * 2] as const
   }));
 
   let editingCell = $state.raw<{
@@ -173,8 +202,82 @@
     openPicker?: boolean;
   }>();
   let reverts = $state.raw<Record<string, RevertEntry>>({});
+  let actionBusy = $state(false);
+  let actionMessage = $state('');
+  const temporarilyVisibleHiddenIds = new SvelteSet<string>();
+  $effect(() => {
+    if (library.syncing) temporarilyVisibleHiddenIds.clear();
+  });
+  let highlightedRow = $state.raw<{ id: string; action: 'added' | 'removed' } | null>(null);
+  let highlightTimer: ReturnType<typeof setTimeout> | undefined;
+  async function setMembership(entry: CatalogEntry, deleted: boolean, rowId: string) {
+    if (actionBusy) return;
+    const id = library.canonicalIdOf(entry.id);
+    const target = library.catalog.find((candidate) => candidate.id === id) ?? { ...entry, id };
+    const record = library.recordFor(id);
+    const base = structuredClone(
+      library.draftFor(target, record?.tracking.deleted ?? false).tracking
+    );
+    actionBusy = true;
+    actionMessage = '';
+    try {
+      await library.saveEntryTracking(
+        target,
+        { ...base, deleted },
+        {
+          base,
+          tracked: Boolean(record && !record.tracking.deleted)
+        }
+      );
+      clearTimeout(highlightTimer);
+      highlightedRow = { id: rowId, action: deleted ? 'removed' : 'added' };
+      highlightTimer = setTimeout(() => (highlightedRow = null), 1200);
+    } catch (error) {
+      actionMessage =
+        error instanceof Error ? error.message : 'Could not change library membership.';
+    } finally {
+      actionBusy = false;
+    }
+  }
+  async function setHidden(entry: CatalogEntry, hidden: boolean) {
+    if (actionBusy) return;
+    const id = library.canonicalIdOf(entry.id);
+    const target = library.catalog.find((candidate) => candidate.id === id) ?? { ...entry, id };
+    const record = library.recordFor(id);
+    const base = structuredClone(
+      library.draftFor(target, record?.tracking.deleted ?? true).tracking
+    );
+    actionBusy = true;
+    actionMessage = '';
+    if (hidden) temporarilyVisibleHiddenIds.add(id);
+    try {
+      await library.saveEntryTracking(
+        target,
+        { ...base, hidden },
+        {
+          base,
+          tracked: Boolean(record && !record.tracking.deleted)
+        }
+      );
+      if (!hidden) temporarilyVisibleHiddenIds.delete(id);
+    } catch (error) {
+      if (hidden) temporarilyVisibleHiddenIds.delete(id);
+      actionMessage = error instanceof Error ? error.message : 'Could not change visibility.';
+    } finally {
+      actionBusy = false;
+    }
+  }
+
+  function rowHidden(row: ResultRow) {
+    const entry = row.expanded ? (row.items[0]?.entry ?? row.root) : row.root;
+    return library.recordFor(library.canonicalIdOf(entry.id))?.tracking.hidden ?? false;
+  }
+
   let cellBusy = $state.raw<Record<string, boolean>>({});
   let cellErrors = $state.raw<Record<string, string>>({});
+  let customDirectBusy = $state.raw<Record<string, boolean>>({});
+  let customDirectErrors = $state.raw<Record<string, string>>({});
+  let customDirectReverts = $state.raw<Record<string, CustomRevertEntry>>({});
   let hoverRating = $state.raw<{ key: string; score: number }>();
   class Draft implements CustomDraft {
     value = $state<CustomFieldValue>(null);
@@ -207,7 +310,8 @@
   }
   const customDrafts = new SvelteMap<string, CustomDraft>();
 
-  const fieldById = $derived(new Map(context.fields.map((field) => [field.id, field])));
+  const effectiveContext = $derived(applyExplorerFieldAliases(context, fieldPreferences));
+  const fieldById = $derived(new Map(effectiveContext.fields.map((field) => [field.id, field])));
   const customDefById = $derived(
     new Map((library.customDefinitions ?? []).map((definition) => [definition.id, definition]))
   );
@@ -284,18 +388,100 @@
     definition: CustomFieldDefinition,
     value: CustomFieldValue | undefined
   ) {
-    if (value == null) return 'Unset';
-    if (typeof value === 'boolean') return value ? 'Yes' : 'No';
-    if (definition.type === 'single-choice' || definition.type === 'multiple-choice') {
-      const labels =
-        customOptionLabelsByDefId.get(definition.id) ?? customOptionLabels(definition.options);
-      const label = (optionId: string) => labels.get(optionId) ?? `Unknown option: ${optionId}`;
-      return Array.isArray(value) ? value.map(label).join(', ') : label(String(value));
+    const opts = resolveFieldFormatting(formatting, `custom.${definition.id}`);
+    const labels =
+      definition.type === 'single-choice' || definition.type === 'multiple-choice'
+        ? (customOptionLabelsByDefId.get(definition.id) ?? customOptionLabels(definition.options))
+        : undefined;
+    return formatCustomFieldText(definition, value, opts, labels);
+  }
+  function clearCustomDirectRevert(key: string) {
+    const existing = customDirectReverts[key];
+    if (!existing) return;
+    clearTimeout(existing.timer);
+    const next = { ...customDirectReverts };
+    delete next[key];
+    customDirectReverts = next;
+  }
+  async function saveDirectCustomField(
+    entry: CatalogEntry,
+    definition: CustomFieldDefinition,
+    nextValue: CustomFieldValue,
+    recordRevert = true
+  ) {
+    const key = customKey(entry.id, definition.id);
+    if (customDirectBusy[key]) return;
+    const record = customRecord(entry.id, definition.id);
+    const previousValue = structuredClone(record?.value ?? null);
+    if (JSON.stringify(previousValue) === JSON.stringify(nextValue)) return;
+    const parsed = customFieldValueSchema(definition).safeParse(nextValue);
+    if (!parsed.success) {
+      customDirectErrors = {
+        ...customDirectErrors,
+        [key]: parsed.error.issues[0]?.message ?? 'Invalid value.'
+      };
+      return;
     }
-    if (definition.type === 'currency') {
-      return formatCurrencyValue(String(value), definition.currency);
+    customDirectBusy = { ...customDirectBusy, [key]: true };
+    if (customDirectErrors[key]) {
+      const nextErr = { ...customDirectErrors };
+      delete nextErr[key];
+      customDirectErrors = nextErr;
     }
-    return String(value);
+    try {
+      const response = await library.request('custom-fields', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          operationId: crypto.randomUUID(),
+          kind: 'set-value',
+          entryId: entry.id,
+          fieldId: definition.id,
+          definitionVersion: definition.version,
+          expectedVersion: record?.version ?? null,
+          value: parsed.data
+        })
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        customDirectErrors = {
+          ...customDirectErrors,
+          [key]: data?.message || 'Could not save custom field.'
+        };
+        if (response.status === 409) await library.refresh(false);
+        return;
+      }
+      if (isCustomFieldValueRecord(data?.value) && library.applyCustomFieldValue) {
+        library.applyCustomFieldValue(data.value);
+      } else {
+        await library.refresh(false);
+      }
+      if (recordRevert) {
+        clearCustomDirectRevert(key);
+        const timer = setTimeout(() => clearCustomDirectRevert(key), 6000);
+        customDirectReverts = {
+          ...customDirectReverts,
+          [key]: { entry, definition, previous: previousValue, timer }
+        };
+      } else {
+        clearCustomDirectRevert(key);
+      }
+    } catch (error) {
+      customDirectErrors = {
+        ...customDirectErrors,
+        [key]: error instanceof Error ? error.message : 'Could not save custom field.'
+      };
+    } finally {
+      const nextBusy = { ...customDirectBusy };
+      delete nextBusy[key];
+      customDirectBusy = nextBusy;
+    }
+  }
+  async function revertDirectCustomField(entry: CatalogEntry, definition: CustomFieldDefinition) {
+    const key = customKey(entry.id, definition.id);
+    const rev = customDirectReverts[key];
+    if (!rev) return;
+    await saveDirectCustomField(entry, definition, rev.previous, false);
   }
   async function saveCustom(
     entry: CatalogEntry,
@@ -391,7 +577,9 @@
   onDestroy(() => {
     cleanupHeaderGesture?.();
     cleanupHeaderGesture = null;
+    clearTimeout(highlightTimer);
     for (const entry of Object.values(reverts)) clearTimeout(entry.timer);
+    for (const entry of Object.values(customDirectReverts)) clearTimeout(entry.timer);
     for (const timer of pulseTimers.values()) clearTimeout(timer);
     pulseTimers.clear();
   });
@@ -399,9 +587,51 @@
   function inlineField(id: string): InlineField | undefined {
     if (id === 'status' || id === 'rating' || id === 'favourite' || id === 'priority') return id;
     if (id === 'tag') return 'tags';
+    if (id === 'tracking.review') return 'review';
     if (id.startsWith('tracking.history.')) return 'history';
     if (id.startsWith('tracking.progress.') && id !== 'tracking.progress.format') return 'progress';
     return undefined;
+  }
+  function progressFieldMatchesFormat(fieldId: string, format: CatalogEntry['format']): boolean {
+    switch (fieldId) {
+      case 'tracking.progress.minutes':
+        return format === 'movie' || format === 'episode';
+      case 'tracking.progress.pages':
+        return format === 'volume' || format === 'chapter' || format === 'issue';
+      case 'tracking.progress.percentage':
+        return format === 'series' || format === 'season';
+      default:
+        return false;
+    }
+  }
+  function inlineFieldForEntry(
+    fieldId: string,
+    entry: CatalogEntry,
+    tracked: Tracking | null
+  ): InlineField | undefined {
+    const kind = inlineField(fieldId);
+    if (kind !== 'progress') return kind;
+    if (!progressFieldMatchesFormat(fieldId, entry.format)) return undefined;
+    if (
+      tracked?.status === 'completed' &&
+      entry.format !== 'series' &&
+      entry.format !== 'season' &&
+      progressBound(entry) !== null
+    ) {
+      return undefined;
+    }
+    return kind;
+  }
+  function rowCellMode(field: ExplorerField, entry: CatalogEntry, item: LibraryEntry | undefined) {
+    const tracked = item && trackedIds.has(item.entry.id) ? item.tracking : null;
+    const cellKind = inlineFieldForEntry(field.id, entry, tracked);
+    if (field.id === 'title') return { cellKind: undefined, cellReadOnly: false };
+    if (field.category === 'custom') {
+      const def = customDefinitionForField(field.id);
+      const applies = Boolean(def && customFieldApplies(def, entry.format));
+      return { cellKind: undefined, cellReadOnly: !applies };
+    }
+    return { cellKind, cellReadOnly: !cellKind };
   }
   function cellKey(entryId: string, field: InlineField) {
     return `${library.canonicalIdOf(entryId.toLowerCase())}:${field}`;
@@ -527,19 +757,27 @@
     const stars = score / 2;
     return `${stars} ${stars === 1 ? 'star' : 'stars'}`;
   }
-  function ratingCellKeyboard(event: KeyboardEvent, entry: CatalogEntry, rating: number | null) {
+  function ratingCellKeyboard(
+    event: KeyboardEvent,
+    entry: CatalogEntry,
+    rating: number | null,
+    quarter = false
+  ) {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const group = event.currentTarget as HTMLElement;
+    const step = quarter ? 0.5 : 1;
     const current =
-      typeof rating === 'number' ? Math.max(1, Math.min(10, Math.round(rating))) : null;
+      typeof rating === 'number'
+        ? Math.max(1, Math.min(10, quarter ? Math.round(rating * 2) / 2 : Math.round(rating)))
+        : null;
     let next: number | null | undefined;
     let handled = false;
     if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
       handled = true;
-      next = current === null ? 1 : Math.max(1, current - 1);
+      next = current === null ? 1 : Math.max(1, current - step);
     } else if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
       handled = true;
-      next = current === null ? 1 : Math.min(10, current + 1);
+      next = current === null ? 1 : Math.min(10, current + step);
     } else if (event.key === 'Home') {
       handled = true;
       next = 1;
@@ -632,17 +870,31 @@
   const isEnabled = (field: ExplorerField) => fieldPreferences?.isEnabled(field) ?? true;
   const defaultTableInclude = (field: ExplorerField) =>
     fieldPreferences ? isEnabled(field) : Boolean(field.present);
+  const formatting = $derived(
+    mergeExplorerFormatting(library.displayFormatting, controller.working.display.formatting)
+  );
+  const editTrigger = $derived(effectiveEditTrigger(formatting));
   const tableSettings = $derived(controller.working.display.tableSettings);
   const tableDensity = $derived(effectiveTableDensity(tableSettings));
+  const chipRows = $derived(tableDensity === 'compact' ? 1 : tableDensity === 'spacious' ? 3 : 2);
   const showTableThumbnails = $derived(Boolean(tableSettings.thumbnails));
   const tableFields = $derived(
     orderPinnedTableFields(
-      resolveTableFields(context.fields, tableSettings.columns, isEnabled, defaultTableInclude),
+      resolveTableFields(
+        effectiveContext.fields,
+        tableSettings.columns,
+        isEnabled,
+        defaultTableInclude
+      ),
       tableSettings.columnOptions
     )
   );
   const cardFields = $derived(
-    resolveCardFields(context.fields, controller.working.display.cardSettings.fields, isEnabled)
+    resolveCardFields(
+      effectiveContext.fields,
+      controller.working.display.cardSettings.fields,
+      isEnabled
+    )
   );
   const tableFieldIndexById = $derived(
     new Map(tableFields.map((field, index) => [field.id, index]))
@@ -671,8 +923,9 @@
       return { min: clamped, track: `${clamped}px` };
     })
   );
-  const tableGridTemplate = $derived(tableColumns.map((col) => col.track).join(' '));
-  const tableMinWidth = $derived(tableColumns.reduce((sum, col) => sum + col.min, 0));
+  const actionsPinned = $derived(tableSettings.columnOptions?.['quick-actions']?.pin === 'right');
+  const tableGridTemplate = $derived(`${tableColumns.map((col) => col.track).join(' ')} 152px`);
+  const tableMinWidth = $derived(tableColumns.reduce((sum, col) => sum + col.min, 152));
   const activeFilter = $derived(controller.working.query.filter);
   const activeSorts = $derived(controller.working.query.sorts);
   const activeGroups = $derived(controller.working.query.groups ?? []);
@@ -700,8 +953,8 @@
     )
   );
   const stickyOffsets = $derived(
-    computeStickyOffsets(
-      tableFields.map((field, index) => {
+    computeStickyOffsets([
+      ...tableFields.map((field, index) => {
         const baseMin = columnTrack(field).min;
         const custom = activeColumnWidths?.[field.id];
         const liveWidth =
@@ -714,22 +967,30 @@
           effectivePin: tablePresentations[index].effectivePin,
           width: liveWidth
         };
-      })
-    )
+      }),
+      ...(actionsPinned
+        ? [{ id: 'quick-actions', effectivePin: 'right' as const, width: 152 }]
+        : [])
+    ])
   );
   const tableColumnsMeta = $derived(
     tableFields.map((field, colIndex) => {
       const kind = inlineField(field.id);
       const presentation = tablePresentations[colIndex];
-      const textFlowClass = !presentation.supportsTextFlow
-        ? undefined
-        : presentation.wrap
-          ? presentation.truncate
-            ? 'cell-flow-clamp'
-            : 'cell-flow-wrap'
-          : presentation.truncate
-            ? 'cell-flow-truncate'
-            : 'cell-flow-clip';
+      const titleFlowOverride =
+        field.id === 'title' &&
+        (tableSettings.columnOptions?.title?.wrap !== undefined ||
+          tableSettings.columnOptions?.title?.truncate !== undefined);
+      const textFlowClass =
+        !presentation.supportsTextFlow || (field.id === 'title' && !titleFlowOverride)
+          ? undefined
+          : presentation.wrap
+            ? presentation.truncate
+              ? 'cell-flow-clamp'
+              : 'cell-flow-wrap'
+            : presentation.truncate
+              ? 'cell-flow-truncate'
+              : 'cell-flow-clip';
       return {
         field,
         colIndex,
@@ -737,11 +998,14 @@
         presentation,
         sticky: stickyOffsets.get(field.id),
         textFlowClass,
-        isReadOnly: field.id !== 'title' && !kind && field.category !== 'custom',
         sortInfo: sortInfoByField.get(field.id),
         groupInfo: groupInfoByField.get(field.id),
         grouped: groupInfoByField.has(field.id),
         filtered: activeFilterFields.has(field.id),
+        hasFormatOverride: hasFieldFormattingOverride(
+          controller.working.display.formatting,
+          field.id
+        ),
         baseMin: columnTrack(field).min,
         currentWidth: activeColumnWidths?.[field.id]
       };
@@ -800,10 +1064,27 @@
     );
   }
 
+  function updateColumnFormat(fieldId: string, patch: Partial<FieldFormattingOverride>) {
+    const next = patchFieldFormatting(controller.working.display.formatting, fieldId, patch);
+    if (next === undefined) {
+      const display = { ...controller.working.display };
+      delete display.formatting;
+      controller.updateDisplay(display, { immediate: true });
+    } else {
+      controller.updateDisplay({ formatting: next }, { immediate: true });
+    }
+  }
+
   function resetColumnSettings(fieldId: string) {
-    commitTableSettings(
-      resetColumnCustomization(controller.working.display.tableSettings, fieldId)
-    );
+    const nextTable = resetColumnCustomization(controller.working.display.tableSettings, fieldId);
+    const nextFormatting = resetFieldFormatting(controller.working.display.formatting, fieldId);
+    const display = {
+      ...controller.working.display,
+      tableSettings: normalizeTableSettings(nextTable)
+    };
+    if (nextFormatting === undefined) delete display.formatting;
+    else display.formatting = nextFormatting;
+    controller.updateDisplay(display, { immediate: true });
   }
 
   function focusColumnMenuTrigger(fieldId: string, preferred?: HTMLElement | null) {
@@ -1085,7 +1366,7 @@
   function itemStatus(item: LibraryEntry) {
     return trackedIds.has(item.entry.id) ? displayStatus(item) : 'Untracked';
   }
-  const parsedSearch = $derived(parseQuickFilter(searchDraft, context.fields));
+  const parsedSearch = $derived(parseQuickFilter(searchDraft, effectiveContext.fields));
   const groupingFilters = $derived.by(() => {
     const base =
       activeFilter.op === 'all'
@@ -1110,8 +1391,9 @@
   );
   const result = $derived(
     queryExplorer({
-      context,
+      context: effectiveContext,
       moveLeadingThe,
+      temporarilyVisibleHiddenIds,
       filters: {
         term: searchDraft,
         filter: activeFilter,
@@ -1175,7 +1457,7 @@
       (!isGrid && activeSorts.some((sort) => sort.fieldId.startsWith('custom.'))) ||
       activeSorts.some((sort) => seriesDerivedFieldIds.has(sort.fieldId))
     ) {
-      sortExplorerRows(context, nextRows, activeSorts, rowEntry, moveLeadingThe);
+      sortExplorerRows(effectiveContext, nextRows, activeSorts, rowEntry, moveLeadingThe);
     }
     const limit = controller.working.query.limit;
     return limit == null || activeGroups.length ? nextRows : nextRows.slice(0, limit);
@@ -1594,33 +1876,40 @@
       row.items.some((item) => item.entry.id !== row.root.id && trackedIds.has(item.entry.id))
     );
   }
-  function fieldValue(field: ExplorerField, row: ResultRow, item: LibraryEntry | undefined) {
-    const entry = item?.entry ?? row.root;
-    if (field.id.startsWith('custom.')) {
-      const definition = customDefinitionForField(field.id);
-      if (!definition || !customFieldApplies(definition, entry.format)) return 'Inapplicable';
-      return customValueLabel(definition, customRecord(entry.id, definition.id)?.value);
-    }
+  function fieldContextFor(
+    entry: CatalogEntry,
+    item: LibraryEntry | undefined
+  ): ExplorerFieldContext {
     const tracking = item && trackedIds.has(entry.id) ? item.tracking : null;
-    const value = field.getValue({
+    return {
       entry,
       tracking,
+      consumption: context.consumption,
       rollups: context.rollups,
       childRollupStatus: context.childRollupStatus,
       library: true,
       ownedEditionIds: context.ownedEditionIds,
       catalogIndex: context.catalogIndex,
       currentDay: context.currentDay
-    });
-    if (value === null || value === '') return '—';
-    if (typeof value === 'boolean') return value ? 'Yes' : 'No';
-    if (Array.isArray(value)) return value.length ? value.join(', ') : '—';
-    return (
-      field.options?.find((option) => option.value === value)?.label ??
-      (field.currency
-        ? formatCurrencyValue(String(value), field.currency)
-        : `${value}${field.unit ?? ''}`)
-    );
+    };
+  }
+  function fieldValue(field: ExplorerField, row: ResultRow, item: LibraryEntry | undefined) {
+    const entry = item?.entry ?? row.root;
+    const fieldCtx = fieldContextFor(entry, item);
+    if (field.id.startsWith('custom.')) {
+      const definition = customDefinitionForField(field.id);
+      if (!definition) return '—';
+      const labels =
+        definition.type === 'single-choice' || definition.type === 'multiple-choice'
+          ? (customOptionLabelsByDefId.get(definition.id) ?? customOptionLabels(definition.options))
+          : undefined;
+      return formatScalarFieldText(field, fieldCtx, formatting, {
+        customDef: definition,
+        customOptionLabels: labels,
+        customValue: customRecord(entry.id, definition.id)?.value ?? null
+      });
+    }
+    return formatScalarFieldText(field, fieldCtx, formatting);
   }
   function inlineCellState(
     kind: InlineField,
@@ -1680,16 +1969,13 @@
     return trackedIds.has(item.entry.id) || rollup.watched > 0 ? rollup : undefined;
   }
   function progress(item: LibraryEntry) {
-    const value = item.tracking.progress;
-    if ('minutes' in value) return `${value.minutes} min`;
-    if ('pages' in value) return `${value.pages} pages`;
-    return `${value.percentage}%`;
+    return formatSummaryForItem(item, formatting);
   }
   function setQuery(value: string) {
     controller.updateQuery({ search: value });
   }
   function handleSearchChange(nextRaw: string) {
-    const nextText = parseQuickFilter(nextRaw, context.fields).textTerm.slice(0, 200);
+    const nextText = parseQuickFilter(nextRaw, effectiveContext.fields).textTerm.slice(0, 200);
     searchOverride =
       nextRaw === nextText ? null : { controller, baseSearch: nextText, raw: nextRaw };
     setQuery(nextText);
@@ -1701,7 +1987,7 @@
     const nextFilter = mergeQuickFilterPredicates(activeFilter, predicates);
     const filterError = validateExplorerFilter(nextFilter);
     if (filterError) return filterError;
-    const nextText = parseQuickFilter(remainingRaw, context.fields).textTerm.slice(0, 200);
+    const nextText = parseQuickFilter(remainingRaw, effectiveContext.fields).textTerm.slice(0, 200);
     searchOverride =
       remainingRaw === nextText ? null : { controller, baseSearch: nextText, raw: remainingRaw };
     controller.updateQuery({ search: nextText, filter: nextFilter }, { immediate: true });
@@ -1776,7 +2062,8 @@
   entry: CatalogEntry,
   rowId: string,
   rowIndex?: number,
-  align: TableColumnAlign = 'left'
+  align: TableColumnAlign = 'left',
+  item?: LibraryEntry
 )}
   {#if customDefinitionForField(field.id)}
     {@render renderCustomFieldCell(
@@ -1785,7 +2072,8 @@
       entry,
       rowId,
       rowIndex,
-      align
+      align,
+      item
     )}
   {/if}
 {/snippet}
@@ -1796,23 +2084,35 @@
   entry: CatalogEntry,
   rowId: string,
   rowIndex?: number,
-  align: TableColumnAlign = 'left'
+  align: TableColumnAlign = 'left',
+  item?: LibraryEntry
 )}
+  {const key = $derived(customKey(entry.id, definition.id))}
   <ExplorerCustomFieldCell
     {field}
     {definition}
     {entry}
+    fieldContext={fieldContextFor(entry, item)}
+    value={customRecord(entry.id, definition.id)?.value}
+    {formatting}
+    {editTrigger}
     {align}
-    draft={customDrafts.get(customKey(entry.id, definition.id))}
+    {chipRows}
+    draft={customDrafts.get(key)}
     editing={editingCell?.rowId === rowId && editingCell.fieldId === field.id}
-    displayValue={customValueLabel(definition, customRecord(entry.id, definition.id)?.value)}
+    directBusy={Boolean(customDirectBusy[key])}
+    directError={customDirectErrors[key] ?? ''}
+    directRevertable={Boolean(customDirectReverts[key])}
+    onoverflow={isEditableEntry(entry) ? () => openEditor(item ?? draftFor(entry)) : undefined}
     onEdit={() => editCustom(entry, definition, rowId, rowIndex)}
     onChange={changeCustom}
     onSave={(savedEntry, savedDef) => void saveCustom(savedEntry, savedDef)}
     onCancel={() => {
-      customDrafts.delete(customKey(entry.id, definition.id));
+      customDrafts.delete(key);
       closeCell();
     }}
+    onDirectSave={(nextValue) => void saveDirectCustomField(entry, definition, nextValue)}
+    onDirectRevert={() => void revertDirectCustomField(entry, definition)}
   />
 {/snippet}
 
@@ -1843,32 +2143,84 @@
   state: ReturnType<typeof inlineCellState>,
   value: string,
   rowIndex?: number,
-  align: TableColumnAlign = 'left'
+  align: TableColumnAlign = 'left',
+  item?: LibraryEntry
 )}
-  {#if kind === 'favourite'}
+  {const fieldCtx = $derived(fieldContextFor(target.entry, item))}
+  {const fieldFmt = $derived(resolveFieldFormatting(formatting, field.id))}
+  {const statusOverride = $derived(field.id === 'status' ? value : undefined)}
+  {const rawStatus = $derived(
+    field.id === 'status'
+      ? state.tracked
+        ? (rollups.get(target.entry.id)?.status ?? state.tracked.status)
+        : 'untracked'
+      : undefined
+  )}
+  {#if editTrigger === 'readonly'}
+    <ExplorerFieldValue
+      {field}
+      context={fieldCtx}
+      {formatting}
+      statusLabelOverride={statusOverride}
+      rawStatusValue={rawStatus}
+      {align}
+      {chipRows}
+      onoverflow={isEditableEntry(target.entry) ? () => openEditor(target) : undefined}
+    />
+  {:else if kind === 'favourite'}
     <div
       class={[
         'table-inline-row flex w-full min-w-0 items-center gap-0.5',
         align === 'center' ? 'justify-center' : align === 'right' ? 'justify-end' : 'justify-start'
       ]}
     >
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        class={[
-          'heart-toggle size-7.5 shrink-0 rounded-md border border-transparent hover:border-input hover:bg-secondary',
-          state.loved && 'hover:border-destructive/35 hover:bg-destructive/10'
-        ]}
-        aria-label="Edit {field.label} for {target.entry.title}"
-        aria-pressed={state.loved}
-        aria-busy={state.busy}
-        disabled={state.busy}
-        title={state.loved ? 'Favourite' : 'Not favourite'}
-        onclick={() => void saveDirectField(target.entry, 'favourite', !state.loved)}
-      >
-        <FavouriteIcon active={state.loved} size={18} />
+      {#if fieldFmt.booleanStyle === 'checkbox'}
+        <Checkbox
+          aria-label="Edit {field.label} for {target.entry.title}"
+          checked={state.loved}
+          disabled={state.busy}
+          title={state.loved ? 'Favourite' : 'Not favourite'}
+          onCheckedChange={() => void saveDirectField(target.entry, 'favourite', !state.loved)}
+        />
         <span class="sr-only">{state.loved ? 'Yes' : 'No'}</span>
-      </Button>
+      {:else if fieldFmt.booleanStyle === 'text'}
+        <Button
+          variant="ghost"
+          class={[
+            'inline-cell h-auto min-h-7.5 w-full min-w-0 flex-1 rounded-md border border-transparent px-1.5 py-1 text-[length:var(--table-font-size,13.5px)] font-normal hover:border-input hover:bg-secondary',
+            align === 'center'
+              ? 'justify-center text-center'
+              : align === 'right'
+                ? 'justify-end text-right'
+                : 'justify-start text-left'
+          ]}
+          aria-label="Edit {field.label} for {target.entry.title}"
+          aria-pressed={state.loved}
+          aria-busy={state.busy}
+          disabled={state.busy}
+          onclick={() => void saveDirectField(target.entry, 'favourite', !state.loved)}
+        >
+          <span class="cell-value">{state.loved ? 'Yes' : 'No'}</span>
+        </Button>
+      {:else}
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          class={[
+            'heart-toggle size-7.5 shrink-0 rounded-md border border-transparent hover:border-input hover:bg-secondary',
+            state.loved && 'hover:border-destructive/35 hover:bg-destructive/10'
+          ]}
+          aria-label="Edit {field.label} for {target.entry.title}"
+          aria-pressed={state.loved}
+          aria-busy={state.busy}
+          disabled={state.busy}
+          title={state.loved ? 'Favourite' : 'Not favourite'}
+          onclick={() => void saveDirectField(target.entry, 'favourite', !state.loved)}
+        >
+          <FavouriteIcon active={state.loved} size={18} />
+          <span class="sr-only">{state.loved ? 'Yes' : 'No'}</span>
+        </Button>
+      {/if}
       {#if state.revertable}
         {@render revertButton(kind, field, target, state.busy)}
       {/if}
@@ -1876,7 +2228,8 @@
     {#if state.cellError}<span class="mt-0.5 text-xs leading-snug text-destructive" role="alert">
         {state.cellError}
       </span>{/if}
-  {:else if kind === 'rating'}
+  {:else if kind === 'rating' && (fieldFmt.ratingStyle === 'stars' || fieldFmt.ratingStyle === 'stars-numeric')}
+    {const isQuarter = $derived(fieldFmt.ratingStarStep === 'quarter')}
     <div
       class={[
         'table-inline-row flex w-full min-w-0 items-center gap-1',
@@ -1891,53 +2244,94 @@
         onmouseleave={() => {
           if (hoverRating?.key === state.key) hoverRating = undefined;
         }}
-        onkeydown={(event) => ratingCellKeyboard(event, target.entry, state.rating)}
+        onkeydown={(event) => ratingCellKeyboard(event, target.entry, state.rating, isQuarter)}
       >
-        {#each starSlots as { star, halfScore, fullScore } (star)}
+        {#each starSlots as { star, halfScore, fullScore, quarterScores } (star)}
           <span class="table-star">
             <RatingStar {star} rating={state.preview} />
-            <button
-              type="button"
-              role="radio"
-              class="table-star-half left"
-              data-star-score={halfScore}
-              tabindex={state.activeScore === halfScore ? 0 : -1}
-              aria-label={starLabel(halfScore)}
-              title={starLabel(halfScore)}
-              aria-checked={state.rating === halfScore}
-              disabled={state.busy}
-              onmouseenter={() => (hoverRating = { key: state.key, score: halfScore })}
-              onclick={() =>
-                void saveDirectField(
-                  target.entry,
-                  'rating',
-                  state.rating === halfScore ? null : halfScore
-                )}
-            ></button>
-            <button
-              type="button"
-              role="radio"
-              class="table-star-half right"
-              data-star-score={fullScore}
-              tabindex={state.activeScore === fullScore ? 0 : -1}
-              aria-label={starLabel(fullScore)}
-              title={starLabel(fullScore)}
-              aria-checked={state.rating === fullScore}
-              disabled={state.busy}
-              onmouseenter={() => (hoverRating = { key: state.key, score: fullScore })}
-              onclick={() =>
-                void saveDirectField(
-                  target.entry,
-                  'rating',
-                  state.rating === fullScore ? null : fullScore
-                )}
-            ></button>
+            {#if isQuarter}
+              {#each quarterScores as qScore, qi (`${star}-${qi}`)}
+                {#if star > 1 || qi > 0}
+                  <button
+                    type="button"
+                    role="radio"
+                    class="table-star-quarter"
+                    style:left="{qi * 25}%"
+                    data-star-score={qScore}
+                    tabindex={state.rating === qScore || (state.rating === null && qScore === 1)
+                      ? 0
+                      : -1}
+                    aria-label={starLabel(qScore)}
+                    title={`${qScore}/10 (${starLabel(qScore)})`}
+                    aria-checked={state.rating === qScore}
+                    disabled={state.busy}
+                    onmouseenter={() => (hoverRating = { key: state.key, score: qScore })}
+                    onclick={() =>
+                      void saveDirectField(
+                        target.entry,
+                        'rating',
+                        state.rating === qScore ? null : qScore
+                      )}
+                  ></button>
+                {/if}
+              {/each}
+            {:else}
+              <button
+                type="button"
+                role="radio"
+                class="table-star-half left"
+                data-star-score={halfScore}
+                tabindex={state.activeScore === halfScore ? 0 : -1}
+                aria-label={starLabel(halfScore)}
+                title={starLabel(halfScore)}
+                aria-checked={state.rating === halfScore}
+                disabled={state.busy}
+                onmouseenter={() => (hoverRating = { key: state.key, score: halfScore })}
+                onclick={() =>
+                  void saveDirectField(
+                    target.entry,
+                    'rating',
+                    state.rating === halfScore ? null : halfScore
+                  )}
+              ></button>
+              <button
+                type="button"
+                role="radio"
+                class="table-star-half right"
+                data-star-score={fullScore}
+                tabindex={state.activeScore === fullScore ? 0 : -1}
+                aria-label={starLabel(fullScore)}
+                title={starLabel(fullScore)}
+                aria-checked={state.rating === fullScore}
+                disabled={state.busy}
+                onmouseenter={() => (hoverRating = { key: state.key, score: fullScore })}
+                onclick={() =>
+                  void saveDirectField(
+                    target.entry,
+                    'rating',
+                    state.rating === fullScore ? null : fullScore
+                  )}
+              ></button>
+            {/if}
           </span>
         {/each}
         <span class="sr-only">
           {state.rating !== null ? `${state.rating / 2} / 5` : 'Unrated'}
         </span>
       </div>
+      {#if fieldFmt.ratingStyle === 'stars-numeric' && state.rating !== null}
+        <span
+          class={[
+            'shrink-0 text-xs text-muted-foreground',
+            fieldFmt.tabularNumbers && 'tabular-nums'
+          ]}
+        >
+          {formatRatingNumber(state.rating, 'numeric-10', {
+            locale: fieldFmt.locale,
+            precision: fieldFmt.decimalPrecision
+          })}
+        </span>
+      {/if}
       {#if state.revertable}
         {@render revertButton(kind, field, target, state.busy)}
       {/if}
@@ -1952,10 +2346,15 @@
       label={field.label}
       {library}
       openPicker={editingCell.openPicker}
+      ratingStyle={fieldFmt.ratingStyle}
+      pillStyle={fieldFmt.pillStyle}
+      {align}
       close={(direction = 0, restoreFocus = true) => closeCell(direction, restoreFocus)}
       onSaved={(previous) => {
         pulseCell(state.key, 'saved');
-        if (kind === 'status' || kind === 'priority') scheduleRevert(target.entry, kind, previous);
+        if (kind === 'status' || kind === 'priority' || kind === 'rating') {
+          scheduleRevert(target.entry, kind, previous);
+        }
       }}
     />
   {:else}
@@ -1973,6 +2372,15 @@
         ]}
         aria-label="Edit {field.label} for {target.entry.title}"
         onclick={(event) => {
+          if (editTrigger === 'dblclick' && event.detail !== 0) return;
+          clearRevert(state.key);
+          const openPicker = (kind === 'status' || kind === 'priority') && event.detail !== 0;
+          flushSync(() => {
+            editingCell = { rowId, fieldId: field.id, rowIndex, openPicker };
+          });
+        }}
+        ondblclick={(event) => {
+          if (editTrigger !== 'dblclick') return;
           clearRevert(state.key);
           const openPicker = (kind === 'status' || kind === 'priority') && event.detail !== 0;
           flushSync(() => {
@@ -1980,24 +2388,16 @@
           });
         }}
       >
-        {#if kind === 'tags' && state.tracked?.tags.length}
-          <span
-            class={[
-              'table-tag-list flex min-w-0 items-center gap-1',
-              align === 'center'
-                ? 'justify-center'
-                : align === 'right'
-                  ? 'justify-end'
-                  : 'justify-start'
-            ]}
-          >
-            {#each state.tracked.tags as tag (tag)}
-              <TagChip {tag} size="sm" />
-            {/each}
-          </span>
-        {:else}
-          <span class="cell-value" title={value}>{value}</span>
-        {/if}
+        <ExplorerFieldValue
+          {field}
+          context={fieldCtx}
+          {formatting}
+          statusLabelOverride={statusOverride}
+          rawStatusValue={rawStatus}
+          {align}
+          {chipRows}
+          interactiveLinks={false}
+        />
       </Button>
       {#if state.revertable}
         {@render revertButton(kind, field, target, state.busy)}
@@ -2009,10 +2409,22 @@
   {/if}
 {/snippet}
 
-{#snippet readonlyCell(value: string)}
-  <span class={['cell-value', value === '—' && 'text-muted-foreground']} title={value}>
-    {value}
-  </span>
+{#snippet readonlyCell(
+  field: ExplorerField,
+  row: ResultRow,
+  item: LibraryEntry | undefined,
+  align: TableColumnAlign = 'left'
+)}
+  <ExplorerFieldValue
+    {field}
+    context={fieldContextFor(item?.entry ?? row.root, item)}
+    {formatting}
+    {align}
+    {chipRows}
+    onoverflow={isEditableEntry(item?.entry ?? row.root)
+      ? () => openEditor(item ?? draftFor(row.root))
+      : undefined}
+  />
 {/snippet}
 
 {#snippet tableTitle(
@@ -2032,10 +2444,10 @@
             <span class="table-thumb">
               <MediaPoster entry={info.root} compact showTitle={false} radius={4} />
             </span>
-            <span class="table-title-text">{info.root.title}</span>
+            <span class="table-title-text" title={info.root.title}>{info.root.title}</span>
           </span>
         {:else}
-          {info.root.title}
+          <span class="table-title-text" title={info.root.title}>{info.root.title}</span>
         {/if}
       </summary>
       {#each info.items as child (child.entry.id)}
@@ -2085,9 +2497,16 @@
                 <span class="text-[11.5px] font-semibold text-muted-foreground">
                   {childField.label}
                 </span>
-                {@render customFieldCell(childField, child.entry, child.entry.id)}
+                {@render customFieldCell(
+                  childField,
+                  child.entry,
+                  child.entry.id,
+                  undefined,
+                  'left',
+                  child
+                )}
               </div>
-            {:else if kind}
+            {:else if kind && inlineFieldForEntry(childField.id, child.entry, trackedIds.has(child.entry.id) ? child.tracking : null)}
               <div
                 class="grid gap-0.5"
                 data-inline-cell
@@ -2103,7 +2522,10 @@
                   child.entry.id,
                   child,
                   inlineCellState(kind, child, child),
-                  fieldValue(childField, row, child)
+                  fieldValue(childField, row, child),
+                  undefined,
+                  'left',
+                  child
                 )}
               </div>
             {/if}
@@ -2146,7 +2568,7 @@
             </span>
           </Button>
         {:else}
-          <span class="table-title-text block" title={info.target.entry.title}>
+          <span class="table-title-text" title={info.target.entry.title}>
             {info.target.entry.title}
           </span>
         {/if}
@@ -2240,73 +2662,194 @@
   </div>
 {/snippet}
 
+{#snippet tableCell(
+  col: (typeof tableColumnsMeta)[number],
+  row: ResultRow,
+  rowId: string,
+  rowIndex: number,
+  item: LibraryEntry | undefined,
+  mode: ReturnType<typeof rowCellMode>
+)}
+  <td
+    role="cell"
+    aria-colindex={col.colIndex + 1}
+    data-align={col.presentation.align}
+    data-pin={col.sticky?.side}
+    class={[
+      col.textFlowClass,
+      {
+        editing:
+          Boolean(mode.cellKind || col.field.category === 'custom') &&
+          editingCell?.rowId === rowId &&
+          editingCell.fieldId === col.field.id,
+        'cell-readonly': mode.cellReadOnly,
+        'cell-col-dragging': draggingColumn === col.field.id,
+        'col-pinned-left': col.sticky?.side === 'left',
+        'col-pinned-right': col.sticky?.side === 'right',
+        'col-pinned-left-edge': col.sticky?.side === 'left' && col.sticky.edge,
+        'col-pinned-right-edge': col.sticky?.side === 'right' && col.sticky.edge,
+        'cell-pulse-saved':
+          cellPulseFor(mode.cellKind, (item ?? draftFor(row.root)).entry.id) === 'saved',
+        'cell-pulse-reverted':
+          cellPulseFor(mode.cellKind, (item ?? draftFor(row.root)).entry.id) === 'reverted'
+      }
+    ]}
+    style:left={col.sticky?.side === 'left' ? `${col.sticky.offset}px` : undefined}
+    style:right={col.sticky?.side === 'right' ? `${col.sticky.offset}px` : undefined}
+    style:translate={draggingColumn === col.field.id ? `${dragOffsetX}px 0px` : undefined}
+    tabindex="-1"
+    data-inline-cell
+    data-row-id={rowId}
+    data-field-id={col.field.id}
+    onkeydown={(event) => navigateCell(event, rowId, col.field.id)}
+  >
+    {#if col.field.id === 'title'}
+      {@render tableTitle(row, describeTableTitle(row), col.presentation.align)}
+    {:else if col.field.category === 'custom'}
+      {@render customFieldCell(
+        col.field,
+        item?.entry ?? row.root,
+        rowId,
+        rowIndex,
+        col.presentation.align,
+        item
+      )}
+    {:else if mode.cellKind}
+      {@render inlineFieldControl(
+        mode.cellKind,
+        col.field,
+        rowId,
+        item ?? draftFor(row.root),
+        inlineCellState(mode.cellKind, item ?? draftFor(row.root), item),
+        inlineCellValue(col.field, mode.cellKind, row, item),
+        rowIndex,
+        col.presentation.align,
+        item
+      )}
+    {:else}
+      {@render readonlyCell(col.field, row, item, col.presentation.align)}
+    {/if}
+  </td>
+{/snippet}
+
 {#snippet tableCells(
   row: ResultRow,
   rowId: string,
   rowIndex: number,
   item: LibraryEntry | undefined
 )}
-  {#each tableColumnsMeta as { field, colIndex, kind, isReadOnly, presentation, sticky, textFlowClass } (field.id)}
-    <td
-      role="cell"
-      aria-colindex={colIndex + 1}
-      data-align={presentation.align}
-      data-pin={sticky?.side}
-      class={[
-        textFlowClass,
-        {
-          editing: editingCell?.rowId === rowId && editingCell.fieldId === field.id,
-          'cell-readonly': isReadOnly,
-          'cell-col-dragging': draggingColumn === field.id,
-          'col-pinned-left': sticky?.side === 'left',
-          'col-pinned-right': sticky?.side === 'right',
-          'col-pinned-left-edge': sticky?.side === 'left' && sticky.edge,
-          'col-pinned-right-edge': sticky?.side === 'right' && sticky.edge,
-          'cell-pulse-saved': cellPulseFor(kind, (item ?? draftFor(row.root)).entry.id) === 'saved',
-          'cell-pulse-reverted':
-            cellPulseFor(kind, (item ?? draftFor(row.root)).entry.id) === 'reverted'
-        }
-      ]}
-      style:left={sticky?.side === 'left' ? `${sticky.offset}px` : undefined}
-      style:right={sticky?.side === 'right' ? `${sticky.offset}px` : undefined}
-      style:translate={draggingColumn === field.id ? `${dragOffsetX}px 0px` : undefined}
-      tabindex="-1"
-      data-inline-cell
-      data-row-id={rowId}
-      data-field-id={field.id}
-      onkeydown={(event) => navigateCell(event, rowId, field.id)}
-    >
-      {#if field.id === 'title'}
-        {@render tableTitle(row, describeTableTitle(row), presentation.align)}
-      {:else if field.category === 'custom'}
-        {@render customFieldCell(
-          field,
-          item?.entry ?? row.root,
-          rowId,
-          rowIndex,
-          presentation.align
-        )}
-      {:else if kind}
-        {@render inlineFieldControl(
-          kind,
-          field,
-          rowId,
-          item ?? draftFor(row.root),
-          inlineCellState(kind, item ?? draftFor(row.root), item),
-          inlineCellValue(field, kind, row, item),
-          rowIndex,
-          presentation.align
-        )}
-      {:else}
-        {@render readonlyCell(fieldValue(field, row, item))}
-      {/if}
-    </td>
+  {#each tableColumnsMeta as col (col.field.id)}
+    {@render tableCell(
+      col,
+      row,
+      rowId,
+      rowIndex,
+      item,
+      rowCellMode(col.field, item?.entry ?? row.root, item)
+    )}
   {/each}
+  {const target = $derived(item?.entry ?? row.root)}
+  {const tracked = $derived(trackedIds.has(target.id))}
+  {const hidden = $derived(
+    library.recordFor(library.canonicalIdOf(target.id))?.tracking.hidden ?? false
+  )}
+  <td
+    role="cell"
+    aria-colindex={tableFields.length + 1}
+    class={{ 'col-pinned-right': actionsPinned }}
+    style:right={actionsPinned ? '0px' : undefined}
+  >
+    <div class="flex items-center justify-end gap-1">
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        class="overflow-hidden hover:bg-primary/15 hover:text-primary focus-visible:bg-primary/15 focus-visible:text-primary"
+        aria-label="{hidden ? 'Unhide' : 'Hide'} {target.title}"
+        title={hidden ? 'Unhide' : 'Hide'}
+        aria-pressed={hidden}
+        disabled={actionBusy}
+        onclick={() => void setHidden(target, !hidden)}
+      >
+        <span class="ghost-shell">
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            class="lucide lucide-ghost size-5"
+            aria-hidden="true"
+          >
+            <path d="M15 10v1" />
+            <path
+              d="M17.586 21.586a1.4 1.4 0 0 0 2.414-1V10a8 8 0 0 0-16 0v10.586a1.4 1.4 0 0 0 2.414 1"
+            />
+            <svg x="6.414" y="18" width="11.172" height="6" viewBox="6.414 18 11.172 6">
+              <path
+                class="ghost-hem"
+                d="M-12.473 20.472a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056"
+              />
+            </svg>
+            <path d="M9 10v1" />
+          </svg>
+        </span>
+      </Button>
+      {#if tracked && isEditableEntry(target)}
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          class="hover:bg-primary/15 hover:text-primary focus-visible:bg-primary/15 focus-visible:text-primary"
+          aria-label="Edit {target.title}"
+          title="Edit"
+          onclick={() => openEditor(item ?? draftFor(target))}
+        >
+          <Pencil class="size-5" aria-hidden="true" />
+        </Button>
+      {/if}
+      {#if tracked}
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          class="hover:bg-destructive/15 hover:text-destructive focus-visible:bg-destructive/15 focus-visible:text-destructive"
+          aria-label="Remove {target.title} from library"
+          title="Remove from library"
+          disabled={actionBusy}
+          onclick={() => void setMembership(target, true, rowId)}
+        >
+          <BookmarkMinus class="size-5" aria-hidden="true" />
+        </Button>
+      {:else if target.format === 'movie' || target.format === 'series'}
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          class="hover:bg-[var(--success)]/15 hover:text-[var(--success)] focus-visible:bg-[var(--success)]/15 focus-visible:text-[var(--success)]"
+          aria-label="Add {target.title} to library"
+          title="Add to library"
+          disabled={actionBusy}
+          onclick={() => void setMembership(target, false, rowId)}
+        >
+          <BookmarkPlus class="size-5" aria-hidden="true" />
+        </Button>
+      {/if}
+    </div>
+  </td>
 {/snippet}
 
 {#snippet groupedTableRow(row: ResultRow, rowId: string)}
   <!-- svelte-ignore a11y_no_redundant_roles -->
-  <tr class="group-table-row" role="row" data-result-id={rowId} {@attach restoreMountedResult}>
+  <tr
+    class={['group-table-row', { 'hidden-row': rowHidden(row) }]}
+    data-membership-highlight={highlightedRow?.id === rowId ? highlightedRow.action : undefined}
+    role="row"
+    data-result-id={rowId}
+    {@attach restoreMountedResult}
+  >
     {@render tableCells(
       row,
       rowId,
@@ -2363,7 +2906,7 @@
         title={col.sortInfo
           ? `Sorted ${col.sortInfo.direction === 'asc' ? 'ascending' : 'descending'} · Click to change, Shift+click to multi-sort`
           : col.presentation.hasAlias
-            ? `${col.field.label} · Click to sort · Shift+click to multi-sort`
+            ? `${col.presentation.defaultLabel} · Click to sort · Shift+click to multi-sort`
             : 'Click to sort · Shift+click to multi-sort'}
         onclick={(event) => {
           if (suppressHeaderClick) {
@@ -2413,7 +2956,8 @@
       class={[
         'th-menu',
         columnMenuPopover?.fieldId === col.field.id && 'open',
-        (col.filtered || col.grouped || col.presentation.customized) && 'has-active'
+        (col.filtered || col.grouped || col.presentation.customized || col.hasFormatOverride) &&
+          'has-active'
       ]}
       aria-label="Column options for {col.presentation.label}"
       aria-haspopup="dialog"
@@ -2447,12 +2991,36 @@
   </th>
 {/snippet}
 
+{#snippet actionsHeader()}
+  <th
+    role="columnheader"
+    scope="col"
+    aria-label="Actions"
+    aria-colindex={tableFields.length + 1}
+    class={{ 'col-pinned-right': actionsPinned }}
+    style:right={actionsPinned ? '0px' : undefined}
+  >
+    <span>Actions</span>
+    <button
+      type="button"
+      class="th-menu"
+      aria-label={actionsPinned ? 'Unpin actions column' : 'Pin actions column'}
+      aria-pressed={actionsPinned}
+      title={actionsPinned ? 'Unpin actions column' : 'Pin actions column'}
+      onclick={() =>
+        updateColumnOption('quick-actions', { pin: actionsPinned ? undefined : 'right' })}
+    >
+      <Pin class="size-3.5" aria-hidden="true" />
+    </button>
+  </th>
+{/snippet}
+
 {#snippet groupedTable(matchingRows: ResultRow[], header: boolean)}
   <!-- svelte-ignore a11y_no_redundant_roles -->
   <table
     role="table"
     data-density={tableDensity}
-    aria-colcount={tableFields.length}
+    aria-colcount={tableFields.length + 1}
     style:--table-columns={tableGridTemplate}
     style:--table-min-width="{tableMinWidth}px"
   >
@@ -2464,6 +3032,7 @@
           {#each tableColumnsMeta as col (col.field.id)}
             {@render tableHeaderCell(col)}
           {/each}
+          {@render actionsHeader()}
         </tr>
       </thead>
     {/if}
@@ -2485,6 +3054,14 @@
     radius={cardSettings.radius}
     {cardFields}
     {formatCardField}
+    {formatting}
+    {fieldContextFor}
+    {customDefinitionForField}
+    customValueFor={(entryId, defId) => customRecord(entryId, defId)?.value}
+    customOptionLabelsFor={(def) =>
+      def.type === 'single-choice' || def.type === 'multiple-choice'
+        ? (customOptionLabelsByDefId.get(def.id) ?? customOptionLabels(def.options))
+        : undefined}
     {pending}
     openGroup={!!openGroups.get(row.root.id)}
     {trackedIds}
@@ -2545,7 +3122,7 @@
   <ExplorerStatusBar
     {variant}
     {countText}
-    {context}
+    context={effectiveContext}
     query={controller.working.query}
     onOpenFilters={() => (activePanel = 'filters')}
     onClearSelection={() => controller.updateQuery({ selectedIds: null }, { immediate: true })}
@@ -2683,7 +3260,7 @@
   >
     <ExplorerSearchInput
       value={searchDraft}
-      fields={context.fields}
+      fields={effectiveContext.fields}
       {isEnabled}
       onchange={handleSearchChange}
       oncommit={handleSearchCommit}
@@ -2700,7 +3277,9 @@
     aria-expanded={activePanel === 'filters'}
     onclick={() => (activePanel = activePanel === 'filters' ? null : 'filters')}
   >
-    <SlidersHorizontal size={16} aria-hidden="true" />Filters{#if filtersModified}<span
+    <span class="filters-icon">
+      <SlidersHorizontal size={16} aria-hidden="true" />
+    </span>Filters{#if filtersModified}<span
         class="filter-dot size-1.5 rounded-full bg-primary"
         aria-hidden="true"
       ></span>{/if}
@@ -2716,7 +3295,9 @@
     aria-expanded={activePanel === 'display'}
     onclick={() => (activePanel = activePanel === 'display' ? null : 'display')}
   >
-    <Palette size={16} aria-hidden="true" />Display{#if displayModified}<span
+    <span class="palette-icon">
+      <Palette size={16} aria-hidden="true" />
+    </span>Display{#if displayModified}<span
         class="filter-dot size-1.5 rounded-full bg-primary"
         aria-hidden="true"
       ></span>{/if}
@@ -2730,20 +3311,22 @@
 {#if activePanel === 'display'}
   <ExplorerDisplayPanel
     {controller}
-    {context}
+    context={effectiveContext}
     {displayPresets}
+    siteFormatting={library.displayFormatting}
     {isEnabled}
     defaultColumnInclude={defaultTableInclude}
     {displayModified}
     onReset={resetDisplay}
     onOpenPresets={(mode, trigger, fallback) => openPresets('display', mode, trigger, fallback)}
     onOpenFieldAvailability={openFieldAvailability}
+    onOpenAccountSettings={openAccountSettings}
   />
 {/if}
 {#if activePanel === 'filters'}
   <ExplorerFilterPanel
     {controller}
-    {context}
+    context={effectiveContext}
     {filterPresets}
     {filtersModified}
     {isEnabled}
@@ -2891,7 +3474,7 @@
         role="table"
         data-density={tableDensity}
         aria-rowcount={rows.length + 1}
-        aria-colcount={tableFields.length}
+        aria-colcount={tableFields.length + 1}
         style:--table-columns={tableGridTemplate}
         style:--table-min-width="{tableMinWidth}px"
       >
@@ -2902,6 +3485,7 @@
             {#each tableColumnsMeta as col (col.field.id)}
               {@render tableHeaderCell(col)}
             {/each}
+            {@render actionsHeader()}
           </tr>
         </thead>
         <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
@@ -2909,7 +3493,10 @@
           {#each virtualTableRows as { virtualRow, row } (virtualRow.key)}
             <!-- svelte-ignore a11y_no_redundant_roles (Safari needs explicit roles when table display is changed.) -->
             <tr
-              class="virtual-row table-row"
+              class={['virtual-row', 'table-row', { 'hidden-row': rowHidden(row.original) }]}
+              data-membership-highlight={highlightedRow?.id === row.id
+                ? highlightedRow.action
+                : undefined}
               role="row"
               aria-rowindex={virtualRow.index + 2}
               data-result-id={row.id}
@@ -2930,6 +3517,9 @@
       </table>
     {/if}
   </div>
+  {#if actionMessage}
+    <div role="alert" class="px-3 py-2 text-sm text-destructive">{actionMessage}</div>
+  {/if}
   {#if !isGrid && showStatusBar}
     {@render statusBar('table')}
   {/if}
@@ -2946,6 +3536,8 @@
       hasAnyGroups={activeGroups.length > 0}
       canAddSubgroup={activeGroups.length < MAX_GROUP_RULES && !activeColumnMenu.col.grouped}
       hasCustomWidth={activeColumnMenu.col.currentWidth !== undefined}
+      formatting={controller.working.display.formatting}
+      customDef={customDefinitionForField(activeColumnMenu.col.field.id)}
       anchor={activeColumnMenu.anchor}
       onSort={(direction) => setColumnSort(activeColumnMenu.col.field, direction)}
       onGroupPrimary={() => updateGroups(setColumnGroup(activeColumnMenu.col.field))}
@@ -2965,6 +3557,7 @@
         updateFilter(clearColumnFilter(activeFilter, activeColumnMenu.col.field.id))}
       onOpenFilters={() => (activePanel = 'filters')}
       onChangeOption={(patch) => updateColumnOption(activeColumnMenu.col.field.id, patch)}
+      onChangeFormat={(patch) => updateColumnFormat(activeColumnMenu.col.field.id, patch)}
       onFitToContents={() => fitColumnToContents(activeColumnMenu.col.field)}
       onResetWidth={() => resetColumnWidth(activeColumnMenu.col.field.id)}
       onResetColumn={() => resetColumnSettings(activeColumnMenu.col.field.id)}
@@ -3142,9 +3735,87 @@
     right: 0;
     border-radius: 0 3px 3px 0;
   }
+  .table-star-quarter {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 25%;
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+  .table-star-quarter:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 0;
+  }
+  .filters-icon,
+  .palette-icon {
+    display: inline-flex;
+  }
+  .palette-icon :global(circle:nth-of-type(1)) {
+    color: #f38ba8;
+  }
+  .palette-icon :global(circle:nth-of-type(2)) {
+    color: #f9e2af;
+  }
+  .palette-icon :global(circle:nth-of-type(3)) {
+    color: #a6e3a1;
+  }
+  .palette-icon :global(circle:nth-of-type(4)) {
+    color: #89b4fa;
+  }
   @media (prefers-reduced-motion: no-preference) {
+    .palette-icon :global(circle:nth-of-type(2)) {
+      animation-delay: 200ms;
+    }
+    .palette-icon :global(circle:nth-of-type(3)) {
+      animation-delay: 400ms;
+    }
+    .palette-icon :global(circle:nth-of-type(4)) {
+      animation-delay: 600ms;
+    }
+    :global(button[aria-expanded='true']) .palette-icon :global(circle) {
+      animation-name: paint-mix;
+      animation-duration: 1.6s;
+      animation-timing-function: ease-in-out;
+      animation-iteration-count: infinite;
+    }
+    .filters-icon :global(path) {
+      --slide: 2px;
+    }
+    .filters-icon :global(path:nth-child(8)) {
+      --slide: -2px;
+    }
+    :global(button[aria-expanded='true'])
+      .filters-icon
+      :global(path:is(:nth-child(3), :nth-child(4), :nth-child(8))) {
+      animation: filter-slide 1.2s ease-in-out infinite alternate;
+    }
+    @media (hover: hover) {
+      :global(button:hover)
+        .filters-icon
+        :global(path:is(:nth-child(3), :nth-child(4), :nth-child(8))) {
+        animation: filter-slide 1.2s ease-in-out infinite alternate;
+      }
+      :global(button:hover) .palette-icon :global(circle) {
+        animation-name: paint-mix;
+        animation-duration: 1.6s;
+        animation-timing-function: ease-in-out;
+        animation-iteration-count: infinite;
+      }
+    }
     :global(.filter-panel) {
       animation: panel-enter 140ms ease-out;
+    }
+  }
+  @keyframes filter-slide {
+    to {
+      transform: translateX(var(--slide));
+    }
+  }
+  @keyframes paint-mix {
+    50% {
+      opacity: 0.3;
     }
   }
   @keyframes panel-enter {
@@ -3232,6 +3903,7 @@
     --table-th-py: 6px;
     --table-font-size: 13.5px;
     --table-thumb-w: 30px;
+    --table-title-lines: 2;
   }
   table[data-density='compact'] {
     --table-row-min-h: 34px;
@@ -3240,6 +3912,7 @@
     --table-th-py: 4px;
     --table-font-size: 12.5px;
     --table-thumb-w: 22px;
+    --table-title-lines: 1;
   }
   table[data-density='spacious'] {
     --table-row-min-h: 62px;
@@ -3248,6 +3921,7 @@
     --table-th-py: 9px;
     --table-font-size: 14px;
     --table-thumb-w: 40px;
+    --table-title-lines: 3;
   }
   thead {
     display: block;
@@ -3462,6 +4136,56 @@
     align-items: flex-end;
     text-align: right;
   }
+  .hidden-row {
+    opacity: 0.55;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .table-row,
+    .group-table-row {
+      transition: opacity 180ms ease;
+    }
+  }
+  tr[data-membership-highlight] td {
+    position: relative;
+  }
+  tr[data-membership-highlight] td.col-pinned-left,
+  tr[data-membership-highlight] td.col-pinned-right {
+    position: sticky;
+  }
+  tr[data-membership-highlight]:not(.hidden-row) td::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    pointer-events: none;
+    border-block: 1px solid var(--membership-color);
+  }
+  tr[data-membership-highlight]:not(.hidden-row) td:first-child::after {
+    border-left: 1px solid var(--membership-color);
+  }
+  tr[data-membership-highlight]:not(.hidden-row) td:last-child::after {
+    border-right: 1px solid var(--membership-color);
+  }
+  tr[data-membership-highlight='added'] {
+    --membership-color: var(--success);
+  }
+  tr[data-membership-highlight='removed'] {
+    --membership-color: var(--destructive);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    tr[data-membership-highlight]:not(.hidden-row) td::after {
+      animation: membership-highlight 1200ms ease-out forwards;
+    }
+  }
+  @keyframes membership-highlight {
+    0%,
+    45% {
+      opacity: 0.7;
+    }
+    100% {
+      opacity: 0;
+    }
+  }
   .table-row:hover td,
   .group-table-row:hover td {
     background: var(--ui-muted);
@@ -3519,9 +4243,15 @@
     height: 14px;
   }
   .table-title-text {
-    display: block;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: var(--table-title-lines);
+    line-clamp: var(--table-title-lines);
     min-width: 0;
     max-width: 100%;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    text-overflow: ellipsis;
   }
   .cell-value {
     display: block;
@@ -3533,18 +4263,21 @@
   }
   td.cell-flow-truncate :global(.cell-value),
   td.cell-flow-truncate .table-title-text {
+    display: block;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   td.cell-flow-clip :global(.cell-value),
   td.cell-flow-clip .table-title-text {
+    display: block;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: clip;
   }
   td.cell-flow-wrap :global(.cell-value),
   td.cell-flow-wrap .table-title-text {
+    display: block;
     white-space: normal;
     overflow: visible;
     text-overflow: clip;
@@ -3560,6 +4293,10 @@
     overflow: hidden;
     text-overflow: ellipsis;
     overflow-wrap: anywhere;
+  }
+  td.cell-flow-clamp .table-title-text {
+    -webkit-line-clamp: var(--table-title-lines);
+    line-clamp: var(--table-title-lines);
   }
   td.cell-flow-truncate .table-tag-list,
   td.cell-flow-clip .table-tag-list {

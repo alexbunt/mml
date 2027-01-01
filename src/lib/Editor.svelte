@@ -6,7 +6,6 @@
     BookmarkMinus,
     BookmarkPlus,
     LoaderCircle,
-    RefreshCw,
     RotateCcw,
     X
   } from '@lucide/svelte';
@@ -17,6 +16,7 @@
   import { Textarea } from './components/ui/textarea/index.js';
   import { Toggle } from './components/ui/toggle/index.js';
   import FavouriteIcon from './FavouriteIcon.svelte';
+  import RefreshIcon from './RefreshIcon.svelte';
   import RatingInput from './RatingInput.svelte';
   import ViewingHistoryEditor from './ViewingHistoryEditor.svelte';
   import CatalogSearchAdd from './CatalogSearchAdd.svelte';
@@ -26,6 +26,12 @@
   import * as Dialog from './components/ui/dialog/index.js';
   import * as Tabs from './components/ui/tabs/index.js';
   import { isAllowedPosterUrl, type CatalogEntry, type SeriesStatus } from './catalog';
+  import type { ExplorerFormatting } from './explorer';
+  import {
+    formatEntryPreviewDate,
+    formatEntryPreviewRuntime,
+    resolveFieldFormatting
+  } from './explorer-formatting';
   import {
     isCustomFieldValueRecord,
     type CustomFieldValueRecord,
@@ -52,6 +58,7 @@
     type TrackingStatus
   } from './tracking';
   import {
+    hasActiveChildren,
     seasonEpisodesLoaded,
     isTmdbSeason,
     hasRefreshableReference,
@@ -153,6 +160,7 @@
     library,
     initial,
     untracked = null,
+    formatting,
     close,
     openCustomFields,
     customFieldsOpen = false,
@@ -188,11 +196,18 @@
     };
     initial: LibraryEntry | null;
     untracked?: EditableEntry | null;
+    formatting?: ExplorerFormatting;
     close: () => void;
     openCustomFields?: () => void;
     customFieldsOpen?: boolean;
     administrator?: boolean;
   } = $props();
+
+  const ratingFormat = $derived(resolveFieldFormatting(formatting, 'rating'));
+  const genreChipStyle = $derived(
+    resolveFieldFormatting(formatting, 'catalog.classifications').chipStyle
+  );
+  const progressFormat = $derived(resolveFieldFormatting(formatting, 'tracking.progress.minutes'));
 
   let dialogOpen = $state(false);
   let searchInputEl = $state<HTMLInputElement | null>(null);
@@ -246,6 +261,7 @@
 
   let editorTab = $state<'details' | 'tracking' | 'reviews' | 'seasons'>('details');
   let refreshingCatalog = $state(false);
+  let refreshResult = $state<'success' | 'error'>();
   let refreshError = $state('');
   let adminError = $state('');
   let sharedMetadata = $state<SharedMetadata>();
@@ -261,11 +277,29 @@
   let draftClassificationText = $state('');
   let draftRuntime = $state('');
   let draftAirDate = $state('');
+  let draftReleaseDate = $state('');
   let draftSeriesStatus = $state<SeriesStatus>('unknown');
   let draftEpisodeCount = $state('');
   let catalogBusy = $derived(catalogLoading || catalogSaving);
 
   let currentStatusLabels = $derived(item ? statusLabels(item.entry.format) : {});
+  let blockedPreWatchStatuses = $derived(
+    item
+      ? hasActiveChildren(
+          item.entry,
+          library.catalog,
+          (id) => (library.recordFor?.(id) ?? library.itemFor(id))?.tracking.status
+        )
+      : false
+  );
+  let displayedStatusValue = $derived(
+    item
+      ? blockedPreWatchStatuses &&
+        (item.tracking.status === 'backlog' || item.tracking.status === 'queued')
+        ? 'in-progress'
+        : item.tracking.status
+      : 'backlog'
+  );
 
   let canonicalSeries = $derived.by((): SeriesEntry | undefined => {
     if (!item || item.entry.format !== 'series') return undefined;
@@ -364,6 +398,7 @@
     draftClassificationText = '';
     draftRuntime = metadata.runtime?.toString() ?? '';
     draftAirDate = metadata.airDate?.toString() ?? '';
+    draftReleaseDate = metadata.releaseDate?.toString() ?? '';
     draftSeriesStatus = (metadata.seriesStatus as SeriesStatus | undefined) ?? 'unknown';
     draftEpisodeCount = metadata.episodeCount?.toString() ?? '';
   }
@@ -395,6 +430,24 @@
     }
   }
 
+  async function syncSharedClassifications() {
+    if (!item || !sourceItem) return;
+    const entryId = item.entry.id;
+    const previousClassifications = item.entry.classifications;
+    await library.refresh(false);
+    if (!active || item?.entry.id !== entryId || !sourceItem) return;
+    const updated = library.catalog.find((candidate) => candidate.id === entryId);
+    if (!updated || updated.format !== item.entry.format) return;
+    if (
+      editingCatalog &&
+      JSON.stringify(draftClassifications) === JSON.stringify(previousClassifications)
+    ) {
+      draftClassifications = [...updated.classifications];
+    }
+    item.entry = updated as never;
+    sourceItem.entry = updated as never;
+  }
+
   async function saveCatalogCorrection(method: 'PATCH' | 'DELETE') {
     if (!item || !sourceItem || !administrator || catalogBusy) return;
     const entry = item.entry;
@@ -422,9 +475,13 @@
         const value = draftRuntime.trim() ? Number(draftRuntime) : null;
         if (value !== (metadata.runtime ?? null)) details.runtime = value;
       }
-      if (entry.format === 'season' || entry.format === 'episode') {
+      if (entry.format === 'series' || entry.format === 'season' || entry.format === 'episode') {
         const value = draftAirDate || null;
         if (value !== (metadata.airDate ?? null)) details.airDate = value;
+      }
+      if (entry.format === 'movie') {
+        const value = draftReleaseDate || null;
+        if (value !== (metadata.releaseDate ?? null)) details.releaseDate = value;
       }
       if (entry.format === 'series' && draftSeriesStatus !== (metadata.seriesStatus ?? 'unknown')) {
         details.seriesStatus = draftSeriesStatus;
@@ -522,9 +579,10 @@
   }
 
   function syncAutoTrackedSeries() {
-    if (!canonicalSeries || !item || !isSeriesItem(item) || !sourceItem || !isUntracked) return;
+    if (!canonicalSeries || !item || !isSeriesItem(item) || !sourceItem) return;
     const confirmed = library.itemFor(canonicalSeries.id);
     if (!confirmed || !isSeriesItem(confirmed)) return;
+    if (!isUntracked && confirmed.tracking.version === sourceItem.tracking.version) return;
     if (!isDirty) {
       loadEditable(confirmed, false);
     } else {
@@ -573,7 +631,15 @@
     const saved = stashedSeries;
     stashedSeries = null;
     const confirmed = library.itemFor(saved.canonicalSeries.id);
-    if (saved.isUntracked && confirmed && isSeriesItem(confirmed)) {
+    const savedDirty =
+      JSON.stringify({ ...saved.item.tracking, tags: saved.tags }) !==
+      JSON.stringify(saved.sourceItem.tracking);
+    if (
+      confirmed &&
+      isSeriesItem(confirmed) &&
+      (saved.isUntracked ||
+        (!savedDirty && confirmed.tracking.version !== saved.sourceItem.tracking.version))
+    ) {
       loadEditable(confirmed, false);
       editorTab = 'seasons';
       return;
@@ -1007,7 +1073,24 @@
                 </NativeSelect>
               </div>
             {/if}
-            {#if data.format === 'season' || data.format === 'episode'}
+            {#if data.format === 'movie'}
+              <div class="grid gap-1">
+                <Label
+                  for="{uid}-edit-release-date"
+                  class="text-xs font-medium text-muted-foreground"
+                >
+                  Release date
+                </Label>
+                <Input
+                  id="{uid}-edit-release-date"
+                  type="date"
+                  bind:value={draftReleaseDate}
+                  disabled={catalogBusy}
+                  class="h-8 text-sm"
+                />
+              </div>
+            {/if}
+            {#if data.format === 'series' || data.format === 'season' || data.format === 'episode'}
               <div class="grid gap-1">
                 <Label for="{uid}-edit-airdate" class="text-xs font-medium text-muted-foreground">
                   Air date
@@ -1136,15 +1219,28 @@
         <h3 class="text-base font-bold text-foreground">
           {data.title}{data.format !== 'series' && data.year ? ` ${data.year}` : ''}
         </h3>
-        {#if data.format === 'movie' && data.metadata.runtime !== null}
+        {#if data.format === 'movie' && (data.metadata.runtime !== null || data.metadata.releaseDate)}
           <p class="mt-0.5 text-xs font-medium text-muted-foreground">
-            {data.metadata.runtime} min
+            {[
+              data.metadata.runtime !== null &&
+                formatEntryPreviewRuntime(data.metadata.runtime, formatting),
+              data.metadata.releaseDate &&
+                formatEntryPreviewDate(
+                  data.metadata.releaseDate,
+                  formatting,
+                  undefined,
+                  'catalog.metadata.releaseDate'
+                )
+            ]
+              .filter(Boolean)
+              .join(' · ')}
           </p>
         {:else if data.format === 'series'}
           <p class="mt-0.5 text-xs font-medium text-muted-foreground">
             {[
               'TV series',
               data.year,
+              data.metadata.airDate && formatEntryPreviewDate(data.metadata.airDate, formatting),
               data.metadata.seriesStatus && seriesStatusLabels[data.metadata.seriesStatus]
             ]
               .filter(Boolean)
@@ -1154,7 +1250,7 @@
           <p class="mt-0.5 text-xs font-medium text-muted-foreground">
             {[
               `Season ${data.metadata.number}`,
-              data.metadata.airDate,
+              data.metadata.airDate && formatEntryPreviewDate(data.metadata.airDate, formatting),
               data.metadata.episodeCount !== undefined &&
                 `${data.metadata.episodeCount} ${data.metadata.episodeCount === 1 ? 'episode' : 'episodes'}`
             ]
@@ -1165,8 +1261,9 @@
           <p class="mt-0.5 text-xs font-medium text-muted-foreground">
             {[
               `Episode ${data.metadata.number}`,
-              data.metadata.runtime != null && `${data.metadata.runtime} min`,
-              data.metadata.airDate
+              data.metadata.runtime != null &&
+                formatEntryPreviewRuntime(data.metadata.runtime, formatting),
+              data.metadata.airDate && formatEntryPreviewDate(data.metadata.airDate, formatting)
             ]
               .filter(Boolean)
               .join(' · ')}
@@ -1185,21 +1282,36 @@
 {#snippet trackingPanel()}
   {#if item}
     <div class="grid grid-cols-2 gap-4">
-      <Label class="grid gap-1.5 text-sm font-medium text-foreground">
-        Status
-        <NativeSelect
-          bind:ref={statusSelectEl}
-          disabled={busy}
-          bind:value={
-            () => item?.tracking.status ?? 'backlog',
-            (value) => setStatus(trackingStatusSchema.parse(value))
-          }
-        >
-          {#each Object.entries(currentStatusLabels) as [key, label] (key)}<option value={key}>
-              {label}
-            </option>{/each}
-        </NativeSelect>
-      </Label>
+      <div class="grid gap-1.5">
+        <Label class="grid gap-1.5 text-sm font-medium text-foreground">
+          Status
+          <NativeSelect
+            bind:ref={statusSelectEl}
+            disabled={busy}
+            bind:value={
+              () => displayedStatusValue,
+              (value) => {
+                const parsed = trackingStatusSchema.parse(value);
+                if (blockedPreWatchStatuses && (parsed === 'backlog' || parsed === 'queued'))
+                  return;
+                setStatus(parsed);
+              }
+            }
+          >
+            {#each Object.entries(currentStatusLabels) as [key, label] (key)}<option
+                value={key}
+                disabled={blockedPreWatchStatuses && (key === 'backlog' || key === 'queued')}
+              >
+                {label}
+              </option>{/each}
+          </NativeSelect>
+        </Label>
+        {#if blockedPreWatchStatuses}
+          <p class="m-0 text-xs font-normal text-muted-foreground">
+            Unmark watched or in-progress parts to return to Backlog or Queued.
+          </p>
+        {/if}
+      </div>
       <Label class="grid gap-1.5 text-sm font-medium text-foreground">
         Priority
         <NativeSelect bind:value={item.tracking.priority} disabled={busy}>
@@ -1220,6 +1332,25 @@
             bind:value={item.tracking.progress.minutes}
             oninput={() => (autoProgress = false)}
           />
+          {#if item.entry.metadata.runtime && (progressFormat.progressStyle === 'bar' || progressFormat.progressStyle === 'bar-text' || progressFormat.progressShowBound)}
+            {const pct = $derived(
+              Math.min(
+                100,
+                Math.round((item.tracking.progress.minutes / item.entry.metadata.runtime) * 100)
+              )
+            )}
+            <span
+              class="flex items-center gap-2 text-xs font-normal text-muted-foreground tabular-nums"
+            >
+              <span class="h-1.5 flex-1 overflow-hidden rounded-full bg-secondary">
+                <span
+                  class="block h-full rounded-full bg-primary transition-[width] duration-150"
+                  style:width="{pct}%"
+                ></span>
+              </span>
+              <span>{pct}%</span>
+            </span>
+          {/if}
         </Label>
       {:else if isSeasonItem(item)}
         <Label class="grid gap-1.5 text-sm font-medium text-foreground">
@@ -1296,6 +1427,10 @@
       <RatingInput
         value={item.tracking.rating}
         disabled={busy}
+        style={ratingFormat.ratingStyle}
+        starStep={ratingFormat.ratingStarStep}
+        locale={ratingFormat.locale}
+        precision={ratingFormat.decimalPrecision}
         resetKey={item.entry.id}
         onchange={(next) => {
           if (item) item.tracking.rating = next;
@@ -1359,13 +1494,16 @@
             aria-busy={refreshingCatalog}
             onclick={async () => {
               refreshingCatalog = true;
+              refreshResult = undefined;
               refreshError = '';
               try {
                 if (refreshTarget) {
                   await library.refreshMedia(refreshTarget, true);
+                  refreshResult = 'success';
                   void sharedMetadata?.reload();
                 }
               } catch (error) {
+                refreshResult = 'error';
                 refreshError =
                   error instanceof Error ? error.message : 'Could not refresh metadata.';
               } finally {
@@ -1373,8 +1511,15 @@
               }
             }}
           >
-            <RefreshCw class={['size-4', { 'motion-safe:animate-spin': refreshingCatalog }]} />
+            <RefreshIcon loading={refreshingCatalog} result={refreshResult} size={16} />
           </Button>
+          <span class="sr-only" role="status" aria-live="polite">
+            {refreshResult === 'success'
+              ? 'Metadata refreshed'
+              : refreshResult === 'error'
+                ? 'Metadata refresh failed'
+                : ''}
+          </span>
         {/if}
       </div>
 
@@ -1415,7 +1560,7 @@
             type="button"
             variant="ghost"
             size="icon"
-            class="text-muted-foreground hover:bg-secondary hover:text-foreground"
+            class="text-muted-foreground hover:bg-destructive/15 hover:text-destructive focus-visible:bg-destructive/15 focus-visible:text-destructive"
             aria-label={formatMeta[item.entry.format].remove}
             title="Untrack ({formatMeta[item.entry.format].remove})"
             disabled={busy || !!saveError}
@@ -1424,17 +1569,18 @@
               message = '';
             }}
           >
-            <BookmarkMinus class="size-4.5" />
+            <BookmarkMinus class="size-5" aria-hidden="true" />
           </Button>
         {:else if item.entry.format === 'movie' || item.entry.format === 'series'}
           <Button
             type="button"
             variant="secondary"
             size="sm"
+            class="hover:bg-[var(--success)]/15 hover:text-[var(--success)] focus-visible:bg-[var(--success)]/15 focus-visible:text-[var(--success)]"
             disabled={busy || !!saveError}
             onclick={() => void trackNow()}
           >
-            <BookmarkPlus class="size-4" />Add to library
+            <BookmarkPlus class="size-5" aria-hidden="true" />Add to library
           </Button>
         {/if}
       </div>
@@ -1662,6 +1808,11 @@
                   {administrator}
                   editing={editingCatalog}
                   classifications={item.entry.classifications}
+                  chipStyle={genreChipStyle}
+                  onupdated={(type) => {
+                    if (type === 'classification') void syncSharedClassifications();
+                    else void library.refresh(false);
+                  }}
                 />
               {/key}
             </div>

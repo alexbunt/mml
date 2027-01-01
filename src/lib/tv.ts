@@ -400,6 +400,63 @@ export function displayStatus(
   return statusLabels(entry.format)[status];
 }
 
+export function hasActiveChildren(
+  entry: CatalogEntry,
+  catalog: readonly CatalogEntry[],
+  statusOf: (entryId: string) => TrackingStatus | undefined
+): boolean {
+  const isActive = (status: TrackingStatus | undefined) =>
+    status === 'completed' || status === 'in-progress';
+
+  if (entry.format === 'season') {
+    return catalog.some(
+      (candidate) =>
+        candidate.format === 'episode' &&
+        candidate.metadata.parentId === entry.id &&
+        isActive(statusOf(candidate.id))
+    );
+  }
+  if (entry.format === 'volume') {
+    return catalog.some(
+      (candidate) =>
+        (candidate.format === 'chapter' || candidate.format === 'issue') &&
+        candidate.metadata.volumeId === entry.id &&
+        isActive(statusOf(candidate.id))
+    );
+  }
+  if (entry.format === 'series') {
+    const regularSeasonIds = new Set<string>();
+    for (const candidate of catalog) {
+      if (
+        candidate.format === 'season' &&
+        candidate.metadata.parentId === entry.id &&
+        candidate.metadata.number > 0
+      ) {
+        regularSeasonIds.add(candidate.id);
+      }
+    }
+    for (const candidate of catalog) {
+      if (
+        candidate.format === 'episode' &&
+        regularSeasonIds.has(candidate.metadata.parentId) &&
+        isActive(statusOf(candidate.id))
+      ) {
+        return true;
+      }
+      if (
+        (candidate.format === 'volume' ||
+          candidate.format === 'chapter' ||
+          candidate.format === 'issue') &&
+        candidate.metadata.parentId === entry.id &&
+        isActive(statusOf(candidate.id))
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function identifiableNext(
   series: SeriesEntry,
   next: EpisodeEntry | null,

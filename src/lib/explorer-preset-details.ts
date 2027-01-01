@@ -89,7 +89,6 @@ export function displayPresetSettings(
   const optionEntries = Object.entries(columnOptions ?? {});
   const pinnedLeftCount = optionEntries.filter(([, opt]) => opt.pin === 'left').length;
   const pinnedRightCount = optionEntries.filter(([, opt]) => opt.pin === 'right').length;
-  const aliasCount = optionEntries.filter(([, opt]) => Boolean(opt.alias)).length;
   const formattedCount = optionEntries.filter(
     ([, opt]) => opt.align !== undefined || opt.wrap !== undefined || opt.truncate !== undefined
   ).length;
@@ -109,9 +108,6 @@ export function displayPresetSettings(
     if (pinnedRightCount > 0) pinParts.push(`${pinnedRightCount} right`);
     tableParts.push(`Pinned: ${pinParts.join(', ')}`);
   }
-  if (aliasCount > 0) {
-    tableParts.push(`${aliasCount} ${aliasCount === 1 ? 'alias' : 'aliases'}`);
-  }
   if (formattedCount > 0) {
     tableParts.push(`${formattedCount} formatted ${formattedCount === 1 ? 'column' : 'columns'}`);
   }
@@ -119,6 +115,31 @@ export function displayPresetSettings(
     tableParts.push(`${widthCount} resized ${widthCount === 1 ? 'column' : 'columns'}`);
   }
   const tableValue = tableParts.length ? tableParts.join('; ') : 'Default';
+  const formattingParts: string[] = [];
+  const fmt = config.formatting;
+  if (fmt) {
+    if (fmt.ratingStyle) formattingParts.push(`rating: ${fmt.ratingStyle}`);
+    if (fmt.dateStyle) formattingParts.push(`dates: ${fmt.dateStyle}`);
+    if (fmt.progressStyle) formattingParts.push(`progress: ${fmt.progressStyle}`);
+    if (fmt.durationStyle) formattingParts.push(`duration: ${fmt.durationStyle}`);
+    if (fmt.emptyStyle) formattingParts.push(`empty: ${fmt.emptyStyle}`);
+    if (fmt.locale) formattingParts.push(`locale: ${fmt.locale}`);
+    if (fmt.decimalPrecision !== undefined) {
+      formattingParts.push(
+        `decimals: ${fmt.decimalPrecision === null ? 'auto' : fmt.decimalPrecision}`
+      );
+    }
+    if (fmt.chipStyle) formattingParts.push(`chips: ${fmt.chipStyle}`);
+    if (fmt.booleanStyle) formattingParts.push(`booleans: ${fmt.booleanStyle}`);
+    if (fmt.pillStyle) formattingParts.push(`pills: ${fmt.pillStyle}`);
+    if (fmt.editTrigger) formattingParts.push(`edit: ${fmt.editTrigger}`);
+    const fieldOverrideCount = Object.keys(fmt.fields ?? {}).length;
+    if (fieldOverrideCount > 0) {
+      formattingParts.push(
+        `${fieldOverrideCount} field ${fieldOverrideCount === 1 ? 'override' : 'overrides'}`
+      );
+    }
+  }
   return [
     { key: 'layout', label: 'Layout', value: config.layout === 'cards' ? 'Cards' : 'Table' },
     {
@@ -127,7 +148,10 @@ export function displayPresetSettings(
       value: cardValue
     },
     { key: 'tableSettings', label: 'Table settings', value: tableValue },
-    { key: 'statusBar', label: 'Status bar', value: config.statusBar ? 'Shown' : 'Hidden' }
+    { key: 'statusBar', label: 'Status bar', value: config.statusBar ? 'Shown' : 'Hidden' },
+    ...(formattingParts.length > 0
+      ? [{ key: 'formatting' as const, label: 'Formatting', value: formattingParts.join(', ') }]
+      : [])
   ];
 }
 

@@ -1,0 +1,1 @@
+ALTER TABLE "tracking" ADD COLUMN "hidden" boolean DEFAULT false NOT NULL;

@@ -8,6 +8,7 @@ import {
   type ExplorerField,
   type ExplorerFieldContext,
   type ExplorerFieldValue,
+  type ExplorerSharedMetadata,
   type ExplorerFilterNode,
   type ExplorerSortRule,
   type Scalar
@@ -63,6 +64,7 @@ type ExplorerFieldOptions = {
   ownedEditionIds?: ReadonlySet<string>;
   customDefinitions?: readonly CustomFieldDefinition[];
   customValues?: ReadonlyMap<string, ReadonlyMap<string, ExplorerFieldValue>>;
+  sharedMetadata?: ExplorerSharedMetadata;
 };
 
 type ExplorerMedia = {
@@ -249,7 +251,7 @@ export function scopeExplorerMedia(
 export function prepareExplorer(
   options: ExplorerFieldOptions & ({ media: ExplorerMedia } | ExplorerMediaOptions)
 ): ExplorerContext {
-  const { ownedEditionIds, customDefinitions, customValues } = options;
+  const { ownedEditionIds, customDefinitions, customValues, sharedMetadata } = options;
   const media = 'media' in options ? options.media : prepareExplorerMedia(options);
   const owned = new Set<string>();
   for (const id of ownedEditionIds ?? []) owned.add(id.toLowerCase());
@@ -258,7 +260,8 @@ export function prepareExplorer(
     media.active,
     owned,
     customDefinitions,
-    customValues
+    customValues,
+    sharedMetadata
   );
   return {
     ...media,
@@ -364,10 +367,12 @@ function titleAware(
 }
 
 function makeFieldContext(context: ExplorerContext, library: boolean): ExplorerFieldContext {
-  const { rollups, childRollupStatus, ownedEditionIds, catalogIndex, currentDay } = context;
+  const { rollups, childRollupStatus, ownedEditionIds, catalogIndex, currentDay, consumption } =
+    context;
   return {
     entry: undefined!,
     tracking: null,
+    consumption,
     rollups,
     childRollupStatus,
     library,
@@ -470,6 +475,7 @@ export function queryExplorer(
   options: {
     filters?: ExplorerFilters;
     scopeIds?: ReadonlySet<string>;
+    temporarilyVisibleHiddenIds?: ReadonlySet<string>;
     library?: boolean;
     fields?: readonly ExplorerField[];
     moveLeadingThe?: boolean;
@@ -493,6 +499,11 @@ export function queryExplorer(
   const explicitEntries = selection !== null || scopeIds !== undefined;
   type Candidate = ExplorerCandidate;
   const filter = filters.filter ?? legacyFilter(filters);
+  const hasHiddenFilter = (node: ExplorerFilterNode): boolean =>
+    node.kind === 'predicate'
+      ? node.fieldId === 'tracking.hidden'
+      : node.children.some(hasHiddenFilter);
+  const explicitlyFiltersHidden = hasHiddenFilter(filter) || quickPredicates.some(hasHiddenFilter);
   const sorts = filters.sorts ?? (filters.sort ? [legacySort(filters.sort)] : []);
   const testFilter = boundedFilterSchema.safeParse(filter).success
     ? compileFilter(filter, fieldMap, moveLeadingThe)
@@ -509,16 +520,29 @@ export function queryExplorer(
     (filters.limit == null || (Number.isSafeInteger(filters.limit) && filters.limit > 0));
   const ctx = makeFieldContext(context, library);
   const matches: Candidate[] = [];
-  const matchesTerm = (title: string) => {
+  const metadataFields = fields.filter((field) =>
+    ['catalog.companies', 'catalog.people', 'catalog.franchises'].includes(field.id)
+  );
+  const matchesTerm = (entry: CatalogEntry) => {
     if (!term) return true;
-    if (title.toLowerCase().includes(term)) return true;
-    return moveLeadingThe && formatLeadingThe(title).toLowerCase().includes(term);
+    if (entry.title.toLowerCase().includes(term)) return true;
+    if (moveLeadingThe && formatLeadingThe(entry.title).toLowerCase().includes(term)) return true;
+    ctx.entry = entry;
+    return metadataFields.some((field) => {
+      const values = field.getValue(ctx);
+      return (
+        Array.isArray(values) && values.some((value) => String(value).toLowerCase().includes(term))
+      );
+    });
   };
   function consider(entry: CatalogEntry, item?: LibraryEntry) {
     if (
       (scopeIds && !scopeIds.has(entry.id)) ||
       (selection && !selection.has(entry.id)) ||
-      !matchesTerm(entry.title)
+      (!explicitlyFiltersHidden &&
+        context.consumption.get(entry.id)?.hidden &&
+        !options.temporarilyVisibleHiddenIds?.has(entry.id)) ||
+      !matchesTerm(entry)
     )
       return;
     ctx.entry = entry;

@@ -17,6 +17,7 @@ import {
 import type { CatalogEntry } from '../catalog';
 import type {
   ExplorerDisplayConfig,
+  ExplorerFormatting,
   ExplorerPresetKind,
   ExplorerQueryConfig,
   ExplorerWorking
@@ -193,6 +194,7 @@ export const tracking = pgTable(
       .references(() => catalog.id),
     version: integer().notNull(),
     deleted: boolean().notNull(),
+    hidden: boolean().notNull().default(false),
     status: text().$type<TrackingStatus>().notNull(),
     priority: text().$type<Priority>().notNull(),
     rating: doublePrecision(),
@@ -259,9 +261,20 @@ export const explorerFieldOverrides = pgTable(
       .notNull()
       .references(() => user.id, { onDelete: 'cascade' }),
     fieldId: text('field_id').notNull(),
-    enabled: boolean().notNull()
+    enabled: boolean(),
+    alias: text()
   },
-  (table) => [primaryKey({ columns: [table.userId, table.fieldId] })]
+  (table) => [
+    primaryKey({ columns: [table.userId, table.fieldId] }),
+    check(
+      'explorer_field_overrides_nonempty_check',
+      sql`${table.enabled} is not null or ${table.alias} is not null`
+    ),
+    check(
+      'explorer_field_overrides_alias_check',
+      sql`${table.alias} is null or (length(btrim(${table.alias})) > 0 and length(${table.alias}) <= 60 and ${table.alias} = btrim(${table.alias}))`
+    )
+  ]
 );
 
 export const explorerFieldMutations = pgTable(
@@ -419,4 +432,24 @@ export const fetchJobs = pgTable(
       .where(sql`${table.subjectId} is not null`),
     index('fetch_jobs_parent_idx').on(table.parentId)
   ]
+);
+
+export const userDisplayPreferences = pgTable('user_display_preferences', {
+  userId: text('user_id')
+    .primaryKey()
+    .references(() => user.id, { onDelete: 'cascade' }),
+  formatting: jsonb().$type<ExplorerFormatting>().notNull(),
+  updatedAt: text('updated_at').notNull()
+});
+
+export const userDisplayPreferenceMutations = pgTable(
+  'user_display_preference_mutations',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    id: uuid().notNull(),
+    payload: text().notNull()
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.id] })]
 );

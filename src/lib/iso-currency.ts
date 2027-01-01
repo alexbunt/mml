@@ -56,13 +56,80 @@ export function currencyAffix(currency: string, locale?: string): CurrencyAffix 
   return result;
 }
 
-export function formatCurrencyValue(value: string, currency: string, locale?: string): string {
-  const { symbol, position, space } = currencyAffix(currency, locale);
+export type CurrencyFormatStyle = 'symbol' | 'code' | 'accounting';
+
+export type CurrencyFormatOptions = {
+  style?: CurrencyFormatStyle;
+  trimZeros?: boolean;
+  grouping?: boolean;
+  localize?: boolean;
+};
+
+const numberSeparatorsCache = new Map<string, { group: string; decimal: string }>();
+
+function numberSeparators(locale?: string): { group: string; decimal: string } {
+  const key = locale ?? '';
+  const cached = numberSeparatorsCache.get(key);
+  if (cached) return cached;
+  let group = ',';
+  let decimal = '.';
+  try {
+    const parts = new Intl.NumberFormat(locale || undefined, { useGrouping: true }).formatToParts(
+      12345.6
+    );
+    group = parts.find((part) => part.type === 'group')?.value ?? ',';
+    decimal = parts.find((part) => part.type === 'decimal')?.value ?? '.';
+  } catch {
+    // Fallback to ASCII separators on invalid locale.
+  }
+  const result = { group, decimal };
+  numberSeparatorsCache.set(key, result);
+  return result;
+}
+
+function formatDecimalString(
+  abs: string,
+  locale?: string,
+  {
+    trimZeros = false,
+    grouping = false,
+    localize = false
+  }: { trimZeros?: boolean; grouping?: boolean; localize?: boolean } = {}
+): string {
+  const [rawInt, rawFrac] = abs.split('.');
+  const { group, decimal } =
+    grouping || localize ? numberSeparators(locale) : { group: ',', decimal: '.' };
+  const intPart = grouping ? rawInt.replace(/\B(?=(\d{3})+(?!\d))/g, group) : rawInt;
+  if (rawFrac === undefined) return intPart;
+  if (trimZeros && /^0+$/.test(rawFrac)) return intPart;
+  return `${intPart}${localize ? decimal : '.'}${rawFrac}`;
+}
+
+export function formatCurrencyValue(
+  value: string,
+  currency: string,
+  locale?: string,
+  options?: CurrencyFormatOptions
+): string {
+  const style = options?.style ?? 'symbol';
   const negative = value.startsWith('-');
   const abs = negative ? value.slice(1) : value;
-  const sep = space ? ' ' : '';
-  const body = position === 'suffix' ? `${abs}${sep}${symbol}` : `${symbol}${sep}${abs}`;
-  return negative ? `-${body}` : body;
+  const formattedAbs = formatDecimalString(abs, locale, {
+    trimZeros: options?.trimZeros ?? false,
+    grouping: options?.grouping ?? false,
+    localize: options?.localize ?? false
+  });
+  let body: string;
+  if (style === 'code') {
+    body = `${currency} ${formattedAbs}`;
+  } else {
+    const { symbol, position, space } = currencyAffix(currency, locale || undefined);
+    const sep = space ? ' ' : '';
+    body =
+      position === 'suffix' ? `${formattedAbs}${sep}${symbol}` : `${symbol}${sep}${formattedAbs}`;
+  }
+  if (!negative) return body;
+  return style === 'accounting' ? `(${body})` : `-${body}`;
 }
 
 let cachedCurrencyOptions: { code: string; label: string }[] | null = null;

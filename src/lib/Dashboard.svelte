@@ -7,7 +7,6 @@
     Plus,
     ChevronUp,
     ChevronDown,
-    RefreshCw,
     LoaderCircle,
     Play,
     Check,
@@ -33,13 +32,17 @@
   import CatalogManagement from './CatalogManagement.svelte';
   import MediaExplorer from './MediaExplorer.svelte';
   import MediaPoster from './MediaPoster.svelte';
+  import RefreshIcon from './RefreshIcon.svelte';
   import ExplorerPresets, { type PresetDialogMode } from './ExplorerPresets.svelte';
   import {
     prepareExplorer,
     prepareExplorerMedia,
     scopeExplorerMedia,
+    type ExplorerFormatting,
     type ExplorerPresetKind
   } from './explorer';
+  import { formatEntryPreviewDate, mergeExplorerFormatting } from './explorer-formatting';
+  import { applyExplorerFieldAliases } from './explorer-field-preferences.svelte';
   import type { ExplorerController } from './explorer-store.svelte';
   import {
     changeStatus,
@@ -73,6 +76,7 @@
     CatalogEntry,
     { format: 'movie' | 'series' | 'season' | 'episode' }
   > | null>(null);
+  let editingFormatting = $state.raw<ExplorerFormatting | undefined>();
   let accountOpen = $state(false);
   let catalogManagementOpen = $state(false);
   let editorTrigger: HTMLElement | null = null;
@@ -114,6 +118,7 @@
     fallback?: HTMLElement;
   }>();
   let message = $state('');
+  let refreshResult = $state<'success' | 'error'>();
   let moving = $state.raw<{ id: string; step: -1 | 1 }>();
   let renaming = $state<string>();
   let explorerName = $state('');
@@ -150,8 +155,12 @@
       media: scopedMedia,
       ownedEditionIds: library.ownedEditionIds,
       customDefinitions: library.customDefinitions,
-      customValues: library.customValues
+      customValues: library.customValues,
+      sharedMetadata: library.sharedMetadata
     })
+  );
+  const aliasedExplorer = $derived(
+    applyExplorerFieldAliases(libraryExplorer, library.fieldPreferences)
   );
   const rollups = $derived(media.rollups);
   const seriesWithNonTvParts = $derived(media.nonTvSeries);
@@ -275,8 +284,9 @@
     editingUntracked = tracked ? null : root;
     editing = tracked ?? null;
   }
-  function openEditor(target: LibraryEntry | null) {
+  function openEditor(target: LibraryEntry | null, formatting?: ExplorerFormatting) {
     editorTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    editingFormatting = formatting;
     if (target && !library.itemFor(target.entry.id)) {
       if (target.entry.format === 'series') {
         openSeriesGroup(target.entry);
@@ -306,6 +316,7 @@
   function closeEditor() {
     editing = undefined;
     editingUntracked = null;
+    editingFormatting = undefined;
     const trigger = editorTrigger;
     editorTrigger = null;
     void tick().then(() => {
@@ -343,7 +354,13 @@
   <span>
     {view.finished ? (view.item.entry.format === 'movie' ? 'Watched' : 'Finished') : 'Started'}
   </span>
-  <span>{view.day ?? 'Undated'}</span>
+  <span>
+    {view.day
+      ? library.displayFormatting?.dateStyle
+        ? formatEntryPreviewDate(view.day, library.displayFormatting)
+        : view.day
+      : 'Undated'}
+  </span>
 {/snippet}
 
 <svelte:window
@@ -387,10 +404,21 @@
         aria-label="Refresh library"
         aria-busy={library.syncing}
         disabled={library.syncing || library.pending}
-        onclick={() => void act(library.refresh())}
+        onclick={async () => {
+          refreshResult = undefined;
+          await library.refresh();
+          refreshResult = library.stale ? 'error' : 'success';
+        }}
       >
-        <RefreshCw class={library.syncing ? 'motion-safe:animate-spin' : ''} size={17} />
+        <RefreshIcon loading={library.syncing} result={refreshResult} size={17} />
       </Button>
+      <span class="sr-only" role="status" aria-live="polite">
+        {refreshResult === 'success'
+          ? 'Library refreshed'
+          : refreshResult === 'error'
+            ? 'Library refresh failed'
+            : ''}
+      </span>
       <DropdownMenu.Root bind:open={userMenuOpen}>
         <DropdownMenu.Trigger aria-label="Account menu">
           {#snippet child({ props })}
@@ -608,7 +636,7 @@
     {/if}
     {#snippet explorerView(controller: ExplorerController)}
       <MediaExplorer
-        context={libraryExplorer}
+        context={aliasedExplorer}
         {controller}
         {library}
         fieldPreferences={library.fieldPreferences}
@@ -618,6 +646,7 @@
           presetDialog = { controller, presetKind, mode, trigger, fallback };
         }}
         openFieldAvailability={() => (fieldAvailabilityOpen = true)}
+        openAccountSettings={() => (accountOpen = true)}
         pending={library.pending}
         {seriesWithNonTvParts}
         {displayStatus}
@@ -625,7 +654,7 @@
         {partContext}
         {isEditableEntry}
         {identifiableNext}
-        {openEditor}
+        openEditor={(target) => openEditor(target, controller.working.display.formatting)}
         draftFor={(entry) => library.draftFor(entry)}
         {completeSeries}
       />
@@ -862,7 +891,7 @@
 {#if presetDialog}
   <ExplorerPresets
     {library}
-    context={libraryExplorer}
+    context={aliasedExplorer}
     controller={presetDialog.controller}
     presetKind={presetDialog.presetKind}
     initial={presetDialog.mode}
@@ -884,6 +913,7 @@
       administrator={user.admin === true}
       initial={editing ?? null}
       untracked={editingUntracked}
+      formatting={mergeExplorerFormatting(library.displayFormatting, editingFormatting)}
       close={closeEditor}
       openCustomFields={() => (customSettingsOpen = true)}
       customFieldsOpen={customSettingsOpen}

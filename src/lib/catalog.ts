@@ -83,6 +83,7 @@ const movie = catalogVariant(
   'movie',
   z.strictObject({
     runtime: catalogRuntime,
+    releaseDate: airDate,
     refreshedAt: z.iso.datetime().nullable().optional()
   })
 );
@@ -90,6 +91,7 @@ const series = catalogVariant(
   'series',
   z.strictObject({
     seriesStatus: seriesStatusSchema.optional(),
+    airDate,
     refreshedAt: z.iso.datetime().nullable().optional()
   })
 );

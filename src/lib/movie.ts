@@ -121,6 +121,7 @@ export function fromMovieTracking(movie: Movie): Tracking {
     entryId: parsed.id,
     version: parsed.version,
     deleted: parsed.deleted,
+    hidden: false,
     status: mapLegacyStatus(parsed.status),
     priority: parsed.priority,
     rating: parsed.rating,

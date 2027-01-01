@@ -115,6 +115,45 @@ const movie = {
 } satisfies CatalogEntry;
 const catalog = [show, season, first, second, movie];
 
+test('shared metadata supports search, filtering, sorting and missing values', () => {
+  const context = prepareExplorer({
+    catalog: [show, movie, season],
+    items: [],
+    sharedMetadata: {
+      [show.id]: { companies: ['Zebra', 'Acme'], people: ['Jane Doe'], franchises: ['Saga'] },
+      [movie.id]: { companies: ['Acme'], people: ['John Doe'], franchises: [] }
+    }
+  });
+  const scopeIds = new Set([show.id, movie.id, season.id]);
+  const ids = (filters: Parameters<typeof queryExplorer>[0]['filters']) =>
+    queryExplorer({ context, scopeIds, filters }).matches.map(({ entry }) => entry.id);
+
+  expect(ids({ term: 'jane' })).toEqual([show.id]);
+  expect(ids({ term: 'saga' })).toEqual([show.id]);
+  expect(ids({ term: '--companies=Acme' })).toEqual([show.id, movie.id]);
+  expect(
+    ids({
+      filter: {
+        kind: 'group',
+        op: 'all',
+        children: [
+          { kind: 'predicate', fieldId: 'catalog.people', operator: 'contains', value: 'John Doe' }
+        ]
+      }
+    })
+  ).toEqual([movie.id]);
+  expect(
+    ids({
+      sorts: [{ fieldId: 'catalog.companies', direction: 'asc', missing: 'last' }]
+    })
+  ).toEqual([movie.id, show.id, season.id]);
+  expect(context.fieldMap.get('catalog.companies')?.suggestions).toEqual([
+    { value: 'Acme', label: 'Acme' },
+    { value: 'Zebra', label: 'Zebra' }
+  ]);
+  expect(context.fieldMap.get('catalog.franchises')?.present).toBe(true);
+});
+
 test('orders underlying values, breaks ties by identity and limits sorted matches', () => {
   const episode2 = { ...first, title: 'Episode 2' };
   const episode10 = { ...second, title: 'Episode 10' };
@@ -786,11 +825,7 @@ test('explorer config and mutation schemas strictly validate versioned payloads'
     { ...defaultExplorerDisplayConfig(), tableSettings: { columnOptions: { status: {} } } },
     {
       ...defaultExplorerDisplayConfig(),
-      tableSettings: { columnOptions: { status: { alias: '   ' } } }
-    },
-    {
-      ...defaultExplorerDisplayConfig(),
-      tableSettings: { columnOptions: { status: { alias: 'x'.repeat(61) } } }
+      tableSettings: { columnOptions: { status: { alias: 'State' } } }
     },
     {
       ...defaultExplorerDisplayConfig(),
@@ -822,8 +857,8 @@ test('explorer config and mutation schemas strictly validate versioned payloads'
         density: 'compact',
         thumbnails: true,
         columnOptions: {
-          title: { alias: '  Name  ', align: 'center', wrap: false, truncate: true },
-          rating: { alias: 'Score', align: 'right', pin: 'right' },
+          title: { align: 'center', wrap: false, truncate: true },
+          rating: { align: 'right', pin: 'right' },
           status: { pin: 'left', wrap: true }
         }
       }
@@ -834,8 +869,8 @@ test('explorer config and mutation schemas strictly validate versioned payloads'
     density: 'compact',
     thumbnails: true,
     columnOptions: {
-      title: { alias: 'Name', align: 'center', wrap: false, truncate: true },
-      rating: { alias: 'Score', align: 'right', pin: 'right' },
+      title: { align: 'center', wrap: false, truncate: true },
+      rating: { align: 'right', pin: 'right' },
       status: { pin: 'left', wrap: true }
     }
   });
@@ -1390,6 +1425,83 @@ test('host field definitions filter supplied candidates without escaping scope',
   expect(queryExplorer({ context, filters: explorerConfigToFilters(config) }).matches).toEqual([]);
 });
 
+test('hidden filtering and sorting include retained untracked records without changing membership', () => {
+  const visible = trackEntry(show, 1);
+  const hidden = trackEntry(movie, 2);
+  hidden.tracking.hidden = true;
+  hidden.tracking.deleted = true;
+  const context = prepareExplorer({ catalog: [show, movie, season], items: [visible, hidden] });
+  const ids = [show.id, movie.id, season.id];
+  const query = (filter: ExplorerFilterNode, direction: 'asc' | 'desc' = 'asc') =>
+    queryExplorer({
+      context,
+      filters: {
+        selectedIds: ids,
+        filter: { kind: 'group', op: 'all', children: [filter] },
+        sorts: [{ fieldId: 'tracking.hidden', direction, missing: 'last' }]
+      }
+    }).matches;
+  const predicate = (value: boolean): ExplorerFilterNode => ({
+    kind: 'predicate',
+    fieldId: 'tracking.hidden',
+    operator: 'eq',
+    value
+  });
+  expect(
+    queryExplorer({ context, filters: { selectedIds: ids } }).matches.map(({ entry }) => entry.id)
+  ).toEqual([show.id, season.id]);
+  expect(query(predicate(true))).toEqual([{ entry: movie, tracking: null }]);
+  expect(query(predicate(false)).map(({ entry }) => entry.id)).toEqual([show.id, season.id]);
+  const either: ExplorerFilterNode = {
+    kind: 'group',
+    op: 'any',
+    children: [predicate(true), predicate(false)]
+  };
+  expect(query(either).map(({ entry }) => entry.id)).toEqual([show.id, season.id, movie.id]);
+  expect(query(either, 'desc').map(({ entry }) => entry.id)).toEqual([
+    movie.id,
+    show.id,
+    season.id
+  ]);
+  expect(
+    queryExplorer({
+      context,
+      temporarilyVisibleHiddenIds: new Set([movie.id]),
+      filters: { selectedIds: ids }
+    }).matches.map(({ entry }) => entry.id)
+  ).toEqual([show.id, movie.id, season.id]);
+  expect(
+    queryExplorer({
+      context,
+      temporarilyVisibleHiddenIds: new Set([movie.id]),
+      filters: {
+        selectedIds: ids,
+        filter: { kind: 'group', op: 'all', children: [predicate(false)] }
+      }
+    }).matches.map(({ entry }) => entry.id)
+  ).toEqual([show.id, season.id]);
+});
+
+test('quick hidden filters discover tracked and untracked hidden entries', () => {
+  const tracked = trackEntry(show, 1);
+  tracked.tracking.hidden = true;
+  const untracked = trackEntry(movie, 2);
+  untracked.tracking.deleted = true;
+  untracked.tracking.hidden = true;
+  const context = prepareExplorer({ catalog: [show, movie], items: [tracked, untracked] });
+  expect(queryExplorer({ context }).matches).toEqual([]);
+  expect(queryExplorer({ context, filters: { term: '--hidden' } }).matches).toEqual([
+    tracked,
+    { entry: movie, tracking: null }
+  ]);
+  expect(queryExplorer({ context, filters: { term: '--hidden --tracked' } }).matches).toEqual([
+    tracked
+  ]);
+  expect(queryExplorer({ context, filters: { term: '--hidden --no-tracked' } }).matches).toEqual([
+    { entry: movie, tracking: null }
+  ]);
+});
+
 test('membership and selection intersect scope without fabricating tracking', () => {
   const tracked = trackEntry(first, 1);
   tracked.tracking.rating = 3;
@@ -1629,7 +1741,7 @@ test('preset detail formatters summarize filter and display preset configs', () 
       label: 'Filters',
       value: 'ALL (Tracked is Yes, ANY (Title contains dune))'
     },
-    { key: 'sorts', label: 'Sort', value: 'Recent desc (missing last)' },
+    { key: 'sorts', label: 'Sort', value: 'Last updated desc (missing last)' },
     { key: 'groups', label: 'Grouping', value: 'None' },
     { key: 'moveLeadingThe', label: 'Leading "The"', value: '"Title, The"' }
   ]);
@@ -1729,7 +1841,7 @@ test('preset detail formatters summarize filter and display preset configs', () 
           columns: ['title', 'status', 'rating'],
           widths: { title: 300 },
           columnOptions: {
-            status: { pin: 'left', alias: 'State', wrap: true },
+            status: { pin: 'left', wrap: true },
             rating: { pin: 'right', align: 'right' }
           }
         }
@@ -1740,7 +1852,7 @@ test('preset detail formatters summarize filter and display preset configs', () 
     key: 'tableSettings',
     label: 'Table settings',
     value:
-      'Compact density; Thumbnails shown; Columns: Title, Status, Rating; Pinned: 1 left, 1 right; 1 alias; 2 formatted columns; 1 resized column'
+      'Compact density; Thumbnails shown; Columns: Title, Status, Rating; Pinned: 1 left, 1 right; 2 formatted columns; 1 resized column'
   });
 });
 
@@ -1817,6 +1929,7 @@ test('table column presentation, pinning zones, sticky offsets, and normalizatio
   // Defaults: title wraps & stays pinned left; text cells truncate; graphical cells skip text flow.
   expect(resolveColumnPresentation(titleField)).toMatchObject({
     label: 'Title',
+    defaultLabel: 'Title',
     hasAlias: false,
     align: 'left',
     wrap: true,
@@ -1825,6 +1938,14 @@ test('table column presentation, pinning zones, sticky offsets, and normalizatio
     supportsTextFlow: true,
     canPin: false,
     canHide: false
+  });
+  expect(
+    resolveColumnPresentation({ ...ratingField, label: 'Score', defaultLabel: 'Rating' })
+  ).toMatchObject({
+    label: 'Score',
+    defaultLabel: 'Rating',
+    hasAlias: true,
+    customized: false
   });
   expect(resolveColumnPresentation(statusField)).toMatchObject({
     label: 'Status',
@@ -1844,7 +1965,6 @@ test('table column presentation, pinning zones, sticky offsets, and normalizatio
 
   // Patching & normalizing prunes default values so clearing options returns to `{}`.
   let settings = patchColumnOption({}, 'status', {
-    alias: '  State  ',
     align: 'center',
     wrap: true,
     pin: 'left'
@@ -1852,7 +1972,7 @@ test('table column presentation, pinning zones, sticky offsets, and normalizatio
   settings = patchColumnOption(settings, 'rating', { pin: 'right', align: 'right', wrap: true });
   expect(settings).toEqual({
     columnOptions: {
-      status: { alias: 'State', align: 'center', wrap: true, pin: 'left' },
+      status: { align: 'center', wrap: true, pin: 'left' },
       rating: { align: 'right', pin: 'right' }
     }
   });
@@ -2075,7 +2195,7 @@ test('explorer status helpers format selection, filter, and sort chips and mutat
   expect(filterChips.map((chip) => ({ label: chip.label, invalid: chip.invalid }))).toEqual([
     { label: 'Tracked: Yes', invalid: false },
     { label: 'Status ≠ Dropped', invalid: false },
-    { label: 'Tag: sci-fi', invalid: false },
+    { label: 'Tags: sci-fi', invalid: false },
     { label: 'Rating ≥ 8', invalid: false },
     { label: 'Any (2 rules)', invalid: false },
     { label: 'unknown.field eq x', invalid: true }
@@ -2105,10 +2225,10 @@ test('explorer status helpers format selection, filter, and sort chips and mutat
     {
       index: 0,
       fieldId: 'recent',
-      label: 'Recent',
+      label: 'Last updated',
       direction: 'desc',
       missing: 'last',
-      title: 'Sort by Recent (descending, missing last)',
+      title: 'Sort by Last updated (descending, missing last)',
       invalid: false
     },
     {
@@ -2161,7 +2281,7 @@ test('explorer status helpers format selection, filter, and sort chips and mutat
     buildSortChips(trackedPreset.sorts, context.fields).map(
       (chip) => `${chip.label}:${chip.direction}`
     )
-  ).toEqual(['Recent:desc']);
+  ).toEqual(['Last updated:desc']);
 });
 
 test('discovered Explorer fields have valid categories, unique kebab-case cliFlags, and ownership metadata', () => {

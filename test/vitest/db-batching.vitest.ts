@@ -26,6 +26,7 @@ import {
   tracking,
   trackingMutations
 } from '../../src/lib/server/movie-schema';
+import { metadataRelationships } from '../../src/lib/server/metadata-schema';
 import { POST as postCustomFields } from '../../src/routes/api/custom-fields/+server';
 import { POST as postTracking } from '../../src/routes/api/tracking/+server';
 
@@ -42,7 +43,7 @@ describe('hydrateCatalogEntries', () => {
     expect(select).not.toHaveBeenCalled();
   });
 
-  it('hydrates multiple entries with exactly two flat queries, stripping null edition fields and preserving order', async () => {
+  it('hydrates multiple entries with three flat queries, merging shared classifications, stripping null edition fields and preserving order', async () => {
     const entryA = '11111111-1111-4111-8111-111111111111';
     const entryB = '22222222-2222-4222-8222-222222222222';
     const entryC = '33333333-3333-4333-8333-333333333333';
@@ -54,7 +55,8 @@ describe('hydrateCatalogEntries', () => {
         year: 2020,
         poster: null,
         overview: '',
-        classifications: [],
+        classifications: ['Adventure', 'Custom'],
+        classificationsOverridden: false,
         metadata: { runtime: 100 }
       },
       {
@@ -64,7 +66,8 @@ describe('hydrateCatalogEntries', () => {
         year: 2021,
         poster: null,
         overview: '',
-        classifications: [],
+        classifications: ['Override Only'],
+        classificationsOverridden: true,
         metadata: { runtime: null }
       },
       {
@@ -75,6 +78,7 @@ describe('hydrateCatalogEntries', () => {
         poster: null,
         overview: '',
         classifications: [],
+        classificationsOverridden: false,
         metadata: {}
       }
     ];
@@ -104,6 +108,22 @@ describe('hydrateCatalogEntries', () => {
             identifiers: ['ean:1']
           }
         ];
+        const classificationData = [
+          { entryId: entryA, name: 'Science Fiction' },
+          { entryId: entryA, name: 'adventure' },
+          { entryId: entryB, name: 'Ignored Because Overridden' },
+          { entryId: entryC, name: 'Drama' }
+        ];
+        if (table === metadataRelationships) {
+          const chain = {
+            innerJoin: () => chain,
+            where: () => {
+              whereCalls += 1;
+              return { orderBy: async () => classificationData };
+            }
+          };
+          return chain;
+        }
         const data = table === catalogReferences ? refData : table === editions ? editionData : [];
         return {
           where: () => {
@@ -117,8 +137,10 @@ describe('hydrateCatalogEntries', () => {
     const tx = { select } as unknown as DbExecutor;
 
     const subset = await hydrateCatalogEntries(tx, rows);
-    expect(select).toHaveBeenCalledTimes(2);
-    expect(whereCalls).toBe(2);
+    expect(select).toHaveBeenCalledTimes(3);
+    expect(whereCalls).toBe(3);
+    expect(subset[0].classifications).toEqual(['Science Fiction', 'adventure', 'Custom']);
+    expect('classificationsOverridden' in subset[0]).toBe(false);
     expect(subset[0].references).toEqual([
       { provider: 'imdb', mediaType: 'movie', externalId: 'tt001' },
       { provider: 'tmdb', mediaType: 'movie', externalId: '42' }
@@ -132,16 +154,18 @@ describe('hydrateCatalogEntries', () => {
         identifiers: ['ean:1']
       }
     ]);
+    expect(subset[1].classifications).toEqual(['Override Only']);
     expect(subset[1].references).toEqual([]);
     expect(subset[1].editions).toEqual([]);
+    expect(subset[2].classifications).toEqual(['Drama']);
     expect(subset[2].references).toEqual([]);
     expect(subset[2].editions).toEqual([]);
 
     select.mockClear();
     whereCalls = 0;
     const full = await hydrateCatalogEntries(tx, rows, { fullTable: true });
-    expect(select).toHaveBeenCalledTimes(2);
-    expect(whereCalls).toBe(0);
+    expect(select).toHaveBeenCalledTimes(3);
+    expect(whereCalls).toBe(1);
     expect(full).toEqual(subset);
   });
 });
@@ -519,6 +543,7 @@ describe('POST /api/tracking batch writes', () => {
                           entryId: id,
                           version: 2,
                           deleted: false,
+                          hidden: false,
                           status: 'queued',
                           priority: 'normal',
                           rating: null,
@@ -533,6 +558,13 @@ describe('POST /api/tracking batch writes', () => {
                       }))
               })
             };
+          }
+          if (table === metadataRelationships) {
+            const chain = {
+              innerJoin: () => chain,
+              where: () => ({ orderBy: async () => [] })
+            };
+            return chain;
           }
           if (table === catalogReferences || table === editions) {
             return { where: () => ({ orderBy: async () => [] }) };
@@ -710,6 +742,13 @@ describe('POST /api/tracking batch writes', () => {
               })
             };
           }
+          if (table === metadataRelationships) {
+            const chain = {
+              innerJoin: () => chain,
+              where: () => ({ orderBy: async () => [] })
+            };
+            return chain;
+          }
           if (table === catalogReferences || table === editions) {
             return { where: () => ({ orderBy: async () => [] }) };
           }
@@ -736,6 +775,7 @@ describe('POST /api/tracking batch writes', () => {
           entryId: seriesId,
           version: 1,
           deleted: false,
+          hidden: false,
           status: 'queued',
           priority: 'normal',
           rating: null,
@@ -751,6 +791,7 @@ describe('POST /api/tracking batch writes', () => {
           entryId,
           version: 0,
           deleted: true,
+          hidden: false,
           status: 'completed',
           priority: 'normal',
           rating: null,

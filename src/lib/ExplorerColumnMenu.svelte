@@ -21,14 +21,33 @@
   import { Label } from './components/ui/label/index.js';
   import { NativeSelect } from './components/ui/native-select/index.js';
   import { Separator } from './components/ui/separator/index.js';
+  import type { CustomFieldDefinition } from './custom-fields';
   import type {
+    ArrayStyle,
+    BooleanStyle,
+    ChipOverflow,
+    ChipStyle,
+    CurrencyStyle,
+    DateStyle,
+    DurationStyle,
+    EmptyStyle,
     ExplorerField,
     ExplorerFilterGroup,
     ExplorerFilterPredicate,
+    ExplorerFormatting,
     ExplorerGroupRule,
+    FieldFormattingOverride,
+    FormatStyle,
+    LongTextStyle,
+    PillStyle,
+    ProgressStyle,
+    RatingStarStep,
+    RatingStyle,
+    ReferenceStyle,
     TableColumnAlign,
     TableColumnPin
   } from './explorer';
+  import { classifyFieldFormat, hasFieldFormattingOverride } from './explorer-formatting';
   import {
     applyGroupBucket,
     compatibleGroupBuckets,
@@ -47,6 +66,8 @@
     hasAnyGroups,
     canAddSubgroup,
     hasCustomWidth,
+    formatting,
+    customDef,
     anchor,
     onSort,
     onGroupPrimary,
@@ -57,6 +78,7 @@
     onClearFilter,
     onOpenFilters,
     onChangeOption,
+    onChangeFormat,
     onFitToContents,
     onResetWidth,
     onResetColumn,
@@ -71,6 +93,8 @@
     hasAnyGroups: boolean;
     canAddSubgroup: boolean;
     hasCustomWidth: boolean;
+    formatting?: ExplorerFormatting;
+    customDef?: CustomFieldDefinition;
     anchor: HTMLElement;
     onSort: (direction: 'asc' | 'desc' | null) => void;
     onGroupPrimary: () => void;
@@ -81,12 +105,17 @@
     onClearFilter: () => void;
     onOpenFilters: () => void;
     onChangeOption: (patch: ColumnOptionPatch) => void;
+    onChangeFormat?: (patch: Partial<FieldFormattingOverride>) => void;
     onFitToContents: () => void;
     onResetWidth: () => void;
     onResetColumn: () => void;
     onHideColumn: () => void;
     onClose: (restoreFocus?: boolean) => void;
   } = $props();
+
+  const formatKind = $derived(classifyFieldFormat(field, customDef));
+  const fieldOverride = $derived(formatting?.fields?.[field.id]);
+  const hasFormatOverride = $derived(hasFieldFormattingOverride(formatting, field.id));
 
   const id = $props.id();
   const POPOVER_WIDTH = 284;
@@ -145,19 +174,8 @@
     }
   });
 
-  let aliasDraft = $state('');
-  let lastSyncedAlias = '';
-  $effect(() => {
-    const incoming = presentation.hasAlias ? presentation.label : '';
-    if (incoming !== lastSyncedAlias) {
-      lastSyncedAlias = incoming;
-      aliasDraft = incoming;
-    }
-  });
-
   let position = $state({ top: 0, left: 8 });
   let popoverEl = $state<HTMLDivElement | null>(null);
-  let closing = false;
 
   const textFlowSummary = $derived(
     presentation.wrap
@@ -202,8 +220,6 @@
     const onPointerDown = (event: PointerEvent) => {
       if (!(event.target instanceof Node)) return;
       if (!node.contains(event.target) && !anchor.contains(event.target)) {
-        commitAlias();
-        closing = true;
         onClose(false);
       }
     };
@@ -211,7 +227,6 @@
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        closing = true;
         onClose(true);
       }
     };
@@ -279,36 +294,14 @@
       filterError = err;
       return;
     }
-    closing = true;
     onClose(true);
   }
 
-  function commitAlias() {
-    if (closing) return;
-    const trimmed = aliasDraft.trim().slice(0, 60);
-    const current = presentation.hasAlias ? presentation.label : '';
-    aliasDraft = trimmed;
-    lastSyncedAlias = trimmed;
-    if (trimmed !== current) {
-      onChangeOption({ alias: trimmed || undefined });
-    }
-  }
-
-  function clearAlias() {
-    aliasDraft = '';
-    lastSyncedAlias = '';
-    if (presentation.hasAlias) onChangeOption({ alias: undefined });
-  }
-
   function closeWithFocus() {
-    commitAlias();
-    closing = true;
     onClose(true);
   }
 
   function runAndClose(action: () => void, restoreFocus = true) {
-    commitAlias();
-    closing = true;
     action();
     onClose(restoreFocus);
   }
@@ -342,7 +335,7 @@
       </strong>
       {#if presentation.hasAlias}
         <span class="block truncate text-[11.5px] text-muted-foreground">
-          Field: {field.label}
+          Field: {presentation.defaultLabel}
         </span>
       {/if}
     </div>
@@ -546,7 +539,6 @@
           size="xs"
           class="h-auto px-1 text-xs"
           onclick={() => {
-            closing = true;
             onClose(false);
             onOpenFilters();
           }}
@@ -675,36 +667,6 @@
 
   <Separator />
 
-  <form
-    class="grid gap-1"
-    onsubmit={(event) => {
-      event.preventDefault();
-      commitAlias();
-    }}
-  >
-    <div class="flex items-center justify-between gap-2">
-      <Label for="{id}-alias" class="text-xs text-muted-foreground">Heading alias</Label>
-      {#if presentation.hasAlias || aliasDraft.trim().length > 0}
-        <button
-          type="button"
-          class="text-[11.5px] font-medium text-muted-foreground hover:text-foreground"
-          onclick={clearAlias}
-        >
-          Clear
-        </button>
-      {/if}
-    </div>
-    <Input
-      id="{id}-alias"
-      type="text"
-      maxlength={60}
-      placeholder={field.label}
-      class="h-8 bg-card text-base sm:text-[13px]"
-      bind:value={aliasDraft}
-      onblur={commitAlias}
-    />
-  </form>
-
   <div class="grid gap-1">
     <span class="text-xs font-medium text-muted-foreground" aria-hidden="true">Alignment</span>
     <div
@@ -803,6 +765,374 @@
     {/if}
   </div>
 
+  {#if onChangeFormat && field.id !== 'title'}
+    <Separator />
+    <div class="grid gap-1.5">
+      <span class="text-xs font-medium text-muted-foreground">Display format</span>
+
+      {#if formatKind === 'rating'}
+        <div class="grid gap-1">
+          <Label for="{id}-col-rating" class="text-xs text-muted-foreground">Rating style</Label>
+          <NativeSelect
+            id="{id}-col-rating"
+            size="sm"
+            class="w-full bg-card text-xs"
+            value={fieldOverride?.ratingStyle ?? ''}
+            onchange={(e) =>
+              onChangeFormat({
+                ratingStyle: (e.currentTarget.value || undefined) as RatingStyle | undefined
+              })}
+          >
+            <option value="">Inherit default</option>
+            <option value="stars">Stars (5-star)</option>
+            <option value="stars-numeric">Stars + numeric</option>
+            <option value="numeric-10">Numeric (/10)</option>
+            <option value="numeric-5">Numeric (/5)</option>
+            <option value="badge">Badge</option>
+          </NativeSelect>
+        </div>
+        <div class="grid gap-1">
+          <Label for="{id}-col-star-step" class="text-xs text-muted-foreground">Star step</Label>
+          <NativeSelect
+            id="{id}-col-star-step"
+            size="sm"
+            class="w-full bg-card text-xs"
+            value={fieldOverride?.ratingStarStep ?? ''}
+            onchange={(e) =>
+              onChangeFormat({
+                ratingStarStep: (e.currentTarget.value || undefined) as RatingStarStep | undefined
+              })}
+          >
+            <option value="">Inherit default</option>
+            <option value="half">Half-star (1.0 / 10)</option>
+            <option value="quarter">Quarter-star (0.5 / 10)</option>
+          </NativeSelect>
+        </div>
+      {:else if formatKind === 'date' || formatKind === 'history-array'}
+        <div class="grid gap-1">
+          <Label for="{id}-col-date" class="text-xs text-muted-foreground">Date style</Label>
+          <NativeSelect
+            id="{id}-col-date"
+            size="sm"
+            class="w-full bg-card text-xs"
+            value={fieldOverride?.dateStyle ?? ''}
+            onchange={(e) =>
+              onChangeFormat({
+                dateStyle: (e.currentTarget.value || undefined) as DateStyle | undefined
+              })}
+          >
+            <option value="">Inherit default</option>
+            <option value="relative">Relative (3d ago)</option>
+            <option value="short">Short (Dec 29)</option>
+            <option value="medium">Medium</option>
+            <option value="iso">ISO</option>
+          </NativeSelect>
+        </div>
+        {#if formatKind === 'history-array'}
+          <div class="grid gap-1">
+            <Label for="{id}-col-array" class="text-xs text-muted-foreground">Multi-date</Label>
+            <NativeSelect
+              id="{id}-col-array"
+              size="sm"
+              class="w-full bg-card text-xs"
+              value={fieldOverride?.arrayStyle ?? ''}
+              onchange={(e) =>
+                onChangeFormat({
+                  arrayStyle: (e.currentTarget.value || undefined) as ArrayStyle | undefined
+                })}
+            >
+              <option value="">Inherit default</option>
+              <option value="all">All dates</option>
+              <option value="latest">Latest (+n)</option>
+              <option value="range">Range</option>
+              <option value="count">Count</option>
+            </NativeSelect>
+          </div>
+        {/if}
+      {:else if formatKind === 'progress'}
+        <div class="grid gap-1">
+          <Label for="{id}-col-progress" class="text-xs text-muted-foreground">
+            Progress style
+          </Label>
+          <NativeSelect
+            id="{id}-col-progress"
+            size="sm"
+            class="w-full bg-card text-xs"
+            value={fieldOverride?.progressStyle ?? ''}
+            onchange={(e) =>
+              onChangeFormat({
+                progressStyle: (e.currentTarget.value || undefined) as ProgressStyle | undefined
+              })}
+          >
+            <option value="">Inherit default</option>
+            <option value="text">Text</option>
+            <option value="bar">Progress bar</option>
+            <option value="bar-text">Bar + text</option>
+            <option value="percentage">Percentage</option>
+          </NativeSelect>
+        </div>
+        <div class="grid gap-1">
+          <Label for="{id}-col-bound" class="text-xs text-muted-foreground">Total bound</Label>
+          <NativeSelect
+            id="{id}-col-bound"
+            size="sm"
+            class="w-full bg-card text-xs"
+            value={fieldOverride?.progressShowBound === undefined
+              ? ''
+              : String(fieldOverride.progressShowBound)}
+            onchange={(e) =>
+              onChangeFormat({
+                progressShowBound:
+                  e.currentTarget.value === '' ? undefined : e.currentTarget.value === 'true'
+              })}
+          >
+            <option value="">Inherit default</option>
+            <option value="true">Show total</option>
+            <option value="false">Hide total</option>
+          </NativeSelect>
+        </div>
+      {:else if formatKind === 'duration'}
+        <div class="grid gap-1">
+          <Label for="{id}-col-duration" class="text-xs text-muted-foreground">Duration</Label>
+          <NativeSelect
+            id="{id}-col-duration"
+            size="sm"
+            class="w-full bg-card text-xs"
+            value={fieldOverride?.durationStyle ?? ''}
+            onchange={(e) =>
+              onChangeFormat({
+                durationStyle: (e.currentTarget.value || undefined) as DurationStyle | undefined
+              })}
+          >
+            <option value="">Inherit default</option>
+            <option value="minutes">Minutes (142 min)</option>
+            <option value="hours-minutes">Hours & min (2h 22m)</option>
+            <option value="clock">Clock (2:22)</option>
+          </NativeSelect>
+        </div>
+      {:else if formatKind === 'chip'}
+        <div class="grid gap-1">
+          <Label for="{id}-col-chip" class="text-xs text-muted-foreground">Chip style</Label>
+          <NativeSelect
+            id="{id}-col-chip"
+            size="sm"
+            class="w-full bg-card text-xs"
+            value={fieldOverride?.chipStyle ?? ''}
+            onchange={(e) =>
+              onChangeFormat({
+                chipStyle: (e.currentTarget.value || undefined) as ChipStyle | undefined
+              })}
+          >
+            <option value="">Inherit default</option>
+            <option value="color">Catppuccin colors</option>
+            <option value="neutral">Neutral badges</option>
+            <option value="text">Comma text</option>
+          </NativeSelect>
+        </div>
+        <div class="grid gap-1">
+          <Label for="{id}-col-chip-overflow" class="text-xs text-muted-foreground">
+            Chip overflow
+          </Label>
+          <NativeSelect
+            id="{id}-col-chip-overflow"
+            size="sm"
+            class="w-full bg-card text-xs"
+            value={fieldOverride?.chipOverflow ?? ''}
+            onchange={(e) =>
+              onChangeFormat({
+                chipOverflow: (e.currentTarget.value || undefined) as ChipOverflow | undefined
+              })}
+          >
+            <option value="">Inherit default</option>
+            <option value="wrap">Wrap all</option>
+            <option value="cap">Cap with +N</option>
+            <option value="scroll">Single line</option>
+          </NativeSelect>
+        </div>
+      {:else if formatKind === 'pill'}
+        <div class="grid gap-1">
+          <Label for="{id}-col-pill" class="text-xs text-muted-foreground">Pill style</Label>
+          <NativeSelect
+            id="{id}-col-pill"
+            size="sm"
+            class="w-full bg-card text-xs"
+            value={fieldOverride?.pillStyle ?? ''}
+            onchange={(e) =>
+              onChangeFormat({
+                pillStyle: (e.currentTarget.value || undefined) as PillStyle | undefined
+              })}
+          >
+            <option value="">Inherit default</option>
+            <option value="badge">Colored badge</option>
+            <option value="dot">Dot + text</option>
+            <option value="text">Plain text</option>
+          </NativeSelect>
+        </div>
+      {:else if formatKind === 'format'}
+        <div class="grid gap-1">
+          <Label for="{id}-col-format" class="text-xs text-muted-foreground">Format style</Label>
+          <NativeSelect
+            id="{id}-col-format"
+            size="sm"
+            class="w-full bg-card text-xs"
+            value={fieldOverride?.formatStyle ?? ''}
+            onchange={(e) =>
+              onChangeFormat({
+                formatStyle: (e.currentTarget.value || undefined) as FormatStyle | undefined
+              })}
+          >
+            <option value="">Inherit default</option>
+            <option value="label">Label</option>
+            <option value="icon-label">Icon + label</option>
+            <option value="icon">Icon only</option>
+          </NativeSelect>
+        </div>
+      {:else if formatKind === 'boolean'}
+        <div class="grid gap-1">
+          <Label for="{id}-col-bool" class="text-xs text-muted-foreground">Boolean style</Label>
+          <NativeSelect
+            id="{id}-col-bool"
+            size="sm"
+            class="w-full bg-card text-xs"
+            value={fieldOverride?.booleanStyle ?? ''}
+            onchange={(e) =>
+              onChangeFormat({
+                booleanStyle: (e.currentTarget.value || undefined) as BooleanStyle | undefined
+              })}
+          >
+            <option value="">Inherit default</option>
+            <option value="checkbox">Checkbox</option>
+            <option value="icon">Icon</option>
+            <option value="text">Yes / No</option>
+          </NativeSelect>
+        </div>
+      {:else if formatKind === 'currency'}
+        <div class="grid gap-1">
+          <Label for="{id}-col-currency" class="text-xs text-muted-foreground">Currency</Label>
+          <NativeSelect
+            id="{id}-col-currency"
+            size="sm"
+            class="w-full bg-card text-xs"
+            value={fieldOverride?.currencyStyle ?? ''}
+            onchange={(e) =>
+              onChangeFormat({
+                currencyStyle: (e.currentTarget.value || undefined) as CurrencyStyle | undefined
+              })}
+          >
+            <option value="">Inherit default</option>
+            <option value="symbol">Symbol ($12.99)</option>
+            <option value="code">ISO code (USD 12.99)</option>
+            <option value="accounting">Accounting (($12.99))</option>
+          </NativeSelect>
+        </div>
+      {:else if formatKind === 'number'}
+        <div class="grid gap-1">
+          <Label for="{id}-col-decimals" class="text-xs text-muted-foreground">Decimals</Label>
+          <NativeSelect
+            id="{id}-col-decimals"
+            size="sm"
+            class="w-full bg-card text-xs"
+            value={fieldOverride?.decimalPrecision === undefined
+              ? ''
+              : fieldOverride.decimalPrecision === null
+                ? 'auto'
+                : String(fieldOverride.decimalPrecision)}
+            onchange={(e) => {
+              const raw = e.currentTarget.value;
+              onChangeFormat({
+                decimalPrecision: raw === '' ? undefined : raw === 'auto' ? null : Number(raw)
+              });
+            }}
+          >
+            <option value="">Inherit default</option>
+            <option value="auto">Auto</option>
+            <option value="0">0</option>
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="3">3</option>
+          </NativeSelect>
+        </div>
+        <div class="grid gap-1">
+          <Label for="{id}-col-group" class="text-xs text-muted-foreground">
+            Thousands separator
+          </Label>
+          <NativeSelect
+            id="{id}-col-group"
+            size="sm"
+            class="w-full bg-card text-xs"
+            value={fieldOverride?.numberGrouping === undefined
+              ? ''
+              : String(fieldOverride.numberGrouping)}
+            onchange={(e) =>
+              onChangeFormat({
+                numberGrouping:
+                  e.currentTarget.value === '' ? undefined : e.currentTarget.value === 'true'
+              })}
+          >
+            <option value="">Inherit default</option>
+            <option value="true">On</option>
+            <option value="false">Off</option>
+          </NativeSelect>
+        </div>
+      {:else if formatKind === 'long-text'}
+        <div class="grid gap-1">
+          <Label for="{id}-col-longtext" class="text-xs text-muted-foreground">Long text</Label>
+          <NativeSelect
+            id="{id}-col-longtext"
+            size="sm"
+            class="w-full bg-card text-xs"
+            value={fieldOverride?.longTextStyle ?? ''}
+            onchange={(e) =>
+              onChangeFormat({
+                longTextStyle: (e.currentTarget.value || undefined) as LongTextStyle | undefined
+              })}
+          >
+            <option value="">Inherit default</option>
+            <option value="preview">Text preview</option>
+            <option value="icon">Icon indicator</option>
+          </NativeSelect>
+        </div>
+      {:else if formatKind === 'reference'}
+        <div class="grid gap-1">
+          <Label for="{id}-col-ref" class="text-xs text-muted-foreground">Reference style</Label>
+          <NativeSelect
+            id="{id}-col-ref"
+            size="sm"
+            class="w-full bg-card text-xs"
+            value={fieldOverride?.referenceStyle ?? ''}
+            onchange={(e) =>
+              onChangeFormat({
+                referenceStyle: (e.currentTarget.value || undefined) as ReferenceStyle | undefined
+              })}
+          >
+            <option value="">Inherit default</option>
+            <option value="badge">Provider logo link</option>
+            <option value="text">Plain ID</option>
+          </NativeSelect>
+        </div>
+      {/if}
+
+      <div class="grid gap-1">
+        <Label for="{id}-col-empty" class="text-xs text-muted-foreground">Empty values</Label>
+        <NativeSelect
+          id="{id}-col-empty"
+          size="sm"
+          class="w-full bg-card text-xs"
+          value={fieldOverride?.emptyStyle ?? ''}
+          onchange={(e) =>
+            onChangeFormat({
+              emptyStyle: (e.currentTarget.value || undefined) as EmptyStyle | undefined
+            })}
+        >
+          <option value="">Inherit default</option>
+          <option value="dash">Dash (—)</option>
+          <option value="blank">Blank</option>
+          <option value="label">Unset / Inapplicable</option>
+        </NativeSelect>
+      </div>
+    </div>
+  {/if}
+
   <Separator />
   <div class="grid gap-1">
     <Button
@@ -825,7 +1155,7 @@
         <RotateCcw class="size-3.5" aria-hidden="true" />Reset width
       </Button>
     {/if}
-    {#if presentation.customized || hasCustomWidth}
+    {#if presentation.customized || hasCustomWidth || hasFormatOverride}
       <Button
         type="button"
         variant="ghost"

@@ -40,7 +40,7 @@ test('nested groups collapse and reopen in cards and table without changing entr
   const library = page.getByRole('region', { name: 'Library', exact: true });
   await library.getByRole('button', { name: 'Filters', exact: true }).click();
   await library.getByRole('button', { name: 'Add grouping', exact: true }).click();
-  await library.getByLabel('Group field').first().selectOption({ label: 'Tag' });
+  await library.getByLabel('Group field').first().selectOption({ label: 'Tags' });
   await library.getByRole('button', { name: 'Add grouping', exact: true }).click();
   await library.getByLabel('Group field').nth(1).selectOption({ label: 'Title' });
   await library.getByLabel('Group bucket').nth(1).selectOption({ label: 'Initial' });

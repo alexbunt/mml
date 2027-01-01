@@ -189,9 +189,11 @@ describe('Editor.svelte', () => {
     library.refreshMedia.mockRejectedValueOnce(new Error('TMDB unavailable'));
     await fireEvent.click(screen.getByRole('button', { name: 'Refresh from TMDB' }));
     expect((await screen.findByRole('alert')).textContent).toContain('TMDB unavailable');
+    expect(screen.getByText('Metadata refresh failed')).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'Refresh from TMDB' }));
     expect(library.refreshMedia).toHaveBeenLastCalledWith(movie.entry, true);
     expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('Metadata refreshed')).toBeTruthy();
   });
 
   it('does not offer TMDB refresh for a manual movie', () => {
@@ -1283,6 +1285,7 @@ describe('Editor.svelte', () => {
     await fireEvent.input(screen.getByLabelText('Title'), { target: { value: 'Indie Anthology' } });
     await fireEvent.input(screen.getByLabelText('Year'), { target: { value: '2026' } });
     await fireEvent.change(screen.getByLabelText('Airing status'), { target: { value: 'ended' } });
+    await fireEvent.input(screen.getByLabelText('Air date'), { target: { value: '2026-01-10' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Add to library' }));
 
     await vi.waitFor(() => expect(add).toHaveBeenCalledTimes(1));
@@ -1294,7 +1297,7 @@ describe('Editor.svelte', () => {
       year: 2026,
       poster: null,
       overview: '',
-      metadata: { seriesStatus: 'ended' },
+      metadata: { seriesStatus: 'ended', airDate: '2026-01-10' },
       classifications: [],
       references: []
     });

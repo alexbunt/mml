@@ -146,6 +146,109 @@ describe('Dashboard.svelte', () => {
     return { ...rendered, userId, session };
   }
 
+  it('reports manual refresh failure and recovery', async () => {
+    const item = makeLibraryEntry({ title: 'Arrival' });
+    let failed = false;
+    renderDashboard([item], () =>
+      failed ? new Response(null, { status: 503 }) : Response.json([item])
+    );
+    await screen.findAllByText('Arrival');
+    const refresh = screen.getByRole('button', { name: 'Refresh library' });
+    failed = true;
+    await fireEvent.click(refresh);
+    await screen.findByText('Library refresh failed');
+    failed = false;
+    await fireEvent.click(refresh);
+    await screen.findByText('Library refreshed');
+  });
+
+  it('hides and unhides a tracked row, and excludes it after refresh', async () => {
+    const item = makeLibraryEntry({ title: 'Arrival' });
+    let tracking = structuredClone(item.tracking);
+    renderDashboard(
+      [item],
+      () => Response.json([{ entry: item.entry, tracking }]),
+      undefined,
+      (path, init) => {
+        if (path === '/api/tracking' && init?.method === 'PUT') {
+          const next = JSON.parse(String(init.body)) as Tracking;
+          tracking = { ...next, version: next.version + 1 };
+          return Response.json({ entry: item.entry, tracking });
+        }
+      }
+    );
+    await screen.findAllByText('Arrival');
+    await setLayout('Table');
+    await fireEvent.click(screen.getByRole('button', { name: 'Hide Arrival' }));
+    const unhide = await screen.findByRole<HTMLButtonElement>('button', { name: 'Unhide Arrival' });
+    expect(unhide.closest('tr')?.classList.contains('hidden-row')).toBe(true);
+    await vi.waitFor(() => expect(unhide.disabled).toBe(false));
+    await fireEvent.click(unhide);
+    const hide = await screen.findByRole<HTMLButtonElement>('button', { name: 'Hide Arrival' });
+    await vi.waitFor(() => expect(hide.disabled).toBe(false));
+    await fireEvent.click(hide);
+    const unhideAgain = await screen.findByRole<HTMLButtonElement>('button', {
+      name: 'Unhide Arrival'
+    });
+    await vi.waitFor(() => expect(unhideAgain.disabled).toBe(false));
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh library' }));
+    await vi.waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Unhide Arrival' })).toBeNull()
+    );
+    expect(tracking.deleted).toBe(false);
+    expect(tracking.hidden).toBe(true);
+  });
+
+  it('hides an untracked catalog entry without adding it to the library', async () => {
+    const tracked = makeLibraryEntry({ title: 'Tracked Film' });
+    const untracked = makeLibraryEntry({ title: 'Catalog Film' });
+    let saved: Tracking | undefined;
+    renderDashboard(
+      [tracked],
+      undefined,
+      () => [tracked.entry, untracked.entry],
+      (path, init) => {
+        if (path === '/api/tracking' && init?.method === 'PUT') {
+          const next = JSON.parse(String(init.body)) as Tracking;
+          saved = { ...next, version: next.version + 1 };
+          return Response.json({ entry: untracked.entry, tracking: saved });
+        }
+      }
+    );
+    await screen.findAllByText('Tracked Film');
+    await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    await fireEvent.change(screen.getByLabelText('Filter by tracked'), { target: { value: '' } });
+    await setLayout('Table');
+    expect(screen.queryByRole('button', { name: 'Edit Catalog Film' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Edit Tracked Film' })).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Hide Catalog Film' }));
+    const unhide = await screen.findByRole('button', { name: 'Unhide Catalog Film' });
+    expect(unhide.closest('tr')?.classList.contains('hidden-row')).toBe(true);
+    expect(saved?.hidden).toBe(true);
+    expect(saved?.deleted).toBe(true);
+    expect(screen.getByRole('button', { name: 'Add Catalog Film to library' })).toBeTruthy();
+  });
+
+  it('pins actions and removes an entry from the library', async () => {
+    const item = makeLibraryEntry({ title: 'Arrival' });
+    renderDashboard([item]);
+    await screen.findAllByText('Arrival');
+    await setLayout('Table');
+    const table = screen.getByRole('table');
+    const pin = within(table).getByRole('button', { name: 'Pin actions column' });
+    await fireEvent.click(pin);
+    expect(
+      within(table)
+        .getByRole('button', { name: 'Unpin actions column' })
+        .getAttribute('aria-pressed')
+    ).toBe('true');
+    await fireEvent.click(
+      within(table).getByRole('button', { name: 'Remove Arrival from library' })
+    );
+    await screen.findByText('Start your library');
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+  });
+
   it('hides catalog and candidate administration from ordinary users', async () => {
     renderDashboard([]);
     await fireEvent.click(screen.getByRole('button', { name: 'Account menu' }));
@@ -165,7 +268,7 @@ describe('Dashboard.svelte', () => {
     renderDashboard(items, loadTracking);
     try {
       await vi.waitFor(() => expect(loadTracking).toHaveBeenCalledTimes(1));
-      expect(screen.getByRole('status').textContent).toContain('Loading library…');
+      expect(screen.getByText('Loading library…').closest('[role="status"]')).toBeTruthy();
       expect(screen.queryByRole('heading', { name: 'Start your library' })).toBeNull();
       expect(syncButton().disabled).toBe(true);
       expect(syncButton().getAttribute('aria-busy')).toBe('true');
@@ -267,7 +370,9 @@ describe('Dashboard.svelte', () => {
     expect(screen.getByText('3 movies')).toBeTruthy();
 
     // Filter by status, priority, and tag.
-    await fireEvent.change(screen.getByLabelText('Filter by tag'), { target: { value: 'sci-fi' } });
+    await fireEvent.change(screen.getByLabelText('Filter by tags'), {
+      target: { value: 'sci-fi' }
+    });
     expect(screen.getByText('2 movies')).toBeTruthy();
     expect(getCardTitles(container)).toEqual(['Alien', 'Blade Runner']);
 
@@ -377,7 +482,7 @@ describe('Dashboard.svelte', () => {
         await fireEvent.input(screen.getByRole('combobox', { name: 'Search library' }), {
           target: { value: series.title }
         });
-        expect(screen.getByText(series.title).tagName).toBe('SUMMARY');
+        expect(screen.getByText(series.title).closest('summary')).toBeTruthy();
         expect(screen.queryByText(first.title)).toBeNull();
       }
 
@@ -470,7 +575,7 @@ describe('Dashboard.svelte', () => {
     await fireEvent.change(screen.getByLabelText('Filter by priority'), {
       target: { value: 'high' }
     });
-    await fireEvent.change(screen.getByLabelText('Filter by tag'), { target: { value: 'drama' } });
+    await fireEvent.change(screen.getByLabelText('Filter by tags'), { target: { value: 'drama' } });
     await fireEvent.change(screen.getByLabelText('Sort field'), { target: { value: 'title' } });
     expect(getCardTitles(container)).toEqual(['Next episode', 'Pilot']);
     await fireEvent.input(screen.getByLabelText('Search library'), { target: { value: 'pilot' } });
@@ -496,7 +601,7 @@ describe('Dashboard.svelte', () => {
     await screen.findByText('3 movies');
     await setLayout('Table');
     await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
-    await fireEvent.change(screen.getByLabelText('Filter by tag'), {
+    await fireEvent.change(screen.getByLabelText('Filter by tags'), {
       target: { value: 'selected' }
     });
     await fireEvent.change(screen.getByLabelText('Sort field'), { target: { value: 'priority' } });
@@ -507,34 +612,34 @@ describe('Dashboard.svelte', () => {
         .getAllByRole('button', { name: /^Open / })
         .map((button) => button.getAttribute('aria-label'));
     expect(titles()).toEqual(['Open Beta', 'Open Alpha']);
-    expect(within(table).getByRole('columnheader', { name: 'Tag' })).toBeTruthy();
+    expect(within(table).getByRole('columnheader', { name: 'Tags' })).toBeTruthy();
     expect(within(table).getByRole('columnheader', { name: 'Priority' })).toBeTruthy();
 
     const fieldsDialog = await openFields();
-    await fireEvent.click(fieldsDialog.getByRole('checkbox', { name: 'Tag' }));
+    await fireEvent.click(fieldsDialog.getByRole('checkbox', { name: 'Tags' }));
     await fireEvent.click(fieldsDialog.getByRole('checkbox', { name: 'Priority' }));
     await fireEvent.click(fieldsDialog.getByRole('button', { name: 'Close' }));
-    expect(within(table).queryByRole('columnheader', { name: 'Tag' })).toBeNull();
+    expect(within(table).queryByRole('columnheader', { name: 'Tags' })).toBeNull();
     expect(within(table).queryByRole('columnheader', { name: 'Priority' })).toBeNull();
-    expect(screen.queryByLabelText('Filter by tag')).toBeNull();
+    expect(screen.queryByLabelText('Filter by tags')).toBeNull();
     expect(screen.queryByLabelText('Filter by priority')).toBeNull();
     expect(titles()).toEqual(['Open Beta', 'Open Alpha']);
 
     const tagField = screen
       .getAllByLabelText('Field')
       .find((element) => (element as HTMLSelectElement).value === 'tag')!;
-    expect(within(tagField).getByRole('option', { name: 'Tag (hidden)' })).toBeTruthy();
+    expect(within(tagField).getByRole('option', { name: 'Tags (hidden)' })).toBeTruthy();
     const prioritySort = screen.getByLabelText('Sort field');
     expect(within(prioritySort).getByRole('option', { name: 'Priority (hidden)' })).toBeTruthy();
 
     await fireEvent.click(screen.getByRole('button', { name: 'Add rule' }));
     const newField = screen.getAllByLabelText('Field').at(-1)!;
-    expect(within(newField).queryByRole('option', { name: /^Tag/ })).toBeNull();
+    expect(within(newField).queryByRole('option', { name: /^Tags/ })).toBeNull();
     expect(within(newField).queryByRole('option', { name: /^Priority/ })).toBeNull();
     await fireEvent.click(screen.getAllByRole('button', { name: 'Remove rule' }).at(-1)!);
     await fireEvent.click(screen.getByRole('button', { name: 'Add sort' }));
     const newSort = screen.getAllByLabelText('Sort field').at(-1)!;
-    expect(within(newSort).queryByRole('option', { name: /^Tag/ })).toBeNull();
+    expect(within(newSort).queryByRole('option', { name: /^Tags/ })).toBeNull();
     expect(within(newSort).queryByRole('option', { name: /^Priority/ })).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Remove sort 2' }));
 
@@ -567,10 +672,10 @@ describe('Dashboard.svelte', () => {
     await within(results).findByRole('heading', { name: series.title });
     await setLayout('Table');
     const fieldsDialog = await openFields();
-    await fireEvent.click(fieldsDialog.getByRole('checkbox', { name: 'Progress minutes' }));
+    await fireEvent.click(fieldsDialog.getByRole('checkbox', { name: 'Progress (min)' }));
     await fireEvent.click(fieldsDialog.getByRole('button', { name: 'Close' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
-    await fireEvent.change(screen.getByLabelText('Filter by tag'), {
+    await fireEvent.change(screen.getByLabelText('Filter by tags'), {
       target: { value: 'selected' }
     });
 
@@ -646,7 +751,7 @@ describe('Dashboard.svelte', () => {
     await fireEvent.change(screen.getByLabelText('Filter by priority'), {
       target: { value: 'high' }
     });
-    await fireEvent.change(screen.getByLabelText('Filter by tag'), { target: { value: 'drama' } });
+    await fireEvent.change(screen.getByLabelText('Filter by tags'), { target: { value: 'drama' } });
     expect(getCardTitles(container)).toEqual(['Pilot']);
     await fireEvent.change(screen.getByLabelText('Filter by priority'), {
       target: { value: 'low' }
@@ -695,13 +800,13 @@ describe('Dashboard.svelte', () => {
     expect(screen.getByText('1 entry')).toBeTruthy();
 
     // Tag filter expands matching episodes individually.
-    await fireEvent.change(screen.getByLabelText('Filter by tag'), {
+    await fireEvent.change(screen.getByLabelText('Filter by tags'), {
       target: { value: 'finale-week' }
     });
     expect(screen.getByText('2 entries')).toBeTruthy();
 
     // Favourite filter expands matching favourite parts individually.
-    await fireEvent.change(screen.getByLabelText('Filter by tag'), { target: { value: '' } });
+    await fireEvent.change(screen.getByLabelText('Filter by tags'), { target: { value: '' } });
     await fireEvent.change(screen.getByLabelText('Filter by favourite'), {
       target: { value: 'true' }
     });
@@ -1371,7 +1476,7 @@ describe('Dashboard.svelte', () => {
       await fireEvent.input(screen.getByRole('combobox', { name: 'Search library' }), {
         target: { value: '' }
       });
-      await fireEvent.change(screen.getByLabelText('Filter by tag'), {
+      await fireEvent.change(screen.getByLabelText('Filter by tags'), {
         target: { value: 'rewatch' }
       });
       const seasonMatch = screen.getByRole('button', { name: /Open Season 2/ });
@@ -2390,29 +2495,23 @@ describe('Dashboard.svelte', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
     const displayPanel = screen.getByRole('region', { name: 'Display settings' });
-    expect(displayPanel.querySelectorAll('[data-slot="separator"]').length).toBe(5);
+    expect(displayPanel.querySelectorAll('[data-slot="separator"]').length).toBe(6);
 
     await setLayout('Table');
-    const tagsButton = screen.getByRole('button', { name: 'Edit Tag for Chip Movie' });
+    const tagsButton = screen.getByRole('button', { name: 'Edit Tags for Chip Movie' });
     const cellChips = tagsButton.querySelectorAll('[data-tag-chip]');
     expect(cellChips.length).toBe(2);
     expect(cellChips[0].textContent).toContain('sci-fi');
     expect(cellChips[1].textContent).toContain('noir');
 
-    const showPicker = vi.fn();
-    const originalShowPicker = HTMLSelectElement.prototype.showPicker;
-    HTMLSelectElement.prototype.showPicker = showPicker;
-    try {
-      const statusButton = screen.getByRole('button', { name: 'Edit Status for Chip Movie' });
-      await fireEvent.click(statusButton, { detail: 1 });
-      expect(screen.getByLabelText('Status for Chip Movie')).toBeTruthy();
-      expect(showPicker).toHaveBeenCalledTimes(1);
-    } finally {
-      HTMLSelectElement.prototype.showPicker = originalShowPicker;
-    }
+    const statusButton = screen.getByRole('button', { name: 'Edit Status for Chip Movie' });
+    await fireEvent.click(statusButton, { detail: 1 });
+    const statusListbox = screen.getByRole('listbox', { name: 'Status for Chip Movie' });
+    expect(statusListbox).toBeTruthy();
+    expect(statusListbox.querySelectorAll('[data-semantic-pill]').length).toBeGreaterThan(0);
 
     await fireEvent.click(tagsButton);
-    const tagInput = screen.getByLabelText<HTMLInputElement>('Tag for Chip Movie');
+    const tagInput = screen.getByLabelText<HTMLInputElement>('Tags for Chip Movie');
     expect(screen.getByRole('button', { name: 'Remove tag sci-fi' })).toBeTruthy();
     await fireEvent.input(tagInput, { target: { value: 'classic,' } });
     expect(tagInput.value).toBe('');
@@ -2493,7 +2592,9 @@ describe('Dashboard.svelte', () => {
     expect(within(cardsBar).getByRole('button', { name: 'Tracked: Yes' })).toBeTruthy();
     expect(within(cardsBar).getByRole('list', { name: 'Active sorts' })).toBeTruthy();
     expect(
-      within(cardsBar).getByRole('button', { name: 'Sort by Recent descending, flip direction' })
+      within(cardsBar).getByRole('button', {
+        name: 'Sort by Last updated descending, flip direction'
+      })
     ).toBeTruthy();
     expect(getCardTitles(container)).toEqual(['Zodiac', 'Dune', 'Arrival']);
 
@@ -2502,9 +2603,11 @@ describe('Dashboard.svelte', () => {
     await vi.waitFor(() =>
       expect((screen.getByLabelText('Filter preset') as HTMLSelectElement).disabled).toBe(false)
     );
-    await fireEvent.change(screen.getByLabelText('Filter by tag'), { target: { value: 'sci-fi' } });
+    await fireEvent.change(screen.getByLabelText('Filter by tags'), {
+      target: { value: 'sci-fi' }
+    });
     expect(within(cardsBar).getByText('2 movies')).toBeTruthy();
-    expect(within(cardsBar).getByRole('button', { name: 'Tag: sci-fi' })).toBeTruthy();
+    expect(within(cardsBar).getByRole('button', { name: 'Tags: sci-fi' })).toBeTruthy();
     expect(within(cardsBar).getByRole('button', { name: 'Tracked: Yes' })).toBeTruthy();
     const chipsContainer = cardsBar.querySelector('[data-status-chips]');
     expect(chipsContainer?.className).toContain('ml-auto');
@@ -2515,7 +2618,7 @@ describe('Dashboard.svelte', () => {
     expect(screen.getByRole('button', { name: 'Filters' }).getAttribute('aria-expanded')).toBe(
       'false'
     );
-    await fireEvent.click(within(cardsBar).getByRole('button', { name: 'Tag: sci-fi' }));
+    await fireEvent.click(within(cardsBar).getByRole('button', { name: 'Tags: sci-fi' }));
     expect(screen.getByRole('button', { name: 'Filters' }).getAttribute('aria-expanded')).toBe(
       'true'
     );
@@ -2536,10 +2639,10 @@ describe('Dashboard.svelte', () => {
 
     // Remove tag filter via chip × so all 3 movies are visible (Tracked: Yes remains active).
     await fireEvent.click(
-      within(cardsBar).getByRole('button', { name: 'Remove filter Tag: sci-fi' })
+      within(cardsBar).getByRole('button', { name: 'Remove filter Tags: sci-fi' })
     );
     expect(within(cardsBar).getByText('3 movies')).toBeTruthy();
-    expect(within(cardsBar).queryByRole('button', { name: 'Tag: sci-fi' })).toBeNull();
+    expect(within(cardsBar).queryByRole('button', { name: 'Tags: sci-fi' })).toBeNull();
     expect(within(cardsBar).getByRole('button', { name: 'Tracked: Yes' })).toBeTruthy();
 
     // Flip Title sort direction via chip click: Priority asc, then Title desc => Dune, Arrival, Zodiac.
@@ -2613,7 +2716,9 @@ describe('Dashboard.svelte', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
     await vi.waitFor(() =>
       expect(
-        within(tableBar).getByRole('button', { name: 'Sort by Recent descending, flip direction' })
+        within(tableBar).getByRole('button', {
+          name: 'Sort by Last updated descending, flip direction'
+        })
       ).toBeTruthy()
     );
     expect(within(tableBar).getByRole('button', { name: 'Tracked: Yes' })).toBeTruthy();
@@ -2725,12 +2830,12 @@ describe('Dashboard.svelte', () => {
     expect(columnHeaders()[0]).toBe('Title');
     expect(columnHeaders()).toContain('Status');
     expect(columnHeaders()).toContain('Rating');
-    expect(columnHeaders()).not.toContain('Metadata runtime');
+    expect(columnHeaders()).not.toContain('Runtime');
 
     // Removing columns in the Display panel hides them for this Display without disabling them globally.
     const visibleColumns = within(displayPanel.getByRole('list', { name: 'Visible columns' }));
-    await fireEvent.click(visibleColumns.getByRole('button', { name: 'Remove Tag' }));
-    expect(columnHeaders()).not.toContain('Tag');
+    await fireEvent.click(visibleColumns.getByRole('button', { name: 'Remove Tags' }));
+    expect(columnHeaders()).not.toContain('Tags');
 
     // Reordering moves Status down in the rendered table while keeping Title pinned first.
     const statusIndexBefore = columnHeaders().indexOf('Status');
@@ -2756,9 +2861,11 @@ describe('Dashboard.svelte', () => {
     expect(rowTitles()).toEqual(['Open Arrival', 'Open Blade Runner']);
     await fireEvent.change(screen.getByLabelText('Direction'), { target: { value: 'asc' } });
     expect(rowTitles()).toEqual(['Open Blade Runner', 'Open Arrival']);
-    await fireEvent.change(screen.getByLabelText('Filter by tag'), { target: { value: 'sci-fi' } });
+    await fireEvent.change(screen.getByLabelText('Filter by tags'), {
+      target: { value: 'sci-fi' }
+    });
     expect(rowTitles()).toEqual(['Open Arrival']);
-    await fireEvent.change(screen.getByLabelText('Filter by tag'), { target: { value: '' } });
+    await fireEvent.change(screen.getByLabelText('Filter by tags'), { target: { value: '' } });
 
     // Display picker is strictly scoped to globally enabled fields (no Enable & add mutation).
     await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
@@ -2766,19 +2873,19 @@ describe('Dashboard.svelte', () => {
     await fireEvent.click(reopenedDisplay.getByRole('button', { name: 'Add column' }));
     const addPopover = within(reopenedDisplay.getByRole('group', { name: 'Add column' }));
     await fireEvent.input(addPopover.getByLabelText('Search columns'), {
-      target: { value: 'Metadata runtime' }
+      target: { value: 'Runtime' }
     });
-    expect(addPopover.queryByRole('button', { name: /Metadata runtime/ })).toBeNull();
+    expect(addPopover.queryByRole('button', { name: /Runtime/ })).toBeNull();
     expect(addPopover.getByText('No matching fields.')).toBeTruthy();
 
     // Enabling a field in global Explorer fields adds it to the scope of Filters and Display pickers.
     await fireEvent.click(addPopover.getByRole('button', { name: 'Manage available fields…' }));
     let globalDialog = within(await screen.findByRole('dialog', { name: 'Explorer fields' }));
-    await fireEvent.click(globalDialog.getByRole('checkbox', { name: 'Metadata runtime' }));
+    await fireEvent.click(globalDialog.getByRole('checkbox', { name: 'Runtime' }));
     await fireEvent.click(globalDialog.getByRole('button', { name: 'Close' }));
 
     // Custom table columns stay unchanged, while the newly enabled field is immediately sortable/filterable.
-    expect(columnHeaders()).not.toContain('Metadata runtime');
+    expect(columnHeaders()).not.toContain('Runtime');
     await fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
     await fireEvent.change(screen.getByLabelText('Sort field'), {
       target: { value: 'catalog.metadata.runtime' }
@@ -2791,29 +2898,27 @@ describe('Dashboard.svelte', () => {
     await fireEvent.click(displayAfterGlobal.getByRole('button', { name: 'Add column' }));
     const enabledPopover = within(displayAfterGlobal.getByRole('group', { name: 'Add column' }));
     await fireEvent.input(enabledPopover.getByLabelText('Search columns'), {
-      target: { value: 'Metadata runtime' }
+      target: { value: 'Runtime' }
     });
-    await fireEvent.click(enabledPopover.getByRole('button', { name: 'Metadata runtime' }));
-    expect(columnHeaders()).toContain('Metadata runtime');
-    expect(within(screen.getByRole('table')).getByRole('cell', { name: '116' })).toBeTruthy();
+    await fireEvent.click(enabledPopover.getByRole('button', { name: 'Runtime' }));
+    expect(columnHeaders()).toContain('Runtime');
+    expect(within(screen.getByRole('table')).getByRole('cell', { name: '116 min' })).toBeTruthy();
 
     // Disabling a field globally hides it at render time without deleting it or exposing global enable inside Display.
     globalDialog = await openFields();
-    await fireEvent.click(globalDialog.getByRole('checkbox', { name: 'Metadata runtime' }));
+    await fireEvent.click(globalDialog.getByRole('checkbox', { name: 'Runtime' }));
     await fireEvent.click(globalDialog.getByRole('button', { name: 'Close' }));
 
-    expect(columnHeaders()).not.toContain('Metadata runtime');
+    expect(columnHeaders()).not.toContain('Runtime');
     const updatedList = within(displayAfterGlobal.getByRole('list', { name: 'Visible columns' }));
     expect(updatedList.getByText('Disabled globally')).toBeTruthy();
-    expect(
-      updatedList.queryByRole('button', { name: 'Enable Metadata runtime globally' })
-    ).toBeNull();
+    expect(updatedList.queryByRole('button', { name: 'Enable Runtime globally' })).toBeNull();
 
     // Re-enabling globally restores the column in its original position.
     globalDialog = await openFields();
-    await fireEvent.click(globalDialog.getByRole('checkbox', { name: 'Metadata runtime' }));
+    await fireEvent.click(globalDialog.getByRole('checkbox', { name: 'Runtime' }));
     await fireEvent.click(globalDialog.getByRole('button', { name: 'Close' }));
-    expect(columnHeaders()).toContain('Metadata runtime');
+    expect(columnHeaders()).toContain('Runtime');
 
     // Switching to Cards uses independent card field settings; Title only still sorts & filters by non-displayed fields.
     await setLayout('Cards');
@@ -2826,26 +2931,26 @@ describe('Dashboard.svelte', () => {
         .getAllByRole('heading', { level: 3 })
         .map((heading) => heading.textContent?.trim())
     ).toEqual(['Arrival', 'Blade Runner']);
-    await fireEvent.change(screen.getByLabelText('Filter by tag'), { target: { value: 'noir' } });
+    await fireEvent.change(screen.getByLabelText('Filter by tags'), { target: { value: 'noir' } });
     expect(
       within(screen.getByRole('region', { name: 'Results' }))
         .getAllByRole('heading', { level: 3 })
         .map((heading) => heading.textContent?.trim())
     ).toEqual(['Blade Runner']);
-    await fireEvent.change(screen.getByLabelText('Filter by tag'), { target: { value: '' } });
+    await fireEvent.change(screen.getByLabelText('Filter by tags'), { target: { value: '' } });
 
     await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
     const cardsDisplayAgain = within(screen.getByRole('region', { name: 'Display settings' }));
     await fireEvent.click(cardsDisplayAgain.getByRole('button', { name: 'Add field' }));
     const cardPopover = within(cardsDisplayAgain.getByRole('group', { name: 'Add field' }));
-    await fireEvent.click(cardPopover.getByRole('button', { name: 'Tag' }));
+    await fireEvent.click(cardPopover.getByRole('button', { name: 'Tags' }));
     const results = within(screen.getByRole('region', { name: 'Results' }));
     expect(results.getByText('sci-fi')).toBeTruthy();
 
     // Switching back to Table preserves the curated Table column list.
     await setLayout('Table');
-    expect(columnHeaders()).toContain('Metadata runtime');
-    expect(columnHeaders()).not.toContain('Tag');
+    expect(columnHeaders()).toContain('Runtime');
+    expect(columnHeaders()).not.toContain('Tags');
 
     // Resetting columns returns to automatic defaults.
     await fireEvent.click(
@@ -2853,7 +2958,7 @@ describe('Dashboard.svelte', () => {
         name: 'Use default'
       })
     );
-    expect(columnHeaders()).toContain('Tag');
+    expect(columnHeaders()).toContain('Tags');
     expect(columnHeaders()).toContain('Rating');
   });
 
@@ -3065,7 +3170,7 @@ describe('Dashboard.svelte', () => {
     expect(afterLeft.indexOf('Status')).toBe(afterLeft.indexOf('Rating') - 1);
   });
 
-  it('supports heading menus, local aliases, presentation controls, pinning, density, thumbnails, and table reset', async () => {
+  it('supports global field aliases, heading menus, presentation controls, pinning, density, thumbnails, and table reset', async () => {
     const movie = makeLibraryEntry(
       {
         title: 'Pinning Feature Film With A Long Title',
@@ -3098,14 +3203,21 @@ describe('Dashboard.svelte', () => {
     await fireEvent.click(displayPanel.getByLabelText('Show thumbnails'));
     expect(table.querySelector('.table-thumb .poster')).not.toBeNull();
 
-    // Rating heading menu hides incompatible text-overflow controls while exposing alias, alignment, and pinning.
-    await fireEvent.click(within(table).getByRole('button', { name: 'Column options for Rating' }));
-    let menu = within(screen.getByRole('dialog', { name: 'Column options for Rating' }));
+    // Edit global alias in Explorer fields modal (not per-Explorer column menu).
+    let fieldsDialog = await openFields();
+    const ratingAliasInput = fieldsDialog.getByLabelText('Alias for Rating');
+    await fireEvent.input(ratingAliasInput, { target: { value: 'Score' } });
+    await fireEvent.blur(ratingAliasInput);
+    expect(fieldsDialog.getByText(/1 aliased/)).toBeTruthy();
+    await fireEvent.click(fieldsDialog.getByRole('button', { name: 'Close' }));
+
+    // Rating heading menu hides incompatible text-overflow controls and per-column alias input, while exposing alignment and pinning.
+    await fireEvent.click(within(table).getByRole('button', { name: 'Column options for Score' }));
+    let menu = within(screen.getByRole('dialog', { name: 'Column options for Score' }));
+    expect(menu.queryByLabelText('Heading alias')).toBeNull();
     expect(menu.queryByLabelText('Wrap text')).toBeNull();
     expect(menu.queryByLabelText('Truncate')).toBeNull();
-    const aliasInput = menu.getByLabelText('Heading alias');
-    await fireEvent.input(aliasInput, { target: { value: 'Score' } });
-    await fireEvent.blur(aliasInput);
+    expect(menu.getByText('Field: Rating')).toBeTruthy();
     await fireEvent.click(
       within(menu.getByRole('group', { name: 'Text alignment' })).getByRole('button', {
         name: 'Right'
@@ -3118,7 +3230,7 @@ describe('Dashboard.svelte', () => {
     );
     await fireEvent.click(menu.getByRole('button', { name: 'Close column options' }));
 
-    // Alias updates only the table heading; Rating remains canonical in Filters/Cards.
+    // Global alias updates the table heading, alignment, and pin.
     const currentTable = () => screen.getByRole('table');
     const headers = () =>
       within(currentTable())
@@ -3126,7 +3238,8 @@ describe('Dashboard.svelte', () => {
         .map((h) => h.getAttribute('aria-label'));
     expect(headers()).toContain('Score');
     expect(headers()).not.toContain('Rating');
-    expect(headers().at(-1)).toBe('Score');
+    expect(headers().at(-2)).toBe('Score');
+    expect(headers().at(-1)).toBe('Actions');
     const scoreHeader = within(currentTable()).getByRole('columnheader', { name: 'Score' });
     expect(scoreHeader.getAttribute('data-align')).toBe('right');
     expect(scoreHeader.getAttribute('data-pin')).toBe('right');
@@ -3160,15 +3273,18 @@ describe('Dashboard.svelte', () => {
     expect(menu.queryByRole('group', { name: 'Pin column' })).toBeNull();
     await fireEvent.click(menu.getByRole('button', { name: 'Close column options' }));
 
-    // Switching to Cards keeps card settings independent and canonical field names intact.
+    // Global alias also applies in Cards picker & Filters.
     await setLayout('Cards');
     const cardsDisplay = within(screen.getByRole('region', { name: 'Display settings' }));
     expect(cardsDisplay.queryByRole('group', { name: 'Table density' })).toBeNull();
+    await fireEvent.click(cardsDisplay.getByRole('button', { name: 'Add field' }));
+    const cardPicker = within(cardsDisplay.getByRole('group', { name: 'Add field' }));
+    expect(cardPicker.getByRole('button', { name: 'Score' })).toBeTruthy();
     await setLayout('Table');
     expect(currentTable().getAttribute('data-density')).toBe('compact');
     expect(headers()).toContain('Score');
 
-    // Reset table defaults clears density, thumbnails, pins, and aliases in one click.
+    // Reset table defaults clears density, thumbnails, and pins, while preserving global aliases.
     await fireEvent.click(
       within(screen.getByRole('region', { name: 'Display settings' })).getByRole('button', {
         name: 'Reset table defaults'
@@ -3176,8 +3292,194 @@ describe('Dashboard.svelte', () => {
     );
     expect(currentTable().getAttribute('data-density')).toBe('comfortable');
     expect(currentTable().querySelector('.table-thumb')).toBeNull();
+    expect(headers()).toContain('Score');
+
+    // Clearing the alias in Explorer fields restores the default field label.
+    fieldsDialog = await openFields();
+    await fireEvent.click(fieldsDialog.getByRole('button', { name: 'Clear alias for Rating' }));
+    await fireEvent.click(fieldsDialog.getByRole('button', { name: 'Close' }));
     expect(headers()).toContain('Rating');
     expect(headers()).not.toContain('Score');
+  });
+
+  it('applies global field aliases across multiple Explorers and exposes default labels without blacklisted reference fields', async () => {
+    const movie = makeLibraryEntry(
+      {
+        title: 'Global Alias Film',
+        year: 2024,
+        references: [{ provider: 'tmdb', mediaType: 'movie', externalId: '550' }]
+      },
+      { status: 'completed', rating: 9 }
+    );
+    const firstExplorer: ExplorerInstance = {
+      id: crypto.randomUUID(),
+      name: 'First Table',
+      position: 1024,
+      working: defaultExplorerConfig(true, 'table'),
+      version: 1,
+      updatedAt: '2026-12-20T00:00:00.000Z'
+    };
+    const secondExplorer: ExplorerInstance = {
+      id: crypto.randomUUID(),
+      name: 'Second Table',
+      position: 2048,
+      working: defaultExplorerConfig(true, 'table'),
+      version: 1,
+      updatedAt: '2026-12-20T00:00:00.000Z'
+    };
+    renderDashboard([movie], undefined, undefined, (path) => {
+      if (path === '/api/explorers/layout') {
+        return Response.json({ revision: 1, explorers: [firstExplorer, secondExplorer] });
+      }
+      return undefined;
+    });
+
+    await screen.findAllByRole('table');
+
+    // Explorer fields modal shows sane default labels and omits blacklisted reference fields.
+    const fieldsDialog = await openFields();
+    expect(fieldsDialog.queryByRole('checkbox', { name: /References provider/i })).toBeNull();
+    expect(fieldsDialog.queryByRole('checkbox', { name: /References media/i })).toBeNull();
+    expect(fieldsDialog.getByRole('checkbox', { name: 'Upstream reference' })).toBeTruthy();
+    await fireEvent.click(fieldsDialog.getByRole('checkbox', { name: 'Upstream reference' }));
+
+    // Setting an alias updates both Explorers at once.
+    const priorityAlias = fieldsDialog.getByLabelText('Alias for Priority');
+    await fireEvent.input(priorityAlias, { target: { value: 'Urgency' } });
+    await fireEvent.keyDown(priorityAlias, { key: 'Enter' });
+    await fireEvent.click(fieldsDialog.getByRole('button', { name: 'Close' }));
+
+    const tables = screen.getAllByRole('table');
+    expect(tables).toHaveLength(2);
+    for (const t of tables) {
+      const colNames = within(t)
+        .getAllByRole('columnheader')
+        .map((h) => h.getAttribute('aria-label'));
+      expect(colNames).toContain('Urgency');
+      expect(colNames).not.toContain('Priority');
+      expect(colNames).toContain('Upstream reference');
+    }
+
+    // Reset fields in Explorer fields restores both visibility and aliases across all Explorers.
+    const resetDialog = await openFields();
+    await fireEvent.click(resetDialog.getByRole('button', { name: 'Reset fields' }));
+    await fireEvent.click(resetDialog.getByRole('button', { name: 'Close' }));
+    for (const t of screen.getAllByRole('table')) {
+      const colNames = within(t)
+        .getAllByRole('columnheader')
+        .map((h) => h.getAttribute('aria-label'));
+      expect(colNames).toContain('Priority');
+      expect(colNames).not.toContain('Urgency');
+      expect(colNames).not.toContain('Upstream reference');
+    }
+  });
+
+  it('keeps inapplicable progress columns read-only per entry format and completed runtime bound', async () => {
+    const activeMovie = makeLibraryEntry(
+      { title: 'Fellowship', metadata: { runtime: 178 } },
+      { status: 'in-progress', progress: { format: 'movie', minutes: 45 } }
+    );
+    const doneMovie = makeLibraryEntry(
+      { title: 'Dune', metadata: { runtime: 155 } },
+      { status: 'completed', progress: { format: 'movie', minutes: 155 } }
+    );
+    const seriesEntry: CatalogEntry = {
+      id: crypto.randomUUID(),
+      title: 'Andor',
+      year: 2022,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      format: 'series',
+      metadata: {}
+    };
+    const seriesItem = trackEntry(seriesEntry, 1024);
+    const volumeEntry: CatalogEntry = {
+      id: crypto.randomUUID(),
+      title: 'Volume 1',
+      year: 2020,
+      poster: null,
+      overview: '',
+      classifications: [],
+      references: [],
+      format: 'volume',
+      metadata: { parentId: seriesEntry.id, number: 1, pages: 240 }
+    };
+    const volumeItem = trackEntry(volumeEntry, 2048);
+
+    renderDashboard([activeMovie, doneMovie, seriesItem, volumeItem], undefined, () => [
+      activeMovie.entry,
+      doneMovie.entry,
+      seriesEntry,
+      volumeEntry
+    ]);
+
+    await screen.findByText('3 entries');
+    await setLayout('Table');
+
+    const fieldsDialog = await openFields();
+    for (const name of ['Progress (min)', 'Progress (pages)', 'Progress (%)']) {
+      await fireEvent.click(fieldsDialog.getByRole('checkbox', { name }));
+    }
+    await fireEvent.click(fieldsDialog.getByRole('button', { name: 'Close' }));
+
+    const table = screen.getByRole('table');
+    const activeMovieRow = within(table).getByText('Fellowship').closest('tr')!;
+    const doneMovieRow = within(table).getByText('Dune').closest('tr')!;
+    const seriesRow = within(table).getByText('Andor').closest('tr')!;
+
+    // In-progress movie: minutes editable; pages and % read-only.
+    expect(
+      within(activeMovieRow).getByRole('button', { name: 'Edit Progress (min) for Fellowship' })
+    ).toBeTruthy();
+    expect(within(activeMovieRow).queryByRole('button', { name: /Progress \(pages\)/ })).toBeNull();
+    expect(within(activeMovieRow).queryByRole('button', { name: /Progress \(%\)/ })).toBeNull();
+    expect(
+      activeMovieRow
+        .querySelector('td[data-field-id="tracking.progress.pages"]')
+        ?.classList.contains('cell-readonly')
+    ).toBe(true);
+    expect(
+      activeMovieRow
+        .querySelector('td[data-field-id="tracking.progress.percentage"]')
+        ?.classList.contains('cell-readonly')
+    ).toBe(true);
+
+    // Completed movie with known runtime: all progress columns read-only.
+    expect(within(doneMovieRow).queryByRole('button', { name: /Progress/ })).toBeNull();
+    expect(
+      doneMovieRow
+        .querySelector('td[data-field-id="tracking.progress.minutes"]')
+        ?.classList.contains('cell-readonly')
+    ).toBe(true);
+
+    // Series table cells: % editable; minutes and pages read-only.
+    expect(
+      within(
+        seriesRow.querySelector<HTMLElement>('td[data-field-id="tracking.progress.percentage"]')!
+      ).getByRole('button', { name: 'Edit Progress (%) for Andor' })
+    ).toBeTruthy();
+    expect(
+      within(
+        seriesRow.querySelector<HTMLElement>('td[data-field-id="tracking.progress.minutes"]')!
+      ).queryByRole('button')
+    ).toBeNull();
+    expect(
+      within(
+        seriesRow.querySelector<HTMLElement>('td[data-field-id="tracking.progress.pages"]')!
+      ).queryByRole('button')
+    ).toBeNull();
+
+    // Grouped child Volume 1: pages editable inside details, minutes/% omitted.
+    const volumeControls = within(
+      within(seriesRow).getByRole('group', { name: 'Edit fields for Volume 1' })
+    );
+    expect(
+      volumeControls.getByRole('button', { name: 'Edit Progress (pages) for Volume 1' })
+    ).toBeTruthy();
+    expect(volumeControls.queryByRole('button', { name: /Progress \(min\)/ })).toBeNull();
+    expect(volumeControls.queryByRole('button', { name: /Progress \(%\)/ })).toBeNull();
   });
 
   it('groups from table column heading menus with compatible buckets and restores keyboard focus', async () => {

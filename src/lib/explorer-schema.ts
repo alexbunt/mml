@@ -158,9 +158,116 @@ export type TableColumnAlign = (typeof tableColumnAlignValues)[number];
 export const tableColumnPinValues = ['left', 'right'] as const;
 export type TableColumnPin = (typeof tableColumnPinValues)[number];
 
+export const ratingStyleValues = [
+  'stars',
+  'numeric-10',
+  'numeric-5',
+  'badge',
+  'stars-numeric'
+] as const;
+export type RatingStyle = (typeof ratingStyleValues)[number];
+
+export const ratingStarStepValues = ['half', 'quarter'] as const;
+export type RatingStarStep = (typeof ratingStarStepValues)[number];
+
+export const dateStyleValues = ['relative', 'short', 'medium', 'iso'] as const;
+export type DateStyle = (typeof dateStyleValues)[number];
+
+export const progressStyleValues = ['text', 'bar', 'percentage', 'bar-text'] as const;
+export type ProgressStyle = (typeof progressStyleValues)[number];
+
+export const durationStyleValues = ['minutes', 'hours-minutes', 'clock'] as const;
+export type DurationStyle = (typeof durationStyleValues)[number];
+
+export const emptyStyleValues = ['dash', 'blank', 'label'] as const;
+export type EmptyStyle = (typeof emptyStyleValues)[number];
+
+export const currencyStyleValues = ['symbol', 'code', 'accounting'] as const;
+export type CurrencyStyle = (typeof currencyStyleValues)[number];
+
+export const chipStyleValues = ['color', 'neutral', 'text'] as const;
+export type ChipStyle = (typeof chipStyleValues)[number];
+
+export const chipOverflowValues = ['wrap', 'scroll', 'cap'] as const;
+export type ChipOverflow = (typeof chipOverflowValues)[number];
+
+export const pillStyleValues = ['badge', 'dot', 'text'] as const;
+export type PillStyle = (typeof pillStyleValues)[number];
+
+export const formatStyleValues = ['label', 'icon', 'icon-label'] as const;
+export type FormatStyle = (typeof formatStyleValues)[number];
+
+export const booleanStyleValues = ['checkbox', 'icon', 'text'] as const;
+export type BooleanStyle = (typeof booleanStyleValues)[number];
+
+export const arrayStyleValues = ['all', 'latest', 'range', 'count'] as const;
+export type ArrayStyle = (typeof arrayStyleValues)[number];
+
+export const longTextStyleValues = ['preview', 'icon'] as const;
+export type LongTextStyle = (typeof longTextStyleValues)[number];
+
+export const referenceStyleValues = ['badge', 'text'] as const;
+export type ReferenceStyle = (typeof referenceStyleValues)[number];
+
+export const tableEditTriggerValues = ['click', 'dblclick', 'readonly'] as const;
+export type TableEditTrigger = (typeof tableEditTriggerValues)[number];
+
+const fieldFormattingShape = {
+  ratingStyle: z.enum(ratingStyleValues).optional(),
+  ratingStarStep: z.enum(ratingStarStepValues).optional(),
+  dateStyle: z.enum(dateStyleValues).optional(),
+  progressStyle: z.enum(progressStyleValues).optional(),
+  progressShowBound: z.boolean().optional(),
+  durationStyle: z.enum(durationStyleValues).optional(),
+  emptyStyle: z.enum(emptyStyleValues).optional(),
+  decimalPrecision: z.number().int().min(0).max(6).nullable().optional(),
+  numberGrouping: z.boolean().optional(),
+  tabularNumbers: z.boolean().optional(),
+  showUnits: z.boolean().optional(),
+  currencyStyle: z.enum(currencyStyleValues).optional(),
+  currencyTrimZeros: z.boolean().optional(),
+  chipStyle: z.enum(chipStyleValues).optional(),
+  chipOverflow: z.enum(chipOverflowValues).optional(),
+  chipLimit: z.number().int().min(1).max(10).optional(),
+  pillStyle: z.enum(pillStyleValues).optional(),
+  formatStyle: z.enum(formatStyleValues).optional(),
+  booleanStyle: z.enum(booleanStyleValues).optional(),
+  arrayStyle: z.enum(arrayStyleValues).optional(),
+  longTextStyle: z.enum(longTextStyleValues).optional(),
+  referenceStyle: z.enum(referenceStyleValues).optional()
+};
+
+export const fieldFormattingOverrideSchema = z
+  .strictObject(fieldFormattingShape)
+  .refine(
+    (override) => Object.keys(override).length > 0,
+    'Empty field formatting overrides are not allowed.'
+  );
+export type FieldFormattingOverride = z.infer<typeof fieldFormattingOverrideSchema>;
+
+const fieldFormattingOverridesSchema = z
+  .record(z.string().min(1).max(100), fieldFormattingOverrideSchema)
+  .refine((record) => Object.keys(record).length <= 100, 'Too many field formatting overrides.');
+
+const localeSchema = z
+  .string()
+  .trim()
+  .max(35)
+  .refine(
+    (value) => value === '' || /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/.test(value),
+    'Invalid locale tag.'
+  );
+
+export const explorerFormattingSchema = z.strictObject({
+  ...fieldFormattingShape,
+  locale: localeSchema.optional(),
+  editTrigger: z.enum(tableEditTriggerValues).optional(),
+  fields: fieldFormattingOverridesSchema.optional()
+});
+export type ExplorerFormatting = z.infer<typeof explorerFormattingSchema>;
+
 const tableColumnOptionSchema = z
   .strictObject({
-    alias: z.string().trim().min(1).max(60).optional(),
     align: z.enum(tableColumnAlignValues).optional(),
     wrap: z.boolean().optional(),
     truncate: z.boolean().optional(),
@@ -204,17 +311,19 @@ const baseExplorerDisplayConfigSchema = z.strictObject({
   layout: z.enum(explorerLayoutValues),
   cardSettings: z.union([cardSettingsSchema, z.strictObject({}).transform(defaultCardSettings)]),
   tableSettings: tableSettingsSchema,
-  statusBar: z.boolean().default(true)
+  statusBar: z.boolean().default(true),
+  formatting: explorerFormattingSchema.optional()
 });
 export const explorerDisplayConfigSchema = z.union([
   baseExplorerDisplayConfigSchema,
   baseExplorerDisplayConfigSchema
     .extend({ moveLeadingThe: z.boolean() })
-    .transform(({ layout, cardSettings, tableSettings, statusBar }) => ({
+    .transform(({ layout, cardSettings, tableSettings, statusBar, formatting }) => ({
       layout,
       cardSettings,
       tableSettings,
-      statusBar
+      statusBar,
+      ...(formatting !== undefined ? { formatting } : {})
     }))
 ]);
 export type ExplorerDisplayConfig = z.infer<typeof baseExplorerDisplayConfigSchema>;

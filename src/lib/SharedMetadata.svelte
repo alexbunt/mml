@@ -3,7 +3,9 @@
   import { SvelteSet } from 'svelte/reactivity';
   import { Building2, Pencil, User } from '@lucide/svelte';
   import { z } from 'zod';
+  import type { ChipStyle } from './explorer';
   import type { Library } from './library.svelte';
+  import { tagColor } from './tag-colors';
   import { Button } from './components/ui/button/index.js';
   import { Input } from './components/ui/input/index.js';
   import * as Alert from './components/ui/alert/index.js';
@@ -36,13 +38,17 @@
     request,
     administrator,
     editing = true,
-    classifications
+    classifications,
+    chipStyle = 'color',
+    onupdated
   }: {
     entryId: string;
     request: Library['request'];
     administrator: boolean;
     editing?: boolean;
     classifications: string[];
+    chipStyle?: ChipStyle;
+    onupdated?: (type: string) => void;
   } = $props();
   let canManage = $derived(administrator && editing);
   const uid = $props.id();
@@ -221,6 +227,7 @@
 
   async function mutate(action: Record<string, unknown>) {
     if (pending) return;
+    const mutatedType = identity?.type;
     const current = ++generation;
     pending = true;
     error = '';
@@ -261,6 +268,7 @@
         open = false;
       }
       status = 'Shared metadata updated.';
+      if (mutatedType) onupdated?.(mutatedType);
     } catch (cause) {
       if (current === generation)
         error = cause instanceof Error ? cause.message : 'Could not update shared metadata.';
@@ -430,8 +438,18 @@
           <ul class="flex flex-wrap gap-1.5">
             {#if type === 'classification'}
               {#each fallbackClassifications as value (value)}
+                {const genreColor = $derived(chipStyle === 'color' ? tagColor(value) : undefined)}
                 <li
-                  class="inline-flex items-center rounded-full border border-border/80 bg-card/90 px-2.5 py-1 text-xs font-medium text-foreground"
+                  data-genre-chip
+                  style:--genre-color={genreColor}
+                  class={[
+                    'inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium',
+                    chipStyle === 'color'
+                      ? 'genre-chip border'
+                      : chipStyle === 'text'
+                        ? 'px-0 py-0 text-foreground'
+                        : 'border border-border/80 bg-card/90 text-foreground'
+                  ]}
                 >
                   {value}
                 </li>
@@ -440,6 +458,10 @@
             {#each rows as row (row.id)}
               {const roleLabel = $derived(pillRoleLabel(row))}
               {const summary = $derived(relationSummary(row))}
+              {const isGenre = $derived(type === 'classification')}
+              {const genreColor = $derived(
+                isGenre && chipStyle === 'color' ? tagColor(row.name) : undefined
+              )}
               <li>
                 {#if canManage}
                   <button
@@ -448,22 +470,38 @@
                     onclick={() => select(row)}
                     aria-label="Manage {row.name}"
                     title={summary ? `${row.name} · ${summary}` : row.name}
-                    class="inline-flex items-center gap-1.5 rounded-full border border-dashed border-primary/45 bg-card/90 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:border-primary hover:bg-secondary/70 hover:text-primary"
+                    data-genre-chip={isGenre || undefined}
+                    style:--genre-color={genreColor}
+                    class={[
+                      'inline-flex items-center gap-1.5 rounded-full border border-dashed px-2.5 py-1 text-xs font-medium transition-colors',
+                      isGenre && chipStyle === 'color'
+                        ? 'genre-chip hover:brightness-110'
+                        : 'border-primary/45 bg-card/90 text-foreground hover:border-primary hover:bg-secondary/70 hover:text-primary'
+                    ]}
                   >
                     <span>{row.name}</span>
                     {#if roleLabel}
-                      <span class="text-[11px] font-normal text-muted-foreground">{roleLabel}</span>
+                      <span class="text-[11px] font-normal opacity-80">{roleLabel}</span>
                     {/if}
-                    <Pencil class="size-2.5 shrink-0 text-primary/75" aria-hidden="true" />
+                    <Pencil class="size-2.5 shrink-0 opacity-75" aria-hidden="true" />
                   </button>
                 {:else}
                   <span
                     title={summary ? `${row.name} · ${summary}` : row.name}
-                    class="inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-card/90 px-2.5 py-1 text-xs font-medium text-foreground"
+                    data-genre-chip={isGenre || undefined}
+                    style:--genre-color={genreColor}
+                    class={[
+                      'inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium',
+                      isGenre && chipStyle === 'color'
+                        ? 'genre-chip border'
+                        : isGenre && chipStyle === 'text'
+                          ? 'px-0 py-0 text-foreground'
+                          : 'border border-border/80 bg-card/90 text-foreground'
+                    ]}
                   >
                     <span>{row.name}</span>
                     {#if roleLabel}
-                      <span class="text-[11px] font-normal text-muted-foreground">{roleLabel}</span>
+                      <span class="text-[11px] font-normal opacity-80">{roleLabel}</span>
                     {/if}
                   </span>
                 {/if}
@@ -625,5 +663,10 @@
   .people-rail {
     scrollbar-width: thin;
     scrollbar-color: var(--surface-2) transparent;
+  }
+  .genre-chip {
+    color: var(--genre-color);
+    background-color: color-mix(in srgb, var(--genre-color) 16%, transparent);
+    border-color: color-mix(in srgb, var(--genre-color) 36%, transparent);
   }
 </style>

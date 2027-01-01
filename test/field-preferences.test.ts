@@ -74,11 +74,11 @@ async function deleteAccounts(accounts: Account[]) {
 }
 
 test.skipIf(!integration)(
-  'field preferences merge, reset, replay and isolate accounts',
+  'field preferences merge, alias, reset, replay and isolate accounts',
   async () => {
     const [alice, bob] = await Promise.all([registerUser(), registerUser()]);
     try {
-      expect(await state(await get(alice))).toEqual({ overrides: {} });
+      expect(await state(await get(alice))).toEqual({ overrides: {}, aliases: {} });
       for (const fieldId of ['title', 'tracked']) {
         expect((await put(alice, { kind: 'set', fieldId, enabled: false })).status).toBe(400);
       }
@@ -86,38 +86,74 @@ test.skipIf(!integration)(
       expect((await put(alice, { kind: 'set', fieldId: 'rating', enabled: 'false' })).status).toBe(
         400
       );
+      expect((await put(alice, { kind: 'setAlias', fieldId: 'rating', alias: '   ' })).status).toBe(
+        400
+      );
+      expect(
+        (await put(alice, { kind: 'setAlias', fieldId: 'rating', alias: 'x'.repeat(61) })).status
+      ).toBe(400);
       expect((await put(alice, { kind: 'reset', fieldId: 'rating' })).status).toBe(400);
       expect((await put(alice, { kind: 'reset' }, 'not-a-uuid')).status).toBe(400);
       const key = crypto.randomUUID();
       const first = { kind: 'set', fieldId: 'rating', enabled: false };
-      expect(await state(await put(alice, first, key))).toEqual({ overrides: { rating: false } });
+      expect(await state(await put(alice, first, key))).toEqual({
+        overrides: { rating: false },
+        aliases: {}
+      });
       expect(
         await state(await put(alice, { kind: 'set', fieldId: 'catalog.year', enabled: true }))
-      ).toEqual({ overrides: { rating: false, 'catalog.year': true } });
-      expect(await state(await get(bob))).toEqual({ overrides: {} });
+      ).toEqual({ overrides: { rating: false, 'catalog.year': true }, aliases: {} });
+      expect(
+        await state(await put(alice, { kind: 'setAlias', fieldId: 'rating', alias: '  Score  ' }))
+      ).toEqual({
+        overrides: { rating: false, 'catalog.year': true },
+        aliases: { rating: 'Score' }
+      });
+      expect(
+        await state(await put(alice, { kind: 'setAlias', fieldId: 'title', alias: 'Work' }))
+      ).toEqual({
+        overrides: { rating: false, 'catalog.year': true },
+        aliases: { rating: 'Score', title: 'Work' }
+      });
+      expect(await state(await get(bob))).toEqual({ overrides: {}, aliases: {} });
       expect((await get(bob, alice.id)).status).not.toBe(200);
 
       expect(
+        await state(await put(alice, { kind: 'setAlias', fieldId: 'title', alias: null }))
+      ).toEqual({
+        overrides: { rating: false, 'catalog.year': true },
+        aliases: { rating: 'Score' }
+      });
+      expect(
         await state(await put(alice, { kind: 'set', fieldId: 'rating', enabled: true }))
-      ).toEqual({ overrides: { rating: true, 'catalog.year': true } });
+      ).toEqual({
+        overrides: { rating: true, 'catalog.year': true },
+        aliases: { rating: 'Score' }
+      });
       expect(await state(await put(alice, first, key))).toEqual({
-        overrides: { rating: true, 'catalog.year': true }
+        overrides: { rating: true, 'catalog.year': true },
+        aliases: { rating: 'Score' }
       });
       expect((await put(alice, { ...first, enabled: true }, key)).status).toBe(409);
       expect(await state(await get(alice))).toEqual({
-        overrides: { rating: true, 'catalog.year': true }
+        overrides: { rating: true, 'catalog.year': true },
+        aliases: { rating: 'Score' }
       });
 
       const resetKey = crypto.randomUUID();
-      expect(await state(await put(alice, { kind: 'reset' }, resetKey))).toEqual({ overrides: {} });
+      expect(await state(await put(alice, { kind: 'reset' }, resetKey))).toEqual({
+        overrides: {},
+        aliases: {}
+      });
       expect(
         await state(await put(alice, { kind: 'set', fieldId: 'status', enabled: false }))
-      ).toEqual({ overrides: { status: false } });
+      ).toEqual({ overrides: { status: false }, aliases: {} });
       expect(await state(await put(alice, { kind: 'reset' }, resetKey))).toEqual({
-        overrides: { status: false }
+        overrides: { status: false },
+        aliases: {}
       });
-      expect(await state(await get(alice))).toEqual({ overrides: { status: false } });
-      expect(await state(await get(bob))).toEqual({ overrides: {} });
+      expect(await state(await get(alice))).toEqual({ overrides: { status: false }, aliases: {} });
+      expect(await state(await get(bob))).toEqual({ overrides: {}, aliases: {} });
     } finally {
       await deleteAccounts([alice, bob]);
     }
@@ -129,14 +165,17 @@ test.skipIf(!integration)(
   async () => {
     const account = await registerUser();
     try {
-      const [first, second] = await Promise.all([
+      const [first, second, third] = await Promise.all([
         put(account, { kind: 'set', fieldId: 'rating', enabled: false }),
-        put(account, { kind: 'set', fieldId: 'catalog.year', enabled: true })
+        put(account, { kind: 'set', fieldId: 'catalog.year', enabled: true }),
+        put(account, { kind: 'setAlias', fieldId: 'rating', alias: 'Score' })
       ]);
       expect(first.status).toBe(200);
       expect(second.status).toBe(200);
+      expect(third.status).toBe(200);
       expect(await state(await get(account))).toEqual({
-        overrides: { rating: false, 'catalog.year': true }
+        overrides: { rating: false, 'catalog.year': true },
+        aliases: { rating: 'Score' }
       });
 
       const keyA = crypto.randomUUID();

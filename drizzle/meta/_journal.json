@@ -218,6 +218,27 @@
       "when": 1798581492856,
       "tag": "0030_shocking_magma",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1798593522106,
+      "tag": "0031_explorer_field_aliases",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1798632924044,
+      "tag": "0032_fancy_firedrake",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1798648712581,
+      "tag": "0033_outstanding_nick_fury",
+      "breakpoints": true
     }
   ]
 }

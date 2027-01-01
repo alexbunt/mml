@@ -11,6 +11,7 @@
     disabled = false,
     entering = false,
     size = 'default',
+    variant = 'color',
     onRemove
   }: {
     tag: string;
@@ -18,6 +19,7 @@
     disabled?: boolean;
     entering?: boolean;
     size?: 'sm' | 'default';
+    variant?: 'color' | 'neutral';
     onRemove?: (tag: string, event?: MouseEvent) => void;
   } = $props();
 
@@ -27,11 +29,13 @@
 <span
   data-slot="badge"
   data-tag-chip
+  data-chip-variant={variant}
   data-entering={entering || undefined}
-  style:--tag-color={color}
+  style:--tag-color={variant === 'color' ? color : undefined}
   class={cn(
-    badgeVariants({ variant: 'outline' }),
+    badgeVariants({ variant: variant === 'neutral' ? 'secondary' : 'outline' }),
     'tag-chip relative max-w-full rounded-full font-medium',
+    variant === 'neutral' && 'tag-chip-neutral border-border/70 text-foreground',
     size === 'sm' ? 'h-5 gap-1 px-1.5 py-0 text-[11.5px]' : 'h-6 gap-1 px-2 py-0.5 text-xs',
     removable && 'pr-1'
   )}
@@ -76,7 +80,7 @@
 </span>
 
 <style>
-  .tag-chip {
+  .tag-chip:not(.tag-chip-neutral) {
     color: var(--tag-color);
     background-color: color-mix(in srgb, var(--tag-color) 16%, transparent);
     border-color: color-mix(in srgb, var(--tag-color) 36%, transparent);
